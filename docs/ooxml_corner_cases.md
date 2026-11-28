@@ -2857,8 +2857,10 @@ the same page rules out a global color or export artifact.
 The renderer already annotates every OOXML element with its enclosing complex-field stack before
 HTML transformation. `FieldRetriever` now recognizes `TOC` and exposes whether a run belongs to its
 cached result. Run styling then removes `color` and only the `underline` decoration for a
-`w:hyperlink` in that context. Removing the properties instead of forcing black preserves an
-intentional color supplied by the underlying TOC paragraph/run formatting.
+`w:hyperlink` in that context. It removes the properties rather than writing black, so the text takes
+the color around it. Formatting assembly has merged the paragraph's style into each run by then, so a
+color from a TOC paragraph style goes too, not only the Hyperlink style's (Word was not measured for
+that case); a color the run sets itself stays, since #1878 (below).
 
 #### Relevant code
 
@@ -2932,15 +2934,15 @@ the converter does not annotate with field information (notes, headers and foote
 every mode since #1876). Tests: `Docxodus.Tests/WmlToHtmlConverterFieldLinkStyleTests.cs`,
 `Docxodus.Tests/FieldRetrieverTests.cs`.
 
-A known limit of the rule, in every form: Word drops only the Hyperlink style's colour and
-underline, not the run's own. In a Word reference PDF of authored entries, a run in the Hyperlink
-style with a direct `<w:color w:val="FF0000"/>` prints red as a `w:hyperlink` entry and as a field
-entry (with no underline), and a run with a direct `<w:u w:val="double"/>` keeps its double
-underline; LibreOffice agrees. Docxodus removes the run's colour and underline whatever their
-source, because the converter merges styles into each run's properties before it renders, so the
-rule cannot tell the style's colour from a direct one. Before #1870 a field-form entry kept a direct
-colour (with the style's underline); it now loses it, as a `w:hyperlink` entry already did. Fixed
-in #1878, below.
+A known limit of the rule as #1870 left it, in every form: Word drops only the Hyperlink style's
+colour and underline, not the run's own. In a Word reference PDF of authored entries, a run in the
+Hyperlink style with a direct `<w:color w:val="FF0000"/>` prints red as a `w:hyperlink` entry and as a
+field entry (with no underline), and a run with a direct `<w:u w:val="double"/>` keeps its double
+underline; LibreOffice agrees. Docxodus removed the run's colour and underline whatever their source,
+because the converter merges styles into each run's properties before it renders, so the rule could
+not tell the style's colour from a direct one. Before #1870 a field-form entry kept a direct colour
+(with the style's underline); #1870 made it lose it, as a `w:hyperlink` entry already did. Since #1878
+(below) an entry keeps a colour or underline its run sets itself, in every form.
 
 #### The run's own colour and underline (issue #1878)
 
@@ -2967,14 +2969,21 @@ So the rule drops what the entry's styles give its runs and keeps what a run set
 assembly merges styles into each run's `w:rPr` before the converter renders, so the converter now
 records, before assembly, which runs set `w:color` or `w:u` themselves
 (`StampDirectColorAndUnderline`, as balloon wording records direct properties for #1300), and the TOC
-rule (`ApplyFieldResultPresentation`) leaves those alone. A colour or underline from any style, the
-Hyperlink style or another, is still dropped. A tab follows its run's text (`AddTabLines` reads the
-same record), as LibreOffice draws it; Word was not measured for a tab.
+rule (`ApplyFieldResultPresentation`) leaves those alone. Only a part that holds a TOC field is
+recorded, the field found as Word reads its code (in any case, across the runs it is split over), so a
+document without one pays only for that check: on `NVCA-Model-COI.docx`, which has none, recording
+every run added 0.84 MB (0.25%) to an HTML conversion's allocations, and the check adds 16 KB. A
+colour or underline from any style, the Hyperlink style or another, is still dropped. A tab follows
+its run's text (`AddTabLines` reads the same record), as LibreOffice draws it; Word was not measured
+for a tab.
 
 A complex field inside a `w:fldSimple` (Word does not normally write one, but the schema allows it)
-now converts as it does in a paragraph: a HYPERLINK field there is a link, and with
-`StampReferenceFields` a `PAGEREF` in a contents entry written as a simple field is marked once
-(`SimpleFieldContent`). Tests: `Docxodus.Tests/WmlToHtmlConverterLinkGapTests.cs`.
+now converts as it does in a paragraph, whichever kind of simple field holds it (a PAGE field in
+paginated HTML, a reference with `StampReferenceFields`, a document field the converter cannot fill
+in, a HYPERLINK, any other): a HYPERLINK field there is a link, and with `StampReferenceFields` a
+`PAGEREF` in a contents entry written as a simple field is marked once (`SimpleFieldContent`). The
+fields open around the simple field are not converted again inside it, also between the tabs of a
+contents entry (`InnermostFieldAround`). Tests: `Docxodus.Tests/WmlToHtmlConverterLinkGapTests.cs`.
 
 ### Text before a tab that is longer than its line wraps; the tab advances from the last line
 

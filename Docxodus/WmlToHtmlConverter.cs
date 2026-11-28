@@ -9288,9 +9288,10 @@ namespace Docxodus
             if (!IsTocLinkResult(run))
                 return;
 
-            // Removing these properties exposes the underlying TOC paragraph/run formatting; it
-            // does not force black onto a document whose TOC style intentionally uses another
-            // color. Preserve any non-underline decoration that may coexist on the run.
+            // Formatting assembly has merged every style into the run, so this drops a color from any
+            // style: the Hyperlink style's, and a TOC paragraph style's too (Word was not measured for
+            // that); the text then takes the color around it, as no black is written. A color or
+            // underline the run sets itself stays, and so does any decoration other than the underline.
             if (!SetsItself(run, DirectColor))
                 style.Remove("color");
             if (SetsItself(run, DirectUnderline) || !style.TryGetValue("text-decoration", out var decoration))
