@@ -10052,11 +10052,19 @@ reference field's included, so a PAGE or REF field there gets no page-number or 
 paginator would fill in; with `StampReferenceFields` it used to group the instruction's fields.
 
 The session still counts the hidden text as the paragraph's text (a nested result is ordinary run text to
-it), and the browser editor diffs a block's text against the session's and sends its offsets there. So the
-hidden text renders as an empty `<span data-field="code" data-field-cached="…">`, the field marker whose
-cached text the editor counts, as it counts a reference marker's (`HiddenFieldCode`). Without it, typing at
-the end of `If: First tail` landed inside `tail`, and an edit after a merged link rewrote the hidden
-address. The `code` kind is one the paginator never fills in.
+it), and the browser editor diffs a block's text against the session's and sends its offsets there. So in
+HTML an editor addresses (anchors stamped), a field whose code holds hidden text renders as one atom, as a
+stamped reference does: `<span data-field="IF" data-field-cached="1First">First</span>`, named for the field's
+type, holding its result (a link keeps its `<a>` inside), its cached text the session's text for the whole
+field in that paragraph (`FieldAtom`; a page-number marker carries the text itself). The editor counts that
+text, keeps the caret out of the atom and deletes it whole, so typing goes before or after the field and
+Backspace beside it removes the field's text, hidden and shown together, rather than only the hidden part.
+Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
+rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
+groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
+grouping would still be counted, by an empty `<span data-field="code" data-field-cached="…">`
+(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker. A tab in a field's code is hidden with
+the rest of it and takes no part in tab layout (`HasShownTab`); a symbol there is hidden too.
 
 A HYPERLINK field's target comes from `FieldRetriever.EvaluatedInstrText`, the code with each nested field's
 cached result (a simple field's content included) in place of its code; a field nested in that field's own
