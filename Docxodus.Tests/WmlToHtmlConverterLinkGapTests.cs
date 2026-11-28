@@ -285,6 +285,21 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Equal("Linked", link.Value);
     }
 
+    // A contents entry written as a simple field, inside a reference: with tabs, each stretch between them converts the
+    // fields nested in the entry, not the reference around it again. (Untabbed, the control.)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASimpleLinkInsideAReferenceLeavesTheReferenceMarkedOnce(bool tabbed)
+    {
+        var entry = Run("Entry") + (tabbed ? "<w:r><w:tab/></w:r>" : "") + Run("3");
+        var html = Render($"<w:p>{TocTabs}{Complex("REF _Toc1 \\h", Simple(" HYPERLINK \\l \"_Toc1\" ", entry))}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, StampReferenceFields = true });
+        var link = Assert.Single(html.Descendants(Xhtml.a), a => (string?)a.Attribute("href") == "#_Toc1");
+        Assert.Equal("Entry3", link.Value);
+        Assert.Contains(Stamped(html, "REF"), link.Ancestors());
+    }
+
     // Item 3. The converter's own anchor for a note reference or a comment marker inside a link: an HTML parser closes
     // the link at it, so the link's text after it would be no link. The link is split around it instead.
 

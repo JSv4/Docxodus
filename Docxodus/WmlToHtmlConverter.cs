@@ -3952,7 +3952,8 @@ namespace Docxodus
             if (element.Name == W.fldSimple && !IsInsideLink(element) && !InFieldInstruction(element)
                 && (string?)element.Attribute(W.instr) is { } simpleInstr && IsHyperlinkField(simpleInstr))
             {
-                return HyperlinkFieldLink(HyperlinkInstruction.Target(simpleInstr), (object?)ConvertLinkTabs(wordDoc, settings, element.Elements().ToList(), null)
+                return HyperlinkFieldLink(HyperlinkInstruction.Target(simpleInstr), (object?)ConvertLinkTabs(wordDoc, settings, element.Elements().ToList(),
+                        InnermostFieldAround(element))
                     ?? SimpleFieldContent(wordDoc, settings, element));
             }
 
@@ -4227,7 +4228,7 @@ namespace Docxodus
                 return elements.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var link = elements.FirstOrDefault()?.Parent is { } parent && parent.Name == W.hyperlink ? parent : null;
             return Flat(ConvertContentThatCanContainFields(wordDoc, settings, elements,
-                outerField ?? link?.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Select(field => (int?)field.Id).Max()));
+                outerField ?? (link is null ? null : InnermostFieldAround(link))));
 
             static IEnumerable<object?> Flat(object? content) =>
                 content is IEnumerable<object?> parts ? parts.SelectMany(Flat) : new[] { content };
@@ -4268,10 +4269,14 @@ namespace Docxodus
         {
             if (!fldSimple.Descendants(W.fldChar).Any() || InFieldInstruction(fldSimple))
                 return CreateBorderDivs(wordDoc, settings, fldSimple.Elements());
-            // The rollup reaches the simple field before its content, so its stack holds only the fields open around it.
-            return ConvertContentThatCanContainFields(wordDoc, settings, fldSimple.Elements(),
-                fldSimple.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Max(info => (int?)info.Id));
+            return ConvertContentThatCanContainFields(wordDoc, settings, fldSimple.Elements(), InnermostFieldAround(fldSimple));
         }
+
+        /// <summary>The innermost complex field open around <paramref name="element"/>, a <c>w:hyperlink</c> or a
+        /// <c>w:fldSimple</c>, whose content converts the fields nested in it and not those around it again. The rollup
+        /// reaches such an element before its content, so its stack holds only the fields open around it.</summary>
+        private static int? InnermostFieldAround(XElement element) =>
+            element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Max(info => (int?)info.Id);
 
         /// <summary>Whether an element renders inside an HTML link: a <c>w:hyperlink</c>, or the
         /// result of a HYPERLINK field, simple or complex. Content there must not open an <c>&lt;a&gt;</c>
