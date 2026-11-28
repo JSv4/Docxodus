@@ -9322,15 +9322,19 @@ namespace Docxodus
         /// assembly merges a run's styles into its properties, after which a cached TOC result could not tell the color
         /// and underline the Hyperlink style gives its runs, which Word drops there, from the run's own, which Word keeps
         /// (issue #1878). Balloon wording records direct properties before assembly for the same reason (issue
-        /// #1300).</summary>
+        /// #1300). Only a part that holds a TOC field is read, as only a TOC's result asks.</summary>
         private static void StampDirectColorAndUnderline(WordprocessingDocument wordDoc)
         {
             foreach (var part in wordDoc.ContentParts())
-                foreach (var rPr in part.GetXDocument().Descendants(W.r).Elements(W.rPr))
+            {
+                if (part.GetXDocument().Root is not { } root || !HasField(root, kind => kind == "TOC"))
+                    continue;
+                foreach (var rPr in root.Descendants(W.r).Elements(W.rPr))
                 {
                     if (rPr.Element(W.color) != null) rPr.SetAttributeValue(DirectColor, "true");
                     if (rPr.Element(W.u) != null) rPr.SetAttributeValue(DirectUnderline, "true");
                 }
+            }
         }
 
         /// <summary>Whether the run sets the property <see cref="StampDirectColorAndUnderline"/> recorded as
@@ -12487,18 +12491,24 @@ namespace Docxodus
         private static bool ResolvesField(string kind) => kind.StartsWith("FORM", StringComparison.Ordinal)
             || kind is "TITLE" or "DOCPROPERTY" or "STYLEREF";
 
-        private static bool HasResolvableFields(XElement root)
+        private static bool HasResolvableFields(XElement root) => HasField(root, ResolvesField, formFields: true);
+
+        /// <summary>Whether <paramref name="root"/> holds a field, simple or complex, whose kind (its code's first word,
+        /// upper-cased, as <see cref="FieldKind"/> reads it, up to twelve letters) <paramref name="kind"/> accepts; with
+        /// <paramref name="formFields"/>, a form field's data counts too. A complex field's code is read across its
+        /// instruction runs, deleted ones included.</summary>
+        private static bool HasField(XElement root, Func<string, bool> kind, bool formFields = false)
         {
             var prefix = new StringBuilder(12);
             var finished = false;
             foreach (var element in root.Descendants())
             {
-                if (element.Name == W.ffData) return true;
-                if (element.Name == W.fldSimple && ResolvesField(FieldKind((string?)element.Attribute(W.instr) ?? "")))
+                if (formFields && element.Name == W.ffData) return true;
+                if (element.Name == W.fldSimple && kind(FieldKind((string?)element.Attribute(W.instr) ?? "")))
                     return true;
                 if (element.Name == W.fldChar)
                 {
-                    if (ResolvesField(prefix.ToString())) return true;
+                    if (kind(prefix.ToString())) return true;
                     prefix.Clear(); finished = false;
                 }
                 if (finished || (element.Name != W.instrText && element.Name != W.delInstrText)) continue;
@@ -12507,14 +12517,14 @@ namespace Docxodus
                     if (prefix.Length == 0 && char.IsWhiteSpace(c)) continue;
                     if (prefix.Length == 12 || char.IsWhiteSpace(c))
                     {
-                        if (ResolvesField(prefix.ToString())) return true;
+                        if (kind(prefix.ToString())) return true;
                         finished = true; break;
                     }
                     prefix.Append(char.ToUpperInvariant(c));
                 }
-                if (prefix.ToString().StartsWith("FORM", StringComparison.Ordinal)) return true;
+                if (formFields && prefix.ToString().StartsWith("FORM", StringComparison.Ordinal)) return true;
             }
-            return ResolvesField(prefix.ToString());
+            return kind(prefix.ToString());
         }
 
         /// <summary>Whether a field's code holds something a nested field would show: a nested field's result (from its

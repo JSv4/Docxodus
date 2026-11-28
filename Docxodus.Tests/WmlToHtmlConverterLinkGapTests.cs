@@ -183,6 +183,22 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Contains("color: #00B050", Declarations(html, TextSpan(html, "OutsideAccent")));
     }
 
+    // The converter records a run's own colour only in a part that holds a contents field, which it finds as Word reads
+    // the field's code: in any case, and across the runs it is split over.
+    [Theory]
+    [InlineData("<w:r><w:instrText xml:space=\"preserve\"> toc \\o \"1-3\" \\h </w:instrText></w:r>")]
+    [InlineData("<w:r><w:instrText xml:space=\"preserve\"> T</w:instrText></w:r><w:r><w:instrText xml:space=\"preserve\">OC \\h </w:instrText></w:r>")]
+    public void AContentsFieldHoweverItsCodeIsWrittenKeepsTheEntrysOwnColour(string instruction)
+    {
+        var entry = Run("EntryRed", Props(DirectRed)) + Run("EntryStyled", Props(HyperlinkStyle));
+        var html = Render("<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" + instruction
+                + $"<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{LinkIn("element", "#_Toc1", entry)}{EndOfField}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false });
+        Assert.Contains("color: #FF0000", Declarations(html, TextSpan(html, "EntryRed")));
+        // It is a contents field: the Hyperlink style's colour is dropped.
+        Assert.DoesNotContain("color:", Declarations(html, TextSpan(html, "EntryStyled")));
+    }
+
     // Item 2. A simple field's content converts with the field grouping a paragraph's does, so a complex field in it is
     // a field: a HYPERLINK there is a link, and with StampReferenceFields a PAGEREF there is marked once.
 
