@@ -236,6 +236,55 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Empty(html.Descendants(Xhtml.a));
     }
 
+    // Every way a simple field's content converts treats a complex field in it so: a PAGE field in paginated HTML, a
+    // reference with StampReferenceFields, and a document field the converter cannot fill in, which keeps its content
+    // after a placeholder.
+
+    private static XElement Stamped(XElement html, string kind) =>
+        Assert.Single(html.Descendants(), e => (string?)e.Attribute("data-field") == kind);
+
+    [Fact]
+    public void AComplexHyperlinkFieldInsideASimplePageFieldIsALink()
+    {
+        var html = Render($"<w:p>{Simple(" PAGE ", Complex($"HYPERLINK \"{Url}\"", Run("7")))}</w:p>",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, RenderPagination = PaginationMode.Paginated });
+        var link = Assert.Single(Stamped(html, "PAGE").Descendants(Xhtml.a));
+        Assert.Equal(Url, (string?)link.Attribute("href"));
+        Assert.Equal("7", link.Value);
+    }
+
+    [Fact]
+    public void AComplexHyperlinkFieldInsideASimpleReferenceIsALink()
+    {
+        var html = Render($"<w:p>{Simple(" REF _Toc1 \\h ", Complex($"HYPERLINK \"{Url}\"", Run("Linked")))}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, StampReferenceFields = true });
+        var link = Assert.Single(Stamped(html, "REF").Descendants(Xhtml.a));
+        Assert.Equal(Url, (string?)link.Attribute("href"));
+        Assert.Equal("Linked", link.Value);
+    }
+
+    [Fact]
+    public void AComplexPageReferenceInsideASimpleReferenceIsMarkedOnce()
+    {
+        var html = Render($"<w:p>{Simple(" REF _Toc1 \\h ", Complex("PAGEREF _Toc1 \\h", Run("3")))}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, StampReferenceFields = true });
+        var pageReference = Stamped(html, "PAGEREF");
+        Assert.Equal("3", pageReference.Value);
+        Assert.Contains(Stamped(html, "REF"), pageReference.Ancestors());
+    }
+
+    [Fact]
+    public void AComplexHyperlinkFieldInsideAnUnfilledSimpleDocumentFieldIsALink()
+    {
+        var html = Render($"<w:p>{Simple(" DOCPROPERTY Company ", Complex($"HYPERLINK \"{Url}\"", Run("Linked")))}</w:p>",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, RenderUnsupportedContentPlaceholders = true });
+        var placeholder = Assert.Single(html.Descendants(Xhtml.span), s => HasClass(s, "unsupported-placeholder"));
+        Assert.Equal("[DOCUMENT FIELD]", placeholder.Value);
+        var link = Assert.Single(html.Descendants(Xhtml.a));
+        Assert.Equal(Url, (string?)link.Attribute("href"));
+        Assert.Equal("Linked", link.Value);
+    }
+
     // Item 3. The converter's own anchor for a note reference or a comment marker inside a link: an HTML parser closes
     // the link at it, so the link's text after it would be no link. The link is split around it instead.
 

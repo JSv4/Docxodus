@@ -3659,7 +3659,7 @@ namespace Docxodus
             if (element.Attribute(UnsupportedDocumentFieldAttribute) != null)
                 return new object?[] {
                     CreateUnsupportedContentPlaceholder(settings, element, UnsupportedContentType.Other, "[DOCUMENT FIELD]"),
-                    element.Name == W.fldSimple ? CreateBorderDivs(wordDoc, settings, element.Elements()) : null };
+                    element.Name == W.fldSimple ? SimpleFieldContent(wordDoc, settings, element) : null };
             if (element.Attribute(FormCheckboxAttribute) is { } checkboxState)
                 return RenderFormCheckbox(element, checkboxState.Value == "true");
             if (element.Attribute(UnsupportedFormFieldAttribute) != null)
@@ -3937,14 +3937,14 @@ namespace Docxodus
                     simplePageField.FormatSwitch is null
                         ? null
                         : new XAttribute("data-field-format", simplePageField.FormatSwitch),
-                    CreateBorderDivs(wordDoc, settings, element.Elements()));
+                    SimpleFieldContent(wordDoc, settings, element));
             }
 
             // A simple cross-reference field, for an editor that keeps it whole.
             if (element.Name == W.fldSimple && settings.StampReferenceFields
                 && Internal.ReferenceFieldInstr.TryParse((string?)element.Attribute(W.instr)) is { } simpleReference)
             {
-                return ReferenceFieldSpan(simpleReference, element.Elements(), CreateBorderDivs(wordDoc, settings, element.Elements()));
+                return ReferenceFieldSpan(simpleReference, element.Elements(), SimpleFieldContent(wordDoc, settings, element));
             }
 
             // A simple HYPERLINK field is a link, as the complex form is (issue #1870), unless it only feeds
