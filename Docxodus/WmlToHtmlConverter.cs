@@ -4161,8 +4161,10 @@ namespace Docxodus
         private static IEnumerable<object?> ConvertInline(WordprocessingDocument wordDoc,
             WmlToHtmlConverterSettings settings, IEnumerable<XElement> siblings)
         {
+            if (!settings.StampReferenceFields && !settings.StampAnchors)
+                return siblings.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var elements = siblings.ToList();
-            if (!settings.StampReferenceFields && !(settings.StampAnchors && HidesCodeText(elements, _ => true)))
+            if (!settings.StampReferenceFields && !HidesCodeText(elements, _ => true))
                 return elements.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var link = elements.FirstOrDefault()?.Parent is { } parent && parent.Name == W.hyperlink ? parent : null;
             return Flat(ConvertContentThatCanContainFields(wordDoc, settings, elements,

@@ -10063,7 +10063,9 @@ Without it, typing at the end of `If: First tail` landed inside `tail`, and an e
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
 grouping would still be counted, by an empty `<span data-field="code" data-field-cached="…">`
-(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker. A tab in a field's code is hidden with
+(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker.
+Anchor-stamped HTML therefore carries a field's hidden code text, such as a merged address or a nested PAGE
+result, in `data-field-cached`. A tab in a field's code is hidden with
 the rest of it and takes no part in tab layout (`HasShownTab`); a symbol there is hidden too.
 
 A HYPERLINK field's target comes from `FieldRetriever.EvaluatedInstrText`, the code with each nested field's
