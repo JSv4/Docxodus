@@ -512,6 +512,50 @@ for (const { name, xml, text } of counted) {
   }
 }
 
+// Typing over a selected atom, after text that ends with the atom's first character, the rest of the atom's counted
+// text: the atom is gone, so the edit is the field, not that character beside it.
+for (const { name, xml, text } of counted) {
+  for (const tracked of [false, true]) {
+    test(`typing over a ${name} atom after its first character keeps that character${tracked ? ' (tracked)' : ''}`,
+      async ({ page }) => {
+        await open(page, run(text[0]) + xml, tracked);
+        await caret(page, 'before', text[0]);
+        await page.keyboard.press('Shift+ArrowRight');
+        await page.keyboard.type(text.slice(1));
+        expect(await saved(page)).toEqual({ text: `Lead ${text} tail`, failures: [] });
+        expect(await shownText(page)).toBe(`Lead ${text} tail`);
+        expect(await outsideFields(page)).toEqual({ text: `Lead ${text} tail`, inserted: tracked });
+      });
+  }
+}
+
+// Deleting an atom and text after it, where the atom before it ends as they begin: only the deleted atom and text go,
+// and the atom before keeps its text.
+const ending = (counted: string, shown: string) =>
+  field(code(' IF ') + field(code(' PAGE '), run(counted[0])) + code(` = "${counted[0]}" "${shown}" "no" `), run(shown));
+for (const tracked of [false, true]) {
+  test(`deleting an atom and text after it leaves the atom before it whole${tracked ? ' (tracked)' : ''}`, async ({ page }) => {
+    await open(page, ending('xbbbbbb', 'bbbbbb') + ending('bbbb', 'bbb') + run('bbb'), tracked);
+    await page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const atoms = block.querySelectorAll('[data-field="atom"]');
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      let literal = walker.nextNode();
+      while (literal && (literal.parentElement!.closest('[data-field]') || !literal.textContent!.startsWith('bbb'))) literal = walker.nextNode();
+      const range = document.createRange();
+      range.setStartAfter(atoms[0]);
+      range.setEnd(literal!, 2);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await page.keyboard.press('Delete');
+    expect(await saved(page)).toEqual({ text: 'Lead xbbbbbbb tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead bbbbbbb tail');
+    expect((await outsideFields(page)).text).toBe('Lead b tail');
+  });
+}
+
 // A selection from an atom into the text after it, typed over with text beginning as the field's counted text does:
 // the edit still takes the whole field and the selected text, and the typed text shows outside the field.
 for (const { name, xml, text } of [counted[0], counted[2]]) {
@@ -575,4 +619,39 @@ test('a cut across paragraphs leaves out the caret\'s placeholder break', async 
     return { text: data.getData('text/plain'), breaks: html.querySelectorAll('br').length };
   });
   expect(cut).toEqual({ text: 'Lead\t\nLine\t\nNext', breaks: 1 });
+});
+
+// A field's cached text can hold the converter's direction marks (a page-number field in a right-to-left paragraph of
+// the page view); the editor measures it without them, as it does the rest of the text, so typing after the field at
+// the paragraph's end is not taken for an edit inside it.
+test('typing after a page-number field that ends a right-to-left paragraph', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const rtl = (inner: string) => `<w:r><w:rPr><w:rtl/></w:rPr>${inner}</w:r>`;
+  await page.evaluate((content) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { paginated: true, onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, '<w:pPr><w:bidi/></w:pPr>' + rtl('<w:t xml:space="preserve">שלום </w:t>') + rtl('<w:fldChar w:fldCharType="begin"/>')
+    + rtl('<w:instrText xml:space="preserve"> PAGE </w:instrText>') + rtl('<w:fldChar w:fldCharType="separate"/>')
+    + rtl('<w:t>1</w:t>') + rtl('<w:fldChar w:fldCharType="end"/>'));
+  expect(await page.evaluate(() => /[‎‏]/.test((window as any).block().querySelector('[data-field]').dataset.fieldCached)))
+    .toBe(true);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.collapse(block, block.childNodes.length);
+  });
+  await page.keyboard.type('x');
+  expect(await saved(page)).toEqual({ text: 'שלום 1x', failures: [] });
 });

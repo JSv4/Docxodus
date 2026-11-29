@@ -1052,17 +1052,17 @@ function pasteFieldsAsShown(ev: InputEvent): void {
   document.execCommand("insertText", false, data.getData("text/plain"));
 }
 
-/** Where each field atom's counted text lies in a block's committed text, as [offset, length]. Kept off the DOM, so the
- *  block's markup is only the render's (an in-place image repaint compares it). */
-const committedFields = new WeakMap<HTMLElement, number[][]>();
+/** Each field atom of a block, with where its counted text lies in the block's committed text, as [atom, offset,
+ *  length]. Kept off the DOM, so the block's markup is only the render's (an in-place image repaint compares it). */
+const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]>();
 
 /** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
 function markCommitted(el: HTMLElement): void {
   el.dataset.committedText = blockContentText(el);
   committedFields.set(el, Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
     .filter((field) => !field.parentElement!.closest("[data-field]"))
-    .map((field) => [contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field)),
-      fieldText(field).length]));
+    .map((field) => [field, contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field)),
+      stripBidi(fieldText(field)).length]));
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -3712,35 +3712,33 @@ export class DocxEditor {
       );
     }
 
+    // Field atoms, where the committed text has them (issue #1875). The caret is never inside one. An atom the edit
+    // took out goes whole: the diff is bounded to cover it, so no character of its counted text is matched with the same
+    // character beside it or typed in its place. An edit the diff puts partly inside an atom still there is text typed
+    // or deleted beside it: it moves to the atom's edge where it gives the same text, covers every atom taken out and
+    // touches no atom still there; else it widens to cover the atom.
+    const fields = committedFields.get(el) ?? [];
+    const gone = fields.filter(([field]) => !el.contains(field));
+    const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
     const minLen = Math.min(old.length, next.length);
     let p = 0;
-    while (p < minLen && old[p] === next[p]) p++;
+    while (p < minLen && p < first && old[p] === next[p]) p++;
     let s = 0;
-    while (s < minLen - p && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+    while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
 
     let start = p;
     let len = old.length - p - s;
     let middle = next.slice(p, next.length - s);
 
-    // Field atoms, where the committed text has them (issue #1875). The caret is never inside one, so an edit the diff
-    // puts partly inside one is the diff's artifact, from a character of the field's counted text matched with the same
-    // character beside it or typed in its place. Text typed beside a field moves to the field's edge where it gives the
-    // same text; else the edit took the field out: it is the field's own span when replacing that gives the new text,
-    // else it widens to cover the field, so the field goes whole, as over an atom.
-    const fields = committedFields.get(el) ?? [];
-    for (const [at, n] of fields) {
+    const fits = (from: number) => fields.every(([field, at, n]) => !el.contains(field) ? from <= at && from + len >= at + n
+      : len === 0 ? !(from > at && from < at + n) : from + len <= at || from >= at + n);
+    for (const [field, at, n] of fields) {
       const partly = len === 0 ? start > at && start < at + n
         : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
-      if (!partly) continue;
-      const edge = [at - len, at + n].find((edge) => edge >= 0
+      if (!el.contains(field) || !partly) continue;
+      const edge = [at - len, at + n].find((edge) => edge >= 0 && fits(edge)
         && old.slice(0, edge) + next.slice(edge, edge + middle.length) + old.slice(edge + len) === next);
-      if (edge !== undefined) {
-        middle = next.slice(edge, edge + middle.length);
-        start = edge;
-        continue;
-      }
-      const own = next.length >= old.length - n && next.startsWith(old.slice(0, at)) && next.endsWith(old.slice(at + n));
-      const from = own ? at : Math.min(start, at), to = own ? at + n : Math.max(start + len, at + n);
+      const from = edge ?? Math.min(start, at), to = edge === undefined ? Math.max(start + len, at + n) : edge + len;
       middle = next.slice(from, next.length - (old.length - to));
       start = from;
       len = to - from;
@@ -3752,7 +3750,7 @@ export class DocxEditor {
     // would go where the span starts: in the field's code, or in the result of a field that shows nothing.
     const bridge = this.exports.DocxSessionBridge;
     if (len > 0 && middle && bridge.BeginTransaction
-      && fields.some(([at, n]) => at === start || (at >= start && at + n <= start + len))) {
+      && fields.some(([, at, n]) => at === start || (at >= start && at + n <= start + len))) {
       const tx = bridge.BeginTransaction(this.handle);
       const inserted = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, fullId, start, 0, middle,
         deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
