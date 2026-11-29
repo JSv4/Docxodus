@@ -222,4 +222,32 @@ public class DocxSessionFieldCodeReplacementTests
             }
         }
     }
+
+    // The editor relies on this: text inserted at a field's start goes outside the field, before it or after it,
+    // whichever runs hold the field's begin and end characters (in runs of their own, or sharing the run of the text
+    // before or after the field), so it shows; the field's own text stays as it was.
+    [Fact]
+    public void TextInsertedAtAFieldsStartGoesOutsideTheField()
+    {
+        const string begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>", end = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        var showsNothing = Field(Code(" IF ") + Field(Code(" MERGEFIELD Title "), Run("Dr")) + Code(" = \"\" \"\" \"\" "), "");
+        foreach (var (field, text) in new[] { (IfOnPage, "1First"), (showsNothing, "Dr"), (MergedLink, "https://example.test/mergedVisit") })
+            foreach (var shape in new[] { "apart", "lead", "tail" })
+                foreach (var tracked in new[] { false, true })
+                {
+                    var paragraph = shape switch
+                    {
+                        "lead" => "<w:r><w:t xml:space=\"preserve\">Lead </w:t><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+                            + field.Substring(begin.Length) + Run(" tail"),
+                        "tail" => Run("Lead ") + field.Substring(0, field.Length - end.Length)
+                            + "<w:r><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> tail</w:t></w:r>",
+                        _ => Run("Lead ") + field + Run(" tail"),
+                    };
+                    using var session = Open(DocxOf($"<w:p>{paragraph}</w:p>"), tracked);
+                    var anchor = session.ListBlocks().Body.First().Id;
+                    Assert.True(session.ReplaceTextAtSpan(anchor, "Lead ".Length, 0, "R").Success);
+                    Assert.Contains(session.GetAnchorInfo(anchor)!.VisibleText, new[] { $"Lead R{text} tail", $"Lead {text}R tail" });
+                    Assert.Contains("R", Shown(session).Value);
+                }
+    }
 }
