@@ -12411,6 +12411,8 @@ namespace Docxodus
 
         private const string HiddenCodeKind = "code";
 
+        private const string FieldAtomKind = "atom";
+
         /// <summary>Whether <paramref name="source"/> holds text the HTML hides in the code of a field <paramref name="field"/>
         /// accepts, text the session counts.</summary>
         private static bool HidesCodeText(IEnumerable<XElement> source, Func<int, bool> field) =>
@@ -12421,18 +12423,21 @@ namespace Docxodus
 
         /// <summary>
         /// In HTML an editor addresses, a field whose code holds hidden text renders as one atom, as a stamped reference
-        /// does: a field marker named for the field's type, holding the field's result, whose <c>data-field-cached</c> is
-        /// the text the session counts for all of <paramref name="source"/> (the field's elements in one paragraph, hidden
-        /// code text and result together). The editor counts that text and keeps the caret out of the marker, so its
-        /// offsets stay the session's, deleting beside it takes the whole field, and typing goes before or after the
-        /// field (issue #1875). Elsewhere, and for a field with nothing hidden, <paramref name="content"/> is unchanged.
+        /// does: a field marker holding the field's result, whose <c>data-field-cached</c> is the text the session counts
+        /// for all of <paramref name="source"/> (the field's elements in one paragraph, hidden code text and result
+        /// together). The editor counts that text and keeps the caret out of the marker, so its offsets stay the
+        /// session's, deleting beside it takes the whole field, and typing goes before or after the field (issue #1875).
+        /// Its kind is <see cref="FieldAtomKind"/>, one the paginator never fills in, even for a PAGE field; the field's
+        /// type is <c>data-field-type</c>. Elsewhere, and for a field with nothing hidden, <paramref name="content"/> is
+        /// unchanged.
         /// </summary>
         private static object FieldAtom(WmlToHtmlConverterSettings settings, IEnumerable<XElement> source,
             Func<string> instruction, Func<int, bool> field, object content)
         {
             if (!settings.StampAnchors || !HidesCodeText(source, field)) return content;
             var kind = FieldKind(instruction());
-            var atom = new XElement(Xhtml.span, new XAttribute("data-field", kind.Length > 0 && char.IsLetter(kind[0]) ? kind : "FIELD"),
+            var atom = new XElement(Xhtml.span, new XAttribute("data-field", FieldAtomKind),
+                kind.Length > 0 && char.IsLetter(kind[0]) ? new XAttribute("data-field-type", kind) : null,
                 new XAttribute("data-field-cached", SessionText(source)), content);
             return PreserveJoinedFieldSources(InsideRevision(WithoutHiddenCodeMarkers(atom)));
         }
@@ -12875,8 +12880,10 @@ namespace Docxodus
                     // Convert the field's own children, as a w:hyperlink does, so a tracked change,
                     // bookmark or comment range inside the link keeps its rendering. The link goes where
                     // Word's does: to the address a field nested in the code gives (issue #1875).
-                    return FieldAtom(settings, g, () => instrText, id => id == key,
-                        HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()), Nested()));
+                    // The atom goes inside the link: a link in an editable block stays inert to a click, one
+                    // inside the atom's non-editable island would be followed.
+                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()),
+                        FieldAtom(settings, g, () => instrText, id => id == key, Nested()));
                 })
                 .ToList();
 

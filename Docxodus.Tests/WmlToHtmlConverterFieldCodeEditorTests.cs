@@ -132,11 +132,19 @@ public class WmlToHtmlConverterFieldCodeEditorTests
     }
 
     /// <summary>The block's one field atom: the outermost field marker, which holds the field's result.</summary>
+    /// <summary>The block's one field atom: the outermost field marker, which holds the field's result. Its kind is one
+    /// nothing fills in (a page-number marker, in page view, is its own atom), the field's type beside it.</summary>
     private static XElement Atom(XElement block, string kind)
     {
         Assert.DoesNotContain(block.Descendants(), e => (string?)e.Attribute("data-field") == "code");
         var atom = Assert.Single(block.Descendants(), e => e.Attribute("data-field") != null && !e.Ancestors().Any(a => a.Attribute("data-field") != null));
-        Assert.Equal(kind, (string?)atom.Attribute("data-field"));
+        if ((string?)atom.Attribute("data-field") != "PAGE" || kind != "PAGE")
+        {
+            Assert.Equal("atom", (string?)atom.Attribute("data-field"));
+            Assert.Equal(kind, (string?)atom.Attribute("data-field-type"));
+        }
+        // A link is outside its atom, in the editable flow, where a click does not follow it.
+        Assert.DoesNotContain(atom.Descendants(Xhtml.a), a => a.Attribute("href") != null);
         return atom;
     }
 
@@ -163,9 +171,9 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                     var atom = Atom(block, kind);
                     Assert.Equal(Result(label, shown), atom.Value);
                     Assert.Equal(fieldText, (string?)atom.Attribute("data-field-cached"));
-                    // A link built from a nested field keeps its link inside the atom.
+                    // A link built from a nested field holds its atom: the link stays in the editable flow.
                     if (kind == "HYPERLINK")
-                        Assert.Equal("https://example.test/merged", (string?)atom.Descendants(Xhtml.a).Single().Attribute("href"));
+                        Assert.Equal("https://example.test/merged", (string?)atom.Ancestors(Xhtml.a).Single().Attribute("href"));
                     // The full render stamps the body's and the notes' paragraphs; a running story is edited through
                     // its block render.
                     if (story != "Header ")
@@ -366,7 +374,7 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                 RenderFootnotesAndEndnotes = true,
             });
             Assert.DoesNotContain(html.Descendants(), e => (string?)e.Attribute("data-field") == "code");
-            Assert.DoesNotContain(html.Descendants(), e => (string?)e.Attribute("data-field") == kind && e.Attribute("data-field-cached") != null);
+            Assert.DoesNotContain(html.Descendants(), e => (string?)e.Attribute("data-field-type") == kind);
             Assert.Contains(shown, html.Value);
         }
     }

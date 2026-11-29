@@ -10054,10 +10054,13 @@ paginator would fill in; with `StampReferenceFields` it used to group the instru
 The session still counts the hidden text as the paragraph's text (a nested result is ordinary run text to
 it), and the browser editor diffs a block's text against the session's and sends its offsets there. So in
 HTML an editor addresses (anchors stamped), a field whose code holds hidden text renders as one atom, as a
-stamped reference does: `<span data-field="IF" data-field-cached="1First">First</span>`, named for the field's
-type, holding its result (a link keeps its `<a>` inside), its cached text the session's text for the whole
-field in that paragraph (`FieldAtom`; a page-number marker carries the text itself). The editor counts that
-text, keeps the caret out of the atom and deletes it whole, so typing goes before or after the field and
+stamped reference does: `<span data-field="atom" data-field-type="IF" data-field-cached="1First">First</span>`,
+holding its result, its cached text the session's text for the whole field in that paragraph (`FieldAtom`).
+Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
+carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
+link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
+followed. The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes
+before or after the field and
 Backspace beside it removes the field's text, hidden and shown together, rather than only the hidden part.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
@@ -10092,6 +10095,11 @@ Known limits:
   `my file.pdf`) as one address is not established; Docxodus reads it as one.
 - Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
   comments part.
+- In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
+  link's text is replaced or deleted whole. Deleting an atom removes the field's text and leaves the field's
+  code with empty results, which is valid and which Word fills in again on an update.
+- A link nested in an atom's result (an IF whose result holds a HYPERLINK field) sits inside the atom's
+  non-editable island, where a click follows it.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
-`Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`.
+`Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.
