@@ -152,7 +152,7 @@ const budgetsKiB = {
   // Field atoms in the editor (#1875): a click on a link inside one goes nowhere, a field pasted is the
   // clipboard's plain text, typing over one commits as an insertion and then a deletion that follows the
   // insertion, typing beside one stays beside it, and a cut across blocks writes each field's shown text.
-  // On top of #1868 that measures 164.630/164.662/143.507 KiB for embed/IIFE/editor; raise the gates to the
+  // On top of #1868 that measures 164.579/164.606/143.450 KiB for embed/IIFE/editor; raise the gates to the
   // next 0.1 KiB with at least 0.05 KiB to spare.
   'embed.bundle.js': 164.7,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
@@ -177,7 +177,7 @@ const budgetsKiB = {
   // Scroll offsets after re-pagination (#1863): see the editor budget.
   // Opening in page view (#1868, above).
   // Field atoms in the editor (#1875, above).
-  'embed.iife.js': 164.8,
+  'embed.iife.js': 164.7,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
