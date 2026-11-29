@@ -11,7 +11,8 @@ namespace Docxodus.Tests;
 /// in <c>Lead { IF { PAGE } &gt; 1 "Later" "First" } tail</c> the session's text is <c>Lead 1First tail</c>. A replacement
 /// over a span that starts there, as an editor sends for the field typed over whole, deletes the span and puts its text
 /// before the field, where it shows; put in the span's first run it would be code, which Word does not show
-/// (issue #1875).</summary>
+/// (issue #1875). A span wholly inside the code, which only an agent addresses (part of a merged address, say), is
+/// edited in place.</summary>
 public class DocxSessionFieldCodeReplacementTests
 {
     private static string Run(string text) => $"<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>";
@@ -33,14 +34,23 @@ public class DocxSessionFieldCodeReplacementTests
             + Code("\" "), Run("Visit")) },
     };
 
-    private static byte[] Docx(string field)
+    private static readonly string MergedLink = Field(Code(" HYPERLINK \"") + Field(Code(" MERGEFIELD Url "), Run("https://example.test/merged"))
+        + Code("\" "), Run("Visit"));
+
+    // A link whose address is an IF's result, the IF itself fed by a PAGE: two fields deep in the link's code.
+    private static readonly string LinkFromIf = Field(Code(" HYPERLINK \"") + Field(Code(" IF ") + Field(Code(" PAGE "), Run("1"))
+        + Code(" &gt; 1 \"https://example.test/later\" \"https://example.test/first\" "), Run("https://example.test/first")) + Code("\" "), Run("Go"));
+
+    private static byte[] Docx(string field) => DocxOf($"<w:p>{Run("Lead ")}{field}{Run(" tail")}</w:p>");
+
+    private static byte[] DocxOf(string paragraphs)
     {
         var ns = $"xmlns:w=\"{W.w}\"";
         using var stream = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
         {
             var main = doc.AddMainDocumentPart();
-            main.PutXDocument(XDocument.Parse($"<w:document {ns}><w:body><w:p>{Run("Lead ")}{field}{Run(" tail")}</w:p>"
+            main.PutXDocument(XDocument.Parse($"<w:document {ns}><w:body>{paragraphs}"
                 + "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr></w:body></w:document>"));
             main.AddNewPart<StyleDefinitionsPart>().PutXDocument(XDocument.Parse($"<w:styles {ns}/>"));
             main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings {ns}/>"));
@@ -49,10 +59,83 @@ public class DocxSessionFieldCodeReplacementTests
     }
 
     /// <summary>The paragraph as the converter shows the saved document, with every revision accepted.</summary>
-    private static XElement Shown(DocxSession session)
+    private static XElement Shown(DocxSession session, int paragraph = 0)
     {
         var accepted = RevisionAccepter.AcceptRevisions(new WmlDocument("replaced.docx", session.Save()));
-        return WmlToHtmlConverter.ConvertToHtml(accepted, new WmlToHtmlConverterSettings()).Descendants(Xhtml.p).First();
+        return WmlToHtmlConverter.ConvertToHtml(accepted, new WmlToHtmlConverterSettings()).Descendants(Xhtml.p).ElementAt(paragraph);
+    }
+
+    private static DocxSession Open(byte[] bytes, bool tracked) => new(bytes, new DocxSessionSettings
+    {
+        TrackedChanges = tracked ? TrackedChangeMode.RenderInline : TrackedChangeMode.Accept,
+    });
+
+    /// <summary>Replace the first <paramref name="find"/> in the body's first paragraph the way <paramref name="how"/>
+    /// names: by its span, by a <see cref="DocxSession.Grep"/> match, or with <see cref="DocxSession.ReplaceTextRange"/>.</summary>
+    private static void Replace(DocxSession session, string how, string find, string replace)
+    {
+        var anchor = session.ListBlocks().Body.First().Id;
+        var at = session.GetAnchorInfo(anchor)!.VisibleText.IndexOf(find, System.StringComparison.Ordinal);
+        switch (how)
+        {
+            case "span": Assert.True(session.ReplaceTextAtSpan(anchor, at, find.Length, replace).Success); break;
+            case "match": Assert.True(session.ReplaceMatch(session.Grep(System.Text.RegularExpressions.Regex.Escape(find))[0], replace).Success); break;
+            default: Assert.All(session.ReplaceTextRange(anchor, find, replace), result => Assert.True(result.Success)); break;
+        }
+    }
+
+    // An agent editing part of what a field's code holds, a merged address or a nested PAGE's result, edits it in place:
+    // the field shows its result as before, and a link goes to the edited address.
+    [Theory]
+    [InlineData("span")]
+    [InlineData("match")]
+    [InlineData("range")]
+    public void AnEditWhollyInAFieldsCodeStaysInPlace(string how)
+    {
+        foreach (var tracked in new[] { false, true })
+        {
+            using (var session = Open(Docx(MergedLink), tracked))
+            {
+                Replace(session, how, "example.test", "example.org");
+                Assert.Equal("Lead https://example.org/mergedVisit tail", session.GetAnchorInfo(session.ListBlocks().Body.First().Id)!.VisibleText);
+                var shown = Shown(session);
+                Assert.Equal("Lead Visit tail", shown.Value);
+                Assert.Equal("https://example.org/merged", (string?)shown.Descendants(Xhtml.a).Single().Attribute("href"));
+            }
+            using (var session = Open(Docx(IfOnPage), tracked))
+            {
+                Replace(session, how, "1", "2");
+                Assert.Equal("Lead 2First tail", session.GetAnchorInfo(session.ListBlocks().Body.First().Id)!.VisibleText);
+                Assert.Equal("Lead First tail", Shown(session).Value);
+            }
+            using (var session = Open(Docx(LinkFromIf), tracked))
+            {
+                Replace(session, how, "example.test", "example.org");
+                var shown = Shown(session);
+                Assert.Equal("Lead Go tail", shown.Value);
+                Assert.Equal("https://example.org/first", (string?)shown.Descendants(Xhtml.a).Single().Attribute("href"));
+            }
+        }
+    }
+
+    // A field begun in an earlier paragraph: typing over its part here (the rest of a merged value, then the field's
+    // result) puts the text at the start of the field's result here, where it shows.
+    [Fact]
+    public void TextReplacingAFieldBegunEarlierGoesWhereTheFieldShows()
+    {
+        var bytes = DocxOf($"<w:p>{Run("K: ")}<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>{Code(" IF ")}<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+            + $"{Code(" MERGEFIELD Addr ")}<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Line one")}</w:p>"
+            + $"<w:p>{Run("Line two")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>{Code(" = \"\" \"none\" \"some\" ")}"
+            + $"<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("some")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>{Run(" tail")}</w:p>");
+        foreach (var tracked in new[] { false, true })
+        {
+            using var session = Open(bytes, tracked);
+            var second = session.ListBlocks().Body[1].Id;
+            Assert.Equal("Line twosome tail", session.GetAnchorInfo(second)!.VisibleText);
+            Assert.True(session.ReplaceTextAtSpan(second, 0, "Line twosome".Length, "R").Success);
+            Assert.Equal("R tail", session.GetAnchorInfo(second)!.VisibleText);
+            Assert.Equal("R tail", Shown(session, 1).Value);
+        }
     }
 
     [Theory]
