@@ -346,4 +346,20 @@ public class WmlToHtmlConverterFieldInstructionTests
         Assert.Equal("Body Exact: YesNext", paragraph.Value);
         Assert.Single(paragraph.Descendants(Xhtml.br));
     }
+
+    // A nested field with no result (no result run, or no separate character) is still an empty operand: a screen
+    // tip taken from it leaves the address after it the link's target. A nested field tracked as removed is no operand.
+    [Fact]
+    public void ANestedFieldWithNoResultIsStillAnOperand()
+    {
+        string Tip(string tip, string text) => Field(Code(" HYPERLINK \\o ") + tip + Code(" \"https://example.test/\" "), Run(text));
+        var html = RenderBody(Labelled("Body", "Empty", Tip(Field(Code(" MERGEFIELD Tip "), ""), "Empty"))
+            + Labelled("Body", "Bare", Tip(Begin + Code(" MERGEFIELD Tip ") + End, "Bare"))
+            + Labelled("Body", "Simple", Tip("<w:fldSimple w:instr=\" MERGEFIELD Tip \"/>", "Simple"))
+            + Labelled("Body", "Removed", Tip(Deleted(74, Field(Code(" MERGEFIELD Tip "), "")), "Removed")), trackedChanges: true);
+        Assert.Equal("https://example.test/", Href(html, "Empty"));
+        Assert.Equal("https://example.test/", Href(html, "Bare"));
+        Assert.Equal("https://example.test/", Href(html, "Simple"));
+        Assert.Null(Href(html, "Removed"));
+    }
 }
