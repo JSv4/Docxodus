@@ -2970,12 +2970,13 @@ assembly merges styles into each run's `w:rPr` before the converter renders, so 
 records, before assembly, which runs set `w:color` or `w:u` themselves
 (`StampDirectColorAndUnderline`, as balloon wording records direct properties for #1300), and the TOC
 rule (`ApplyFieldResultPresentation`) leaves those alone. Only a part that holds a TOC field is
-recorded, the field found as Word reads its code (in any case, across the runs it is split over), so a
-document without one pays only for that check: on `NVCA-Model-COI.docx`, which has none, recording
-every run added 0.84 MB (0.25%) to an HTML conversion's allocations, and the check adds 16 KB. A
-colour or underline from any style, the Hyperlink style or another, is still dropped. A tab follows
-its run's text (`AddTabLines` reads the same record), as LibreOffice draws it; Word was not measured
-for a tab.
+recorded, the field found as the converter's own field reader (`FieldRetriever`) reads its code (in
+any case, across the runs it is split over, in `w:delInstrText` for a deleted field, or as a
+`w:fldSimple`), so a document without one pays only for that check: on `NVCA-Model-COI.docx`, which
+has none, recording every run added 0.84 MB (0.25%) to an HTML conversion's allocations, and the check
+adds 16 KB. A colour or underline from any style, the Hyperlink style or another, is still dropped. A
+tab follows its run's text (`AddTabLines` reads the same record), as LibreOffice draws it; Word was
+not measured for a tab.
 
 A complex field inside a `w:fldSimple` (Word does not normally write one, but the schema allows it)
 now converts as it does in a paragraph, whichever kind of simple field holds it (a PAGE field in

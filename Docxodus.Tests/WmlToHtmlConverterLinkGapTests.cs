@@ -213,6 +213,41 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.DoesNotContain("color:", Declarations(html, TextSpan(html, "EntryStyled")));
     }
 
+    // A contents field deleted with changes tracked, its code in w:delInstrText, and one written as a simple field: the
+    // converter finds both, so an entry still keeps its run's own colour and drops the Hyperlink style's.
+
+    private static void AssertKeepsOwnColourOnly(XElement html)
+    {
+        Assert.Contains("color: #FF0000", Declarations(html, TextSpan(html, "EntryRed")));
+        Assert.DoesNotContain("color:", Declarations(html, TextSpan(html, "EntryStyled")));
+    }
+
+    [Fact]
+    public void ADeletedContentsFieldKeepsTheEntrysOwnColour()
+    {
+        const string del = "<w:del w:id=\"7\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">";
+        static string Deleted(string text, string rPr) => $"<w:r>{rPr}<w:delText xml:space=\"preserve\">{text}</w:delText></w:r>";
+        var html = Render($"<w:p>{del}<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+                + "<w:r><w:delInstrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h </w:delInstrText></w:r>"
+                + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r></w:del>"
+                + $"<w:hyperlink w:anchor=\"_Toc1\">{del}{Deleted("EntryRed", Props(DirectRed))}{Deleted("EntryStyled", Props(HyperlinkStyle))}</w:del></w:hyperlink>"
+                + $"{del}{EndOfField}</w:del></w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, RenderTrackedChanges = true });
+        AssertKeepsOwnColourOnly(html);
+    }
+
+    [Theory]
+    [InlineData("element")]
+    [InlineData("complex")]
+    [InlineData("simple")]
+    public void ASimpleContentsFieldKeepsTheEntrysOwnColour(string form)
+    {
+        var entry = Run("EntryRed", Props(DirectRed)) + Run("EntryStyled", Props(HyperlinkStyle));
+        var html = Render($"<w:p>{Simple(" TOC \\o \"1-3\" \\h ", LinkIn(form, "#_Toc1", entry))}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false });
+        AssertKeepsOwnColourOnly(html);
+    }
+
     // Item 2. A simple field's content converts with the field grouping a paragraph's does, so a complex field in it is
     // a field: a HYPERLINK there is a link, and with StampReferenceFields a PAGEREF there is marked once.
 
