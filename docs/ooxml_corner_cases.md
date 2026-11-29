@@ -2857,8 +2857,10 @@ the same page rules out a global color or export artifact.
 The renderer already annotates every OOXML element with its enclosing complex-field stack before
 HTML transformation. `FieldRetriever` now recognizes `TOC` and exposes whether a run belongs to its
 cached result. Run styling then removes `color` and only the `underline` decoration for a
-`w:hyperlink` in that context. Removing the properties instead of forcing black preserves an
-intentional color supplied by the underlying TOC paragraph/run formatting.
+`w:hyperlink` in that context. It removes the properties rather than writing black, so the text takes
+the color around it. Formatting assembly has merged the paragraph's style into each run by then, so a
+color from a TOC paragraph style goes too, not only the Hyperlink style's (Word was not measured for
+that case); a color the run sets itself stays, since #1878 (below).
 
 #### Relevant code
 
@@ -2926,20 +2928,63 @@ nested in another field's result became a link only with `StampReferenceFields`;
 single "inside a link" test (`IsInsideLink`) covers all three forms and the TOC rule uses it; a field
 nested in another's *result* converts as it does at the top level, in a revision mark too (a field
 nested in an *instruction* only feeds it: see "A field nested in another field's code (#1875)"); and both field forms build their
-`<a>` in one place (`HyperlinkFieldLink`). Not covered: a complex field inside a `w:fldSimple`, whose
-content converts element by element, and parts the converter does not annotate with field
-information. Tests: `Docxodus.Tests/WmlToHtmlConverterFieldLinkStyleTests.cs`,
+`<a>` in one place (`HyperlinkFieldLink`). Not covered then: a complex field inside a `w:fldSimple`,
+whose content converted element by element (it converts as a field since #1878, below), and parts
+the converter does not annotate with field information (notes, headers and footers are annotated in
+every mode since #1876). Tests: `Docxodus.Tests/WmlToHtmlConverterFieldLinkStyleTests.cs`,
 `Docxodus.Tests/FieldRetrieverTests.cs`.
 
-A known limit of the rule, in every form: Word drops only the Hyperlink style's colour and
-underline, not the run's own. In a Word reference PDF of authored entries, a run in the Hyperlink
-style with a direct `<w:color w:val="FF0000"/>` prints red as a `w:hyperlink` entry and as a field
-entry (with no underline), and a run with a direct `<w:u w:val="double"/>` keeps its double
-underline; LibreOffice agrees. Docxodus removes the run's colour and underline whatever their
-source, because the converter merges styles into each run's properties before it renders, so the
-rule cannot tell the style's colour from a direct one. Before #1870 a field-form entry kept a direct
-colour (with the style's underline); it now loses it, as a `w:hyperlink` entry already did. Tracked
-in #1878.
+A known limit of the rule as #1870 left it, in every form: Word drops only the Hyperlink style's
+colour and underline, not the run's own. In a Word reference PDF of authored entries, a run in the
+Hyperlink style with a direct `<w:color w:val="FF0000"/>` prints red as a `w:hyperlink` entry and as a
+field entry (with no underline), and a run with a direct `<w:u w:val="double"/>` keeps its double
+underline; LibreOffice agrees. Docxodus removed the run's colour and underline whatever their source,
+because the converter merges styles into each run's properties before it renders, so the rule could
+not tell the style's colour from a direct one. Before #1870 a field-form entry kept a direct colour
+(with the style's underline); #1870 made it lose it, as a `w:hyperlink` entry already did. Since #1878
+(below) an entry keeps a colour or underline its run sets itself, in every form.
+
+#### The run's own colour and underline (issue #1878)
+
+Authored entries, each run in a `TOC \o "1-3" \h \z \u` field's result (the Hyperlink style declares
+`0563C1` and a single underline; `Accent` is a second character style with `00B050` and a wavy
+underline). The Word reference PDFs cover entries written as a `w:hyperlink` and as a HYPERLINK field;
+LibreOffice was checked on all three forms, the simple field too, with the same result in each:
+
+```xml
+<w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:color w:val="FF0000"/></w:rPr><w:t>Red</w:t></w:r>
+<w:r><w:rPr><w:u w:val="double"/></w:rPr><w:t>Double</w:t></w:r>
+<w:r><w:rPr><w:u w:val="double"/></w:rPr><w:tab/></w:r>
+```
+
+| Run in a contents entry | Word reference PDF | LibreOffice 25.8 | Docxodus before | Docxodus after |
+|---|---|---|---|---|
+| Hyperlink style and a direct `FF0000` | red, not underlined | red, not underlined | plain | red, not underlined |
+| A direct double underline, no style | double underline | double underline | plain | double underline |
+| Hyperlink style, nothing direct | plain | plain | plain | plain |
+| `Accent` style, nothing direct | not measured | plain | plain | plain (unchanged) |
+| A tab in a run with a direct double underline | not measured | double line under the leader | no line | double line across the tab |
+
+So the rule drops what the entry's styles give its runs and keeps what a run sets itself. Formatting
+assembly merges styles into each run's `w:rPr` before the converter renders, so the converter now
+records, before assembly, which runs set `w:color` or `w:u` themselves
+(`StampDirectColorAndUnderline`, as balloon wording records direct properties for #1300), and the TOC
+rule (`ApplyFieldResultPresentation`) leaves those alone. Only a part that holds a TOC field is
+recorded, the field found as the converter's own field reader (`FieldRetriever`) reads its code (in
+any case, across the runs it is split over, in `w:delInstrText` for a deleted field, or as a
+`w:fldSimple`), so a document without one pays only for that check: on `NVCA-Model-COI.docx`, which
+has none, recording every run added 0.84 MB (0.25%) to an HTML conversion's allocations, and the check
+adds 16 KB. A colour or underline from any style, the Hyperlink style or another, is still dropped. A
+tab follows its run's text (`AddTabLines` reads the same record), as LibreOffice draws it; Word was
+not measured for a tab.
+
+A complex field inside a `w:fldSimple` (Word does not normally write one, but the schema allows it)
+now converts as it does in a paragraph, whichever kind of simple field holds it (a PAGE field in
+paginated HTML, a reference with `StampReferenceFields`, a document field the converter cannot fill
+in, a HYPERLINK, any other): a HYPERLINK field there is a link, and with `StampReferenceFields` a
+`PAGEREF` in a contents entry written as a simple field is marked once (`SimpleFieldContent`). The
+fields open around the simple field are not converted again inside it, also between the tabs of a
+contents entry (`InnermostFieldAround`). Tests: `Docxodus.Tests/WmlToHtmlConverterLinkGapTests.cs`.
 
 ### Text before a tab that is longer than its line wraps; the tab advances from the last line
 
@@ -10059,9 +10104,12 @@ holding its result, its cached text the session's text for the whole field in th
 Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
 carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
 link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
-followed. A link in an atom's result (an IF whose result holds a HYPERLINK field or a `w:hyperlink`) keeps its
-target in the HTML, which an export of anchor-stamped HTML needs; the editor stops a click on a link inside a
-field marker (`adoptFields` in `npm/src/editor.ts`).
+followed. Links can still end up inside an atom: a link in an atom's result (an IF whose result holds a
+HYPERLINK field or a `w:hyperlink`), and the pieces of a link split around a note reference or a comment marker
+in its text (#1878), which sit inside the atom the marker is in
+(`<span data-field="atom" …><a href="…">Title</a><a href="#fn-1" class="footnote-ref" …>1</a><a href="…"> More</a></span>`).
+They keep their targets in the HTML, which an export of anchor-stamped HTML needs, and stay safe in the editor:
+`adoptFields` in `npm/src/editor.ts` stops a click or a middle click on any `a[href]` inside a field marker.
 The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
 after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
 the hidden part. Typing over a selected atom replaces a span that starts in the field's code and reaches past

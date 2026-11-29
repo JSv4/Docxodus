@@ -71,8 +71,7 @@ namespace Docxodus
                             // e is a member of its own stack's grouping, so a stack entry with
                             // Id == id (namely e's own entry) is guaranteed present.
                             var stackElement = s.FirstOrDefault(z => z.Id == id)!;
-                            if (stackElement.FieldElementType == FieldElementTypeEnum.InstrText &&
-                                (e.Name == w + "instrText" || (deletedField && e.Name == w + "delInstrText")))
+                            if (stackElement.FieldElementType == FieldElementTypeEnum.InstrText && IsCodeText(e, deletedField))
                                 return e.Value;
                             return "";
                         })
@@ -216,8 +215,7 @@ namespace Docxodus
                 var own = element.Annotation<Stack<FieldElementTypeInfo>>()!.Peek();
                 if (own.Id != id)
                     return word.ToString();
-                if (own.FieldElementType != FieldElementTypeEnum.InstrText
-                    || (element.Name != W.instrText && !(deletedField && element.Name == W.delInstrText)))
+                if (own.FieldElementType != FieldElementTypeEnum.InstrText || !IsCodeText(element, deletedField))
                     continue;
                 foreach (var c in element.Value)
                 {
@@ -412,7 +410,7 @@ namespace Docxodus
                 if (s != null )
                 {
                     if (desc.Name == W.fldChar && s.TryPeek(out var top) && top.FieldElementType == FieldElementTypeEnum.Begin
-                        && desc.Ancestors().Any(a => a.Name == W.del || a.Name == W.moveFrom))
+                        && IsDeletedBegin(desc))
                         deletedFields.Add(top.Id);
                     foreach (var item in s)
                     {
@@ -433,6 +431,18 @@ namespace Docxodus
             root.AddAnnotation(cachedAnnotationInformation);
             root.AddAnnotation(deletedFields);
         }
+
+        /// <summary>Whether a field's begin character <paramref name="fldChar"/> is deleted or moved away, which makes
+        /// the field a deleted one.</summary>
+        internal static bool IsDeletedBegin(XElement fldChar) =>
+            fldChar.Ancestors().Any(a => a.Name == W.del || a.Name == W.moveFrom);
+
+        /// <summary>Whether <paramref name="element"/> holds code of a field, deleted (<paramref name="deletedField"/>)
+        /// or live. A deleted field keeps its code in w:delInstrText, or in w:instrText inside a move source. A live field
+        /// means only its live code: one whose code was edited under tracking holds the old code as w:delInstrText beside
+        /// the new code as w:instrText, and the field means the new code.</summary>
+        internal static bool IsCodeText(XElement element, bool deletedField) =>
+            element.Name == W.instrText || (deletedField && element.Name == W.delInstrText);
 
         /// <summary>Whether field <paramref name="id"/>'s begin character is deleted or moved away.</summary>
         internal static bool IsDeletedField(XElement root, int id) =>
