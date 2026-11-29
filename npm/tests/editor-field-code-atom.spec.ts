@@ -267,3 +267,92 @@ test('a paste holding a field marker inserts the clipboard\'s text, never its HT
   expect(await page.evaluate(() => document.querySelectorAll('[onerror]').length)).toBe(0);
   expect(await saved(page)).toEqual({ text: 'Lead 1First taila', failures: [] });
 });
+
+// Copy and cut of a selection spanning blocks write each field as the text it shows, as a copy within one block does:
+// pasted, the hidden code text (the nested PAGE's 1, the merged address) never appears.
+test('a selection across blocks copies and cuts each field as the text it shows', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate((paragraphs) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    for (const content of paragraphs.slice(1).reverse())
+      if (!s.raw.insertXml(anchor, 'after', `${start}${content}</w:p>`).success) throw new Error('insert');
+    if (!s.raw.replaceXml(anchor, `${start}${paragraphs[0]}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('p[data-anchor][contenteditable="true"]'));
+  }, [run('Lead ') + fields[0].xml + run(' tail'), run('Next ') + fields[1].xml + run(' end'), run('Paste:')]);
+  // From just before the IF atom to just after the HYPERLINK atom.
+  const select = () => page.evaluate(() => {
+    const [first, second] = (window as any).blocks() as HTMLElement[];
+    const text = (block: HTMLElement, wanted: string) => {
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) if ((n.textContent ?? '').includes(wanted)) return n as Text;
+      throw new Error(wanted);
+    };
+    first.focus();
+    const lead = text(first, 'Lead '), end = text(second, ' end');
+    const range = document.createRange();
+    range.setStart(lead, lead.data.indexOf('Lead ') + 5);
+    range.setEnd(end, end.data.indexOf(' end'));
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const hidden = /1First|#merged/;
+  const shownOf = (html: string) => page.evaluate((html) =>
+    new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '', html);
+
+  await select();
+  await page.keyboard.press('Control+C');
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return { text: await navigator.clipboard.readText(), html: await (await item.getType('text/html')).text() };
+  });
+  expect(copied.text).toContain('First');
+  expect(copied.text).not.toMatch(hidden);
+  expect(await shownOf(copied.html)).not.toMatch(hidden);
+
+  await select();
+  const cut = await page.evaluate(() => {
+    const data = new DataTransfer();
+    document.activeElement!.dispatchEvent(new ClipboardEvent('cut', { clipboardData: data, bubbles: true, cancelable: true }));
+    return { text: data.getData('text/plain'), html: data.getData('text/html') };
+  });
+  expect(cut.text).toBe('First tail\nNext Visit');
+  expect(await shownOf(cut.html)).not.toMatch(hidden);
+
+  // Pasted into the last paragraph, the cut is only what the fields showed.
+  await page.evaluate(async (cut) => {
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/plain': new Blob([cut.text], { type: 'text/plain' }), 'text/html': new Blob([cut.html], { type: 'text/html' }),
+    })]);
+    const block = ((window as any).blocks() as HTMLElement[]).find((b) => (b.textContent ?? '').includes('Paste:'))!;
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  }, cut);
+  await page.keyboard.press('Control+V');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const texts = await page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:'))
+        .map((id) => s.getAnchorInfo(id).visibleText as string);
+    } finally { s.close(); }
+  });
+  const pasted = texts.find((t) => t.startsWith('Paste:'))!;
+  expect(pasted).toContain('First tail');
+  expect(pasted).toContain('Next Visit');
+  expect(pasted).not.toMatch(hidden);
+  expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+});

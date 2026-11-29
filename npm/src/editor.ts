@@ -1163,10 +1163,11 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
 
 /** Visible content text of `block`, excluding generated list-marker text (the same content
  *  caretOffsetIn/contentOffsetOf count). */
-function blockContentText(block: HTMLElement): string {
+function blockContentText(block: Node, shown = false): string {
   let out = "";
   const walk = (node: Node): void => {
-    const atom = atomText(node);
+    // `shown`: a field is the text it shows (its children), as a copy gives it, not the text it counts (issue #1875).
+    const atom = shown && isField(node) ? null : atomText(node);
     if (atom !== null && !isInMarker(node)) {
       out += stripBidi(atom);
     } else if (node.nodeType === 3 /* TEXT_NODE */) {
@@ -4248,11 +4249,15 @@ export class DocxEditor {
     }
   }
 
-  /** The selected text of a selection spanning blocks, a line for each block. */
+  /** The selected text of a selection spanning blocks, a line for each block, each field the text it shows. */
   private crossBlockText(blocks: HTMLElement[]): string {
-    return this.multiBlockTargets(blocks).map((t) => {
-      const text = blockContentText(t.block);
-      return t.span ? text.slice(t.span.start, t.span.start + t.span.length) : text;
+    const range = window.getSelection()!.getRangeAt(0);
+    return blocks.map((block) => {
+      const part = document.createRange();
+      part.selectNodeContents(block);
+      if (block.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      return blockContentText(part.cloneContents(), true);
     }).join("\n");
   }
 
