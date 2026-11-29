@@ -12439,18 +12439,14 @@ namespace Docxodus
             var atom = new XElement(Xhtml.span, new XAttribute("data-field", FieldAtomKind),
                 kind.Length > 0 && char.IsLetter(kind[0]) ? new XAttribute("data-field-type", kind) : null,
                 new XAttribute("data-field-cached", SessionText(source)), content);
-            return PreserveJoinedFieldSources(InsideRevision(EditorAtom(settings, atom)));
+            return PreserveJoinedFieldSources(InsideRevision(EditorAtom(atom)));
         }
 
-        /// <summary>A field marker the editor keeps whole: it counts its field's text, so it needs no marker for hidden
-        /// text inside; and in HTML an editor addresses, a link in its result keeps its text and look but not its target,
-        /// since the marker is a non-editable island where a click would follow the link (the editor follows none).</summary>
-        private static XElement EditorAtom(WmlToHtmlConverterSettings settings, XElement atom)
+        /// <summary>A field marker the editor keeps whole counts its field's text, so it needs no marker for hidden text
+        /// inside. A link in its result keeps its target: the editor, not the HTML, keeps a click on it from following it.</summary>
+        private static XElement EditorAtom(XElement atom)
         {
             atom.Descendants().Where(e => (string?)e.Attribute("data-field") == HiddenCodeKind).ToList().ForEach(e => e.Remove());
-            if (settings.StampAnchors)
-                foreach (var link in atom.Descendants(Xhtml.a).Where(a => a.Annotation<WordHyperlinkAnchor>() != null))
-                    link.Attribute("href")?.Remove();
             return atom;
         }
 
@@ -12841,7 +12837,7 @@ namespace Docxodus
                         if (!settings.ShowDeletedRevisionContent && FieldRetriever.IsDeletedField(g.First().Ancestors().Last(), (int)key))
                             return fieldContent;
                         // A code that holds hidden text makes the marker count the field's text (FieldAtom).
-                        return PreserveJoinedFieldSources(InsideRevision(EditorAtom(settings, new XElement(Xhtml.span,
+                        return PreserveJoinedFieldSources(InsideRevision(EditorAtom(new XElement(Xhtml.span,
                             new XAttribute("data-field", pageField.Kind),
                             pageField.FormatSwitch is null
                                 ? null
@@ -12862,7 +12858,7 @@ namespace Docxodus
                         var referenceContent = Nested();
                         if (!settings.ShowDeletedRevisionContent && FieldRetriever.IsDeletedField(g.First().Ancestors().Last(), (int)key))
                             return referenceContent;
-                        return PreserveJoinedFieldSources(InsideRevision(EditorAtom(settings, ReferenceFieldSpan(reference, g, referenceContent))));
+                        return PreserveJoinedFieldSources(InsideRevision(EditorAtom(ReferenceFieldSpan(reference, g, referenceContent))));
                     }
 
                     // A field nested in the result converts as it would outside it: a HYPERLINK there, as a
