@@ -289,18 +289,22 @@ public class WmlToHtmlConverterFieldLinkTabTests
             box => box.Descendants().Any(IsTab));
     }
 
-    // The same for a tracked insertion that ends after its tab: the tab is not given a segment as wide as the text after
-    // the insertion, which the segment does not hold.
+    // The same for a tracked insertion that ends after its tab: the tab's box does not take the width of the text after
+    // the insertion, which it does not hold. It is narrower than where that text is inside the insertion, and the text
+    // follows it.
     [Fact]
     public void ATrackedInsertionEndingAfterItsTabDoesNotPushTheTextAfterItPastTheStop()
     {
-        var entry = Assert.Single(Render(Paragraph(Run("", Text("Name"))
-                + "<w:ins w:id=\"5\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">" + Run("", "<w:tab/>") + "</w:ins>"
-                + Run("", Text("12"))) + Heading,
-            new WmlToHtmlConverterSettings { RenderTrackedChanges = true }));
-        var tab = Assert.Single(entry.Descendants(), IsTab);
+        string Entry(string inserted, string after) => Paragraph(Run("", Text("Name"))
+            + "<w:ins w:id=\"5\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">" + Run("", "<w:tab/>") + inserted + "</w:ins>"
+            + after);
+        var entries = Render(Entry(Run("", Text("12")), "") + Entry("", Run("", Text("12"))) + Heading,
+            new WmlToHtmlConverterSettings { RenderTrackedChanges = true });
+        var tab = Assert.Single(entries[1].Descendants(), IsTab);
         Assert.NotEmpty(tab.Ancestors(Xhtml.ins));
-        Assert.DoesNotContain(tab.Ancestors().TakeWhile(e => e.Name != Xhtml.p), e => Declaration(e, "display") == "inline-flex");
+        Assert.True(WidthOf(TabBox(entries[1])) < WidthOf(TabBox(entries[0])),
+            $"{WidthOf(TabBox(entries[1]))}pt, the stop at {WidthOf(TabBox(entries[0]))}pt");
+        Assert.DoesNotContain("12", TabBox(entries[1]).Value);
     }
 
     // Text past the content a right tab's box holds (issue #1877, second review): the box ends where the text past it
