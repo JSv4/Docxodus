@@ -4,8 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Docxodus.Internal;
 
@@ -30,7 +30,10 @@ internal static class HyperlinkInstruction
     /// backslash escapes the character after it, as Word writes a path (<c>"\\\\server\\share"</c>) and as
     /// <c>DocxSession</c>'s field tokenizer reads it. An empty value names nothing.
     /// </remarks>
-    public static string? Target(string instruction)
+    public static string? Target(string instruction) => Target(instruction, null);
+
+    /// <param name="restore">Gives each operand's text before it is read (the nested results in it put back).</param>
+    private static string? Target(string instruction, Func<string, string>? restore)
     {
         var s = instruction.Trim();
         if (!s.StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase))
@@ -51,7 +54,7 @@ internal static class HyperlinkInstruction
                 pending = takesValue ? name : null;
                 if (i < s.Length && !char.IsWhiteSpace(s[i]))
                 {
-                    var glued = ReadOperand(s, ref i);
+                    var glued = Restored(ReadOperand(s, ref i));
                     if (takesValue) Assign(name, glued);
                     pending = null;
                 }
@@ -62,7 +65,7 @@ internal static class HyperlinkInstruction
                 i++; // a lone backslash names no switch
                 continue;
             }
-            var operand = ReadOperand(s, ref i);
+            var operand = Restored(ReadOperand(s, ref i));
             if (pending is { } owner) Assign(owner, operand);
             else if (operand.Length > 0) address ??= operand;
             pending = null;
@@ -75,6 +78,8 @@ internal static class HyperlinkInstruction
         {
             if (name == 'l' && value.Length > 0) location ??= value;
         }
+
+        string Restored(string operand) => restore is null ? operand : restore(operand);
     }
 
     /// <summary>
@@ -82,11 +87,15 @@ internal static class HyperlinkInstruction
     /// as <see cref="FieldRetriever.EvaluatedInstrText"/> reads them. A result is read literally, as one stretch of the
     /// operand it is part of: its spaces, quotes and backslashes are text, not the code's syntax, so a merged
     /// <c>C:\Docs\a.pdf</c> in <c>"{ MERGEFIELD Path }"</c> is the address <c>C:\Docs\a.pdf</c> (issue #1875). An
-    /// empty target names nothing.
+    /// empty result is an empty operand, which names nothing.
     /// </summary>
     public static string? Target(IReadOnlyList<(string Text, bool Result)> pieces)
     {
-        // Each result stands in the code as a placeholder that no tokenizer rule touches, and is put back in the target.
+        // Each result stands in the code as its number between two marks, a private-use character no piece holds, which
+        // no tokenizer rule touches; each operand gets its results back before it is read.
+        var mark = Enumerable.Range(0xE000, 0x1900).Select(c => (char)c).FirstOrDefault(c => !pieces.Any(p => p.Text.Contains(c)));
+        if (mark == default)
+            return Target(string.Concat(pieces.Select(p => p.Text)));
         var code = new StringBuilder();
         var results = new List<string>();
         foreach (var (text, result) in pieces)
@@ -96,20 +105,13 @@ internal static class HyperlinkInstruction
                 code.Append(text);
                 continue;
             }
-            code.Append(PlaceholderStart).Append(results.Count.ToString(CultureInfo.InvariantCulture)).Append(PlaceholderEnd);
+            code.Append(mark).Append(results.Count.ToString(CultureInfo.InvariantCulture)).Append(mark);
             results.Add(text);
         }
-        var target = Target(code.ToString());
-        if (target is null || results.Count == 0)
-            return target;
-        target = Placeholder.Replace(target, m => int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture,
-            out var index) && index < results.Count ? results[index] : m.Value);
-        return target.Length == 0 ? null : target;
+        return Target(code.ToString(), operand => string.Concat(operand.Split(mark).Select((part, index) =>
+            index % 2 == 1 && int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n < results.Count
+                ? results[n] : part)));
     }
-
-    private const char PlaceholderStart = '\uE000', PlaceholderEnd = '\uE001';
-
-    private static readonly Regex Placeholder = new("\uE000([0-9]+)\uE001", RegexOptions.CultureInvariant);
 
     /// <summary>The quoted (without its quotes, double or single as the field tokenizer takes them, escapes read) or
     /// bare operand at <paramref name="i"/>, which moves past it.</summary>
