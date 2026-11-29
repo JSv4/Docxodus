@@ -330,6 +330,20 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Contains(Stamped(html, "REF"), link.Ancestors());
     }
 
+    // A w:hyperlink inside a reference, as the simple link above: its runs convert the fields nested in it, the
+    // PAGEREF here, and not the reference around it again.
+    [Fact]
+    public void AHyperlinkInsideAReferenceLeavesTheReferenceMarkedOnce()
+    {
+        var entry = Run("Entry") + Complex("PAGEREF _Toc1 \\h", Run("3"));
+        var html = Render($"<w:p>{Complex("REF _Toc1 \\h", LinkIn("element", "#_Toc1", entry))}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, StampReferenceFields = true });
+        var link = Assert.Single(html.Descendants(Xhtml.a), a => (string?)a.Attribute("href") == "#_Toc1");
+        Assert.Equal("Entry3", link.Value);
+        Assert.Contains(Stamped(html, "REF"), link.Ancestors());
+        Assert.Contains(link, Stamped(html, "PAGEREF").Ancestors());
+    }
+
     // Item 3. The converter's own anchor for a note reference or a comment marker inside a link: an HTML parser closes
     // the link at it, so the link's text after it would be no link. The link is split around it instead.
 
