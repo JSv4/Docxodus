@@ -81,7 +81,7 @@ public class WmlToHtmlConverterStoryFieldLinkTests
     public void AStrayFieldCharacterInAStoryDoesNotStopItsFields(string type)
     {
         var html = Render(PaginationMode.None, $"<w:r><w:fldChar w:fldCharType=\"{type}\"/></w:r>{Run("Stray ")}");
-        var span = Assert.Single(html.Descendants().Where(e => e.Name.LocalName == "span" && !e.HasElements && e.Value == "HeaderLink"));
+        var span = Assert.Single(html.Descendants(), e => e.Name.LocalName == "span" && !e.HasElements && e.Value == "HeaderLink");
         Assert.Equal("https://example.test/HeaderLink", (string?)span.Ancestors().First(a => a.Name.LocalName == "a").Attribute("href"));
         Assert.Contains("Stray", html.Value);
     }
