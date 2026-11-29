@@ -4183,7 +4183,8 @@ namespace Docxodus
             XElement hyperlink)
         {
             var runs = hyperlink.Elements().ToList();
-            return ConvertLinkTabs(wordDoc, settings, runs, null) ?? ConvertInline(wordDoc, settings, runs);
+            return ConvertLinkTabs(wordDoc, settings, runs, InnermostFieldAround(hyperlink))
+                ?? ConvertInline(wordDoc, settings, runs);
         }
 
         /// <summary>A link's content laid out at its tabs, or null when none of its runs holds a tab. A cached TOC keeps
@@ -4191,8 +4192,9 @@ namespace Docxodus
         /// a HYPERLINK field, complex or simple; whichever it is, run the same tab grouping used for direct paragraph
         /// children, so the aligned segment retains the link instead of treating the tab as an unrelated inline glyph
         /// inside it, and the page number ends on the stop in every form (issue #1877).</summary>
-        /// <param name="outerField">The HYPERLINK field whose result <paramref name="runs"/> are: the fields nested in
-        /// it convert, the link's own field does not again.</param>
+        /// <param name="outerField">The innermost field <paramref name="runs"/> are in: a HYPERLINK field's own, or
+        /// the one open around a <c>w:hyperlink</c> or a simple HYPERLINK (<see cref="InnermostFieldAround"/>). The
+        /// fields nested in the runs convert; that field and those around it do not again.</param>
         private static List<object?>? ConvertLinkTabs(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
             List<XElement> runs, int? outerField)
         {
