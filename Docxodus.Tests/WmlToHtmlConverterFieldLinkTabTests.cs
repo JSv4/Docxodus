@@ -360,15 +360,49 @@ public class WmlToHtmlConverterFieldLinkTabTests
     // by that text's width too. This pins only that narrowing. It is not the whole answer: every line of the title then
     // wraps within the narrower box, not just the last, and the text after the link is drawn beside the title's first
     // line rather than after the page number (a known limit, see ooxml_corner_cases.md).
+    //
+    // Whether a wrapping title gets that box at all depends on where the converter measures its last line to end, so
+    // on the fonts it can measure: where the page number would not fit after that line, the entry keeps the
+    // fixed-width tab, with or without text after the link. The runs name DejaVu Serif, which the converter measures on
+    // most Linux hosts and keeps the box with; where it cannot measure it, both entries keep the fixed-width tab.
     [Fact]
-    public void AWrappingLinkEntryEndsItsBoxBeforeTheTextAfterTheLink()
+    public void AWrappingLinkEntryEndsItsBoxBeforeTheTextAfterTheLink() =>
+        AssertAWrappingEntryNarrowsItsBox("<w:pStyle w:val=\"TOC1\"/>", "field", PaginationMode.None);
+
+    // The same with the stop past the line end (490pt, the line ending at 432pt): the title still wraps in its box, which
+    // hands the overhang back to the line; without that box nothing would wrap the title at the line end in flow HTML.
+    [Theory]
+    [InlineData("field", PaginationMode.None)]
+    [InlineData("element", PaginationMode.None)]
+    [InlineData("field", PaginationMode.Paginated)]
+    [InlineData("element", PaginationMode.Paginated)]
+    public void AWrappingLinkEntryWhoseStopIsPastTheLineEndKeepsItsWrappingBox(string form, PaginationMode mode) =>
+        AssertAWrappingEntryNarrowsItsBox(
+            "<w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9800\"/></w:tabs><w:ind w:right=\"720\"/>", form, mode);
+
+    /// <summary>A wrapping entry, then the same with text after its link: where the first has the wrapping box, the second
+    /// has it too, narrower; where the first has none (the converter measures its last line too long for the page
+    /// number), neither has.</summary>
+    private static void AssertAWrappingEntryNarrowsItsBox(string pPr, string form, PaginationMode mode)
     {
-        var wrapping = Run(Hyperlink, Text(string.Join(" ", Enumerable.Repeat("A long contents heading that wraps", 6))))
-            + Run(Hyperlink, "<w:tab/>") + Field("PAGEREF _Toc1 \\h", Run("", Text("12")));
-        var entries = Render(Paragraph(AsField(wrapping)) + Paragraph(AsField(wrapping) + Run("", Text(" more"))) + Heading,
-            new WmlToHtmlConverterSettings());
-        Assert.Equal("wrap", Declaration(TabBox(entries[0]), "flex-wrap"));
-        Assert.True(WidthOf(TabBox(entries[1])) < WidthOf(TabBox(entries[0])));
+        static string Font(string style = "") => $"<w:rPr>{style}<w:rFonts w:ascii=\"DejaVu Serif\" w:hAnsi=\"DejaVu Serif\"/></w:rPr>";
+        const string LinkStyle = "<w:rStyle w:val=\"Hyperlink\"/>";
+        var wrapping = Run(Font(LinkStyle), Text(string.Join(" ", Enumerable.Repeat("A long contents heading that wraps", 6))))
+            + Run(Font(LinkStyle), "<w:tab/>") + Field("PAGEREF _Toc1 \\h", Run(Font(), Text("12")));
+        string Entry(string content) => $"<w:p><w:pPr>{pPr}</w:pPr>{content}</w:p>";
+        var entries = Render(Entry(In(form, wrapping)) + Entry(In(form, wrapping) + Run(Font(), Text(" more"))) + Heading,
+            new WmlToHtmlConverterSettings { RenderPagination = mode });
+        XElement? Box(XElement entry) => Assert.Single(entry.Descendants(), IsTab).Ancestors()
+            .FirstOrDefault(e => Declaration(e, "display") == "inline-flex");
+        if (Box(entries[0]) is not { } reaching)
+        {
+            Assert.Null(Box(entries[1]));
+            return;
+        }
+        Assert.Equal("wrap", Declaration(reaching, "flex-wrap"));
+        var narrowed = Assert.IsType<XElement>(Box(entries[1]));
+        Assert.Equal("wrap", Declaration(narrowed, "flex-wrap"));
+        Assert.True(WidthOf(narrowed) < WidthOf(reaching));
     }
 
     // A tracked insertion holding a tab and the text after it, the paragraph's text going on after the insertion: the
