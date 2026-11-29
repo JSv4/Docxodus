@@ -2925,7 +2925,7 @@ nested in another field's result became a link only with `StampReferenceFields`;
 `FieldRetriever.IsFieldResult` counts a `w:fldSimple` ancestor as a field result, so the converter's
 single "inside a link" test (`IsInsideLink`) covers all three forms and the TOC rule uses it; a field
 nested in another's *result* converts as it does at the top level, in a revision mark too (a field
-nested in an *instruction* only feeds it and converts as before); and both field forms build their
+nested in an *instruction* only feeds it: see "A field nested in another field's code (#1875)"); and both field forms build their
 `<a>` in one place (`HyperlinkFieldLink`). Not covered: a complex field inside a `w:fldSimple`, whose
 content converts element by element, and parts the converter does not annotate with field
 information. Tests: `Docxodus.Tests/WmlToHtmlConverterFieldLinkStyleTests.cs`,
@@ -9986,3 +9986,150 @@ holding a field.
 
 Tests: `IrFieldEnvelopeMarkupRendererTests.CachedReferenceResult_TracksOnlyTheResultAndResolvesToOneLiveField`,
 `IrFieldEnvelopeMarkupRendererTests.Consolidate_SimpleFieldResultAndNearbyEdit_TrackOnlyTheChangedWords`.
+
+## A field nested in another field's code (#1875)
+
+Word shows a field's result only. Whatever sits between a field's begin and separate characters is its
+code, and a field nested there is part of that code: the outer field reads the nested field's result in its
+place, and does not show it. Templates nest fields this way often: an IF on
+PAGE in a header, a HYPERLINK or INCLUDEPICTURE address built from a MERGEFIELD.
+
+```xml
+<w:p>
+  <w:r><w:t xml:space="preserve">If: </w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>1</w:t></w:r>                                  <!-- the nested PAGE's cached result -->
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> &gt; 1 "Later" "First" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>First</w:t></w:r>                              <!-- the IF's cached result -->
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+</w:p>
+<!-- { HYPERLINK "{ MERGEFIELD Url }" }: the MERGEFIELD caches https://example.test/merged, the link shows Visit -->
+<w:p>
+  <w:r><w:t xml:space="preserve">Merge: </w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> HYPERLINK "</w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> MERGEFIELD Url </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>https://example.test/merged</w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:instrText xml:space="preserve">" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>Visit</w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+</w:p>
+```
+
+Measured on authored fixtures:
+
+| Case | Word reference PDF | LibreOffice 25.8 | Docxodus before | Docxodus after |
+|---|---|---|---|---|
+| `{ IF { PAGE } > 1 "Later" "First" }` | `If: First` | `If: Later` (evaluates the IF itself) | `If: 1First` (with `StampReferenceFields`, paginated or page-stamped HTML also marked the `1` as a page number) | `If: First` |
+| `{ HYPERLINK "{ MERGEFIELD Url }" }` | `Merge: Visit`, linking to `https://example.test/merged` | `Merge: https://example.test/mergedVisit`, no link | merged address shown before `Visit`; `href="{ MERGEFIELD Url }"` | `Visit`, linking to the merged address |
+| `{ HYPERLINK "{ QUOTE "https://example.test/quoted" }" }`, result `Go` | `Go`, linking to `https://example.test/quoted` | `Quote: https://example.test/quotedGo`, no link | address shown before `Go`; `href="{ QUOTE "` | `Go`, linking to the quoted address |
+| `{ HYPERLINK "https://example.test/plain" }` (control) | link to that address | link to that address | same | unchanged |
+
+So the link's target is the code with each nested field replaced by its cached result (these fixtures do
+not show whether Word recalculates a nested field first; its cached result is what Docxodus reads). LibreOffice is no
+oracle here: it shows a nested field's result as text and makes no link of such a HYPERLINK field, and it
+recalculates the IF.
+
+Docxodus already hid what a nested field would show, but only in a part that also held a field the
+converter evaluates (a form field, TITLE, DOCPROPERTY or STYLEREF): the field-evaluation pass
+(`NormalizeFieldResults`, `ReadRenderableFields`) marks every run child and `w:fldSimple` inside another
+field's code hidden, and the run, tab-measurement, footnote-numbering and empty-paragraph paths all skip
+marked elements. That pass now also runs on every rendered story in which a field's code holds a nested
+field's result or a simple field (`HasFieldInInstruction`); a nested field with no result, such as the data
+field a citation manager nests in each citation's code, shows nothing and does not start it. Field grouping
+(`ConvertContentThatCanContainFields`) converts an instruction element by element in every mode, a stamped
+reference field's included, so a PAGE or REF field there gets no page-number or reference marker, which the
+paginator would fill in; with `StampReferenceFields` it used to group the instruction's fields.
+
+The session still counts the hidden text as the paragraph's text (a nested result is ordinary run text to
+it), and the browser editor diffs a block's text against the session's and sends its offsets there. So in
+HTML an editor addresses (anchors stamped), a field whose code holds hidden text renders as one atom, as a
+stamped reference does: `<span data-field="atom" data-field-type="IF" data-field-cached="1First">First</span>`,
+holding its result, its cached text the session's text for the whole field in that paragraph (`FieldAtom`).
+Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
+carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
+link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
+followed. A link in an atom's result (an IF whose result holds a HYPERLINK field or a `w:hyperlink`) keeps its
+target in the HTML, which an export of anchor-stamped HTML needs; the editor stops a click on a link inside a
+field marker (`adoptFields` in `npm/src/editor.ts`).
+The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
+after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
+the hidden part. Typing over a selected atom replaces a span that starts in the field's code and reaches past
+it; the session puts the new text before the field (`OutsideFieldCode` in `DocxSession`), untracked or as a
+tracked insertion, where it shows, and still deletes the span. Put in the span's first run, the nested result,
+it would be code. For a field begun in an earlier paragraph the text goes at the start of the field's result in
+this one, else after its end. The place is the field character itself, found again once the span is deleted (a
+tracked deletion rewrites runs): its run is cut there when it holds other text on that side, and a span's ends are
+read at the text holding them, since one run can hold a separate character and the result after it. A span wholly inside one field's code, which only an agent addresses (part of a
+merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
+agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
+two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
+field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
+when the field's begin character shares a run with the text before it). The editor keeps each atom's
+element with its place in the committed text (its length without the converter's direction marks). An atom an edit
+took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
+same character beside it or typed in its place. An edit the diff puts partly inside an atom still there (text typed
+beside a field whose counted text begins with the typed character) moves to the atom's edge, still covering every
+atom taken out and touching no other, else widens to cover it. A field
+pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
+or cut across paragraphs writes each field as the text it shows too.
+Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
+rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
+groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
+grouping would still be counted, by an empty `<span data-field="code" data-field-cached="…">`
+(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker.
+Anchor-stamped HTML therefore carries a field's hidden code text, such as a merged address or a nested PAGE
+result, in `data-field-cached`. A tab in a field's code is hidden with
+the rest of it and takes no part in tab layout (`HasShownTab`); a symbol there is hidden too.
+
+A HYPERLINK field's target comes from `FieldRetriever.EvaluatedInstrText`, the code with each nested field's
+cached result (a simple field's content included) in place of its code; a field nested in that field's own
+code adds nothing, and nor does a live field's nested result tracked as removed (`w:del`, `w:moveFrom`).
+`HyperlinkInstruction.Target` reads each result literally, as one stretch of the operand it is part of, so
+a merged `C:\Docs\file.pdf`, `\\server\share\doc.pdf` or `https://a.test/?q="x"` is the address as
+written rather than code syntax (backslash escapes, quotes). An empty result is an empty operand, so a `\l`
+location built from one names nothing. A deleted simple field's `w:delText` is its result as its `w:t` is. A stamped reference field reads its bookmark
+from the evaluated code too (`{ REF Mark{ PAGE } }` names `Mark1`); kind detection and the page-number parser
+still read `FieldRetriever.InstrText`. The IR reads a HYPERLINK field's code on its own (`IrReader`'s inline
+walker), as written, so for an address built from a nested field the IR's target and the HTML link's differ.
+
+Bookmarks, comment ranges and revision marks in a field's code are not run children, so the pass leaves them
+in place (a bookmark there stays a link target); a comment or note reference run there is hidden, as it
+already was in parts with evaluated fields.
+
+Known limits:
+
+- A nested field is not recalculated: in a paginated header `{ IF { PAGE } > 1 "Later" "First" }` shows its
+  cached result on every page, where Word recalculates it for each page.
+- A nested result that spans paragraphs (a merged address with a paragraph mark in an IF's code) still
+  splits the outer field's paragraph in two; what Word shows for such a code is not established here.
+- Whether Word reads an unquoted nested result that holds a space (`HYPERLINK { MERGEFIELD Url }` merging
+  `my file.pdf`) as one address is not established; Docxodus reads it as one.
+- Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
+  comments part.
+- A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
+  shows nothing, and an edit there stays in the code, where it does not show either.
+- A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
+  paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
+- In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
+  link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
+  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
+  code with empty results, which is valid and which Word fills in again on an update.
+- The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
+  together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
+  covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text
+  that span holds in the page's counting, its hidden code text included. A stamped reference field's atom does
+  the same.
+
+Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
+`Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

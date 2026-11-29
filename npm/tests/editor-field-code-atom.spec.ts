@@ -1,0 +1,713 @@
+import { test, expect, Page } from '@playwright/test';
+
+// Issue #1875: a field whose code holds another field's result shows only its own result. The session still counts
+// the hidden result as the paragraph's text, so in the editor the field is one atom, a field marker whose cached text is
+// the session's text for the whole field. Backspace or Delete beside it removes that text whole (not just the hidden
+// part), typing goes before or after the field, the arrow keys step over it, and a link built from a merged address
+// stays inert to a click, as every link in the editor is.
+
+const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+const code = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const field = (instruction: string, result: string) => char('begin') + instruction + char('separate') + result + char('end');
+
+const fields = [
+  // { IF { PAGE } > 1 "Later" "First" }: the nested PAGE's cached 1 is code.
+  { kind: 'IF', hidden: '1', shown: 'First',
+    xml: field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "First" '), run('First')) },
+  // { HYPERLINK "{ MERGEFIELD Url }" }: the merged address is code, and the link's target.
+  { kind: 'HYPERLINK', hidden: '#merged', shown: 'Visit',
+    xml: field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Visit')) },
+] as const;
+
+/** Where the field's characters sit: in runs of their own, or the begin character in the run of the text before the
+ *  field, or the end character in the run of the text after it, as generated documents often write them. */
+type Shape = 'apart' | 'lead' | 'tail';
+
+function paragraph(fieldXml: string, shape: Shape) {
+  if (shape === 'lead') return '<w:r><w:t xml:space="preserve">Lead </w:t><w:fldChar w:fldCharType="begin"/></w:r>'
+    + fieldXml.slice(char('begin').length) + run(' tail');
+  if (shape === 'tail') return run('Lead ') + fieldXml.slice(0, -char('end').length)
+    + '<w:r><w:fldChar w:fldCharType="end"/><w:t xml:space="preserve"> tail</w:t></w:r>';
+  return run('Lead ') + fieldXml + run(' tail');
+}
+
+async function open(page: Page, fieldXml: string, tracked = false, shape: Shape = 'apart') {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(({ content, tracked }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    const edit = s.raw.replaceXml(anchor, `${start}${content}</w:p>`);
+    if (!edit.success) throw new Error(JSON.stringify(edit));
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, {
+      onEditFailed: (e: unknown) => w.failures.push(e),
+      ...(tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {}),
+    });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, { content: paragraph(fieldXml, shape), tracked });
+}
+
+/** Collapse the caret at the end of `lead` (before the field) or before ` tail` (after it). */
+async function caret(page: Page, side: 'before' | 'after', lead = 'Lead ') {
+  await page.evaluate(({ side, lead }) => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const text = n.textContent ?? '';
+      if (side === 'before' && text.endsWith(lead)) return window.getSelection()!.collapse(n, text.length);
+      if (side === 'after' && text.includes(' tail')) return window.getSelection()!.collapse(n, text.indexOf(' tail'));
+    }
+    throw new Error(`no text ${side} the field`);
+  }, { side, lead });
+}
+
+/** The paragraph's text as the saved session holds it, and any edit the editor reported failed. */
+async function saved(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      return { text: s.getAnchorInfo(id).visibleText as string, failures: w.failures as unknown[] };
+    } finally { s.close(); }
+  });
+}
+
+/** The paragraph's text as the saved session renders it: what a reader sees. */
+async function shownText(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      const body = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').body;
+      return (body.textContent ?? '').replace(/[\u200e\u200f]/g, '');
+    } finally { s.close(); }
+  });
+}
+
+for (const { kind, hidden, shown, xml } of fields) {
+  test.describe(`${kind} field whose code holds a nested result`, () => {
+    test('renders one atom that counts the whole field', async ({ page }) => {
+      await open(page, xml);
+      const atom = await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        const markers = Array.from(block.querySelectorAll<HTMLElement>('[data-field]'));
+        return {
+          count: markers.length,
+          kind: markers[0]?.dataset.field,
+          type: markers[0]?.dataset.fieldType,
+          cached: markers[0]?.dataset.fieldCached,
+          editable: markers[0]?.getAttribute('contenteditable'),
+          inLink: markers[0]?.closest('a')?.getAttribute('href') ?? null,
+          shown: (block.textContent ?? '').replace(/[\u200e\u200f]/g, ''),
+          committed: block.dataset.committedText,
+        };
+      });
+      expect(atom).toEqual({
+        count: 1, kind: 'atom', type: kind, cached: hidden + shown, editable: 'false',
+        inLink: kind === 'HYPERLINK' ? '#merged' : null, shown: `Lead ${shown} tail`, committed: `Lead ${hidden}${shown} tail`,
+      });
+    });
+
+    test('Backspace after the atom removes the field whole', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'after');
+      await page.keyboard.press('Backspace');
+      expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+    });
+
+    test('Delete before the atom removes the field whole', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.press('Delete');
+      expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+    });
+
+    test('typing on either side goes before or after the field', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.type('X');
+      await caret(page, 'after');
+      await page.keyboard.type('Y');
+      expect(await saved(page)).toEqual({ text: `Lead X${hidden}${shown}Y tail`, failures: [] });
+    });
+
+    test('typing over the selected atom replaces the field with text that shows', async ({ page }) => {
+      await open(page, xml);
+      await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        block.focus();
+        const range = document.createRange();
+        range.selectNode(block.querySelector('[data-field]')!);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      });
+      await page.keyboard.type('R');
+      expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+      expect(await shownText(page)).toBe('Lead R tail');
+    });
+
+    test('Shift+ArrowRight selects the atom, and typing replaces the field with text that shows', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.type('R');
+      expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+      expect(await shownText(page)).toBe('Lead R tail');
+    });
+
+    for (const how of ['Control+C', 'Control+X'] as const) {
+      test(`a field copied with ${how} pastes as the text it shows`, async ({ page, context }) => {
+        await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+        await open(page, xml);
+        await page.evaluate(() => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const range = document.createRange();
+          range.selectNode(block.querySelector('[data-field]')!);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        });
+        await page.keyboard.press(how);
+        await page.evaluate(() => {
+          const block: HTMLElement = (window as any).block();
+          window.getSelection()!.selectAllChildren(block);
+          window.getSelection()!.collapseToEnd();
+        });
+        await page.keyboard.press('Control+V');
+        const kept = how === 'Control+C' ? `${hidden}${shown}` : '';
+        expect(await saved(page)).toEqual({ text: `Lead ${kept} tail${shown}`, failures: [] });
+        expect(await shownText(page)).toBe(`Lead ${how === 'Control+C' ? shown : ''} tail${shown}`);
+      });
+    }
+
+    test('ArrowRight steps from before the atom to after it', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.type('Y');
+      expect(await saved(page)).toEqual({ text: `Lead ${hidden}${shown}Y tail`, failures: [] });
+    });
+
+    test('ArrowLeft steps from after the atom to before it', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'after');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.type('Z');
+      expect(await saved(page)).toEqual({ text: `Lead Z${hidden}${shown} tail`, failures: [] });
+    });
+  });
+}
+
+test('clicking a link built from a merged address does not follow it', async ({ page }) => {
+  await open(page, fields[1].xml);
+  const before = page.url();
+  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"]').click();
+  await page.waitForTimeout(200);
+  expect(page.url()).toBe(before);
+  expect(await page.evaluate(() => location.hash)).toBe('');
+  expect(await saved(page)).toEqual({ text: 'Lead #mergedVisit tail', failures: [] });
+});
+
+test('clicking a link in an atom\'s result does not follow it', async ({ page }) => {
+  // { IF { PAGE } > 1 "Later" "{ HYPERLINK "#inner" }" }: the IF is one atom, the link inside its result.
+  await open(page, field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Inner" '),
+    field(code(' HYPERLINK "#inner" '), run('Inner'))));
+  const before = page.url();
+  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"] a').click();
+  await page.waitForTimeout(200);
+  expect(page.url()).toBe(before);
+  expect(await page.evaluate(() => location.hash)).toBe('');
+  expect(await saved(page)).toEqual({ text: 'Lead 1Inner tail', failures: [] });
+});
+
+// { IF { MERGEFIELD Title } = "" "" "" }, the merged Dr in its code: the field shows nothing, but counts "Dr".
+const showsNothing = field(code(' IF ') + field(code(' MERGEFIELD Title '), run('Dr')) + code(' = "" "" "" '), '');
+
+/** The block's text as the page shows it. */
+async function blockText(page: Page) {
+  return page.evaluate(() => ((window as any).block().textContent ?? '').replace(/[\u200e\u200f]/g, ''));
+}
+
+for (const tracked of [false, true]) {
+  for (const select of ['Shift+ArrowRight', 'Shift+ArrowLeft'] as const) {
+    test(`typing over an atom whose field shows nothing keeps the text (${select}${tracked ? ', tracked' : ''})`, async ({ page }) => {
+      await open(page, showsNothing, tracked);
+      await caret(page, select === 'Shift+ArrowRight' ? 'before' : 'after');
+      await page.keyboard.press(select);
+      await page.keyboard.type('R');
+      expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+      expect(await shownText(page)).toBe('Lead R tail');
+      expect(await blockText(page)).toContain('R');
+      // One undo step takes back the whole replacement, in the session and on the page.
+      await page.evaluate(() => (window as any).block().focus());
+      await page.keyboard.press('Control+Z');
+      expect(await saved(page)).toEqual({ text: 'Lead Dr tail', failures: [] });
+      expect(await blockText(page)).toBe('Lead  tail');
+    });
+  }
+}
+
+test('a paste holding a field marker inserts the clipboard\'s text, never its HTML', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+    const data = new DataTransfer();
+    data.setData('text/html', '<span data-field="x">a</span><img src="x:" onerror="window.__xss=\'fired\'">');
+    data.setData('text/plain', 'a');
+    block.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertFromPaste', dataTransfer: data, bubbles: true, cancelable: true,
+    }));
+  });
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+  expect(await page.evaluate(() => document.querySelectorAll('[onerror]').length)).toBe(0);
+  expect(await saved(page)).toEqual({ text: 'Lead 1First taila', failures: [] });
+});
+
+// Copy and cut of a selection spanning blocks write each field as the text it shows, as a copy within one block does:
+// pasted, the hidden code text (the nested PAGE's 1, the merged address) never appears.
+test('a selection across blocks copies and cuts each field as the text it shows', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate((paragraphs) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    for (const content of paragraphs.slice(1).reverse())
+      if (!s.raw.insertXml(anchor, 'after', `${start}${content}</w:p>`).success) throw new Error('insert');
+    if (!s.raw.replaceXml(anchor, `${start}${paragraphs[0]}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('p[data-anchor][contenteditable="true"]'));
+  }, [run('Lead ') + fields[0].xml + run(' tail'), run('Next ') + fields[1].xml + run(' end'), run('Paste:')]);
+  // From just before the IF atom to just after the HYPERLINK atom.
+  const select = () => page.evaluate(() => {
+    const [first, second] = (window as any).blocks() as HTMLElement[];
+    const text = (block: HTMLElement, wanted: string) => {
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) if ((n.textContent ?? '').includes(wanted)) return n as Text;
+      throw new Error(wanted);
+    };
+    first.focus();
+    const lead = text(first, 'Lead '), end = text(second, ' end');
+    const range = document.createRange();
+    range.setStart(lead, lead.data.indexOf('Lead ') + 5);
+    range.setEnd(end, end.data.indexOf(' end'));
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const hidden = /1First|#merged/;
+  const shownOf = (html: string) => page.evaluate((html) =>
+    new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '', html);
+
+  await select();
+  await page.keyboard.press('Control+C');
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return { text: await navigator.clipboard.readText(), html: await (await item.getType('text/html')).text() };
+  });
+  expect(copied.text).toContain('First');
+  expect(copied.text).not.toMatch(hidden);
+  expect(await shownOf(copied.html)).not.toMatch(hidden);
+
+  await select();
+  const cut = await page.evaluate(() => {
+    const data = new DataTransfer();
+    document.activeElement!.dispatchEvent(new ClipboardEvent('cut', { clipboardData: data, bubbles: true, cancelable: true }));
+    return { text: data.getData('text/plain'), html: data.getData('text/html') };
+  });
+  expect(cut.text).toBe('First tail\nNext Visit');
+  expect(await shownOf(cut.html)).not.toMatch(hidden);
+
+  // Pasted into the last paragraph, the cut is only what the fields showed.
+  await page.evaluate(async (cut) => {
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/plain': new Blob([cut.text], { type: 'text/plain' }), 'text/html': new Blob([cut.html], { type: 'text/html' }),
+    })]);
+    const block = ((window as any).blocks() as HTMLElement[]).find((b) => (b.textContent ?? '').includes('Paste:'))!;
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  }, cut);
+  await page.keyboard.press('Control+V');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const texts = await page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:'))
+        .map((id) => s.getAnchorInfo(id).visibleText as string);
+    } finally { s.close(); }
+  });
+  const pasted = texts.find((t) => t.startsWith('Paste:'))!;
+  expect(pasted).toContain('First tail');
+  expect(pasted).toContain('Next Visit');
+  expect(pasted).not.toMatch(hidden);
+  expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+});
+
+// Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
+// put text typed at the field's start after the field, and the deletion follows it there.
+for (const shape of ['lead', 'tail', 'apart'] as const) {
+  for (const [name, xml, original] of [['IF', fields[0].xml, 'Lead 1First tail'], ['empty IF', showsNothing, 'Lead Dr tail'],
+    ['HYPERLINK', fields[1].xml, 'Lead #mergedVisit tail']] as const) {
+    for (const tracked of [false, true]) {
+      test(`typing over a ${name} atom keeps the text (${shape} runs${tracked ? ', tracked' : ''})`, async ({ page }) => {
+        await open(page, xml, tracked, shape);
+        await caret(page, 'before');
+        await page.keyboard.press('Shift+ArrowRight');
+        await page.keyboard.type('R');
+        expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+        expect(await shownText(page)).toBe('Lead R tail');
+        await page.evaluate(() => (window as any).block().focus());
+        await page.keyboard.press('Control+Z');
+        expect(await saved(page)).toEqual({ text: original, failures: [] });
+      });
+    }
+  }
+}
+
+/** The target of the block's link as the saved session renders it. */
+async function href(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      return new DOMParser().parseFromString(s.renderBlock(id), 'text/html').querySelector('a[href]')?.getAttribute('href') ?? null;
+    } finally { s.close(); }
+  });
+}
+
+// Text typed beside an atom whose counted text begins (or ends) with the typed character stays beside it, not in the
+// field's hidden code; Backspace and Delete beside an atom take the character beside it.
+for (const { kind, hidden, shown, xml } of fields) {
+  const first = hidden[0], last = shown[shown.length - 1];
+  const link = kind === 'HYPERLINK' ? '#merged' : null;
+  test(`typing an atom's first character before it, and deleting it, leave the ${kind} field as it was`, async ({ page }) => {
+    await open(page, xml);
+    await caret(page, 'before');
+    await page.keyboard.type(first);
+    expect(await saved(page)).toEqual({ text: `Lead ${first}${hidden}${shown} tail`, failures: [] });
+    expect(await shownText(page)).toBe(`Lead ${first}${shown} tail`);
+    expect(await href(page)).toBe(link);
+    await caret(page, 'before', `Lead ${first}`);
+    await page.keyboard.press('Backspace');
+    expect(await saved(page)).toEqual({ text: `Lead ${hidden}${shown} tail`, failures: [] });
+    expect(await href(page)).toBe(link);
+  });
+
+  test(`typing an atom's last character after it, and Backspace and Delete beside it (${kind})`, async ({ page }) => {
+    await open(page, xml);
+    await caret(page, 'after');
+    await page.keyboard.type(last);
+    expect(await saved(page)).toEqual({ text: `Lead ${hidden}${shown}${last} tail`, failures: [] });
+    expect(await shownText(page)).toBe(`Lead ${shown}${last} tail`);
+    expect(await href(page)).toBe(link);
+    await caret(page, 'before');
+    await page.keyboard.press('Backspace');
+    expect(await saved(page)).toEqual({ text: `Lead${hidden}${shown}${last} tail`, failures: [] });
+    await caret(page, 'after');
+    await page.keyboard.press('Delete');
+    expect(await saved(page)).toEqual({ text: `Lead${hidden}${shown}${last}tail`, failures: [] });
+    expect(await href(page)).toBe(link);
+  });
+}
+
+// A paste whose HTML holds a field marker inserts only the clipboard's plain text, so with none it inserts nothing:
+// clipboard HTML is never read.
+test('a paste of field HTML with no plain text inserts nothing', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+    const data = new DataTransfer();
+    data.setData('text/html', '<span data-field="atom" data-field-cached="Hidden">Shown</span>');
+    block.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer: data, bubbles: true, cancelable: true }));
+  });
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+});
+
+// Typing over a selected atom the first or last character of its counted text, or deleting an atom whose first
+// character is the text after it: the edit takes the whole field, never a character of its hidden code or its result,
+// and the typed text shows outside the field (the diff of the two texts would put the edit partly inside the field).
+
+/** The saved paragraph's live text outside every field, and whether it holds a tracked insertion. */
+async function outsideFields(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      let depth = 0, text = '';
+      for (const [, kind, t] of (s.raw.getXml(id) as string).matchAll(
+        /<w:fldChar\b[^>]*w:fldCharType="(begin|end)"|<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)) {
+        if (kind) depth += kind === 'begin' ? 1 : -1;
+        else if (depth === 0) text += t;
+      }
+      return { text, inserted: (s.raw.getXml(id) as string).includes('<w:ins ') };
+    } finally { s.close(); }
+  });
+}
+
+const counted = [
+  { name: 'IF', xml: fields[0].xml, text: '1First' },
+  { name: 'empty IF', xml: showsNothing, text: 'Dr' },
+  { name: 'HYPERLINK', xml: fields[1].xml, text: '#mergedVisit' },
+] as const;
+for (const { name, xml, text } of counted) {
+  for (const tracked of [false, true]) {
+    for (const typed of [text[0], text[text.length - 1]]) {
+      test(`typing ${typed} over a selected ${name} atom shows it${tracked ? ' (tracked)' : ''}`, async ({ page }) => {
+        await open(page, xml, tracked);
+        await caret(page, 'before');
+        await page.keyboard.press('Shift+ArrowRight');
+        await page.keyboard.type(typed);
+        expect(await saved(page)).toEqual({ text: `Lead ${typed} tail`, failures: [] });
+        expect(await shownText(page)).toBe(`Lead ${typed} tail`);
+        expect(await outsideFields(page)).toEqual({ text: `Lead ${typed} tail`, inserted: tracked });
+        await page.evaluate(() => (window as any).block().focus());
+        await page.keyboard.press('Control+Z');
+        expect(await saved(page)).toEqual({ text: `Lead ${text} tail`, failures: [] });
+      });
+    }
+    for (const key of ['Delete', 'Backspace'] as const) {
+      test(`${key} takes a ${name} atom whole when the text after it begins with its first character${tracked ? ' (tracked)' : ''}`,
+        async ({ page }) => {
+          await open(page, xml + run(text[0]), tracked);
+          await caret(page, 'before');
+          if (key === 'Backspace') await page.keyboard.press('ArrowRight');
+          await page.keyboard.press(key);
+          expect(await saved(page)).toEqual({ text: `Lead ${text[0]} tail`, failures: [] });
+          expect(await shownText(page)).toBe(`Lead ${text[0]} tail`);
+          // Only the field goes: the text after it is neither deleted nor typed again.
+          expect(await outsideFields(page)).toEqual({ text: `Lead ${text[0]} tail`, inserted: false });
+        });
+    }
+  }
+}
+
+// Typing over a selected atom, after text that ends with the atom's first character, the rest of the atom's counted
+// text: the atom is gone, so the edit is the field, not that character beside it.
+for (const { name, xml, text } of counted) {
+  for (const tracked of [false, true]) {
+    test(`typing over a ${name} atom after its first character keeps that character${tracked ? ' (tracked)' : ''}`,
+      async ({ page }) => {
+        await open(page, run(text[0]) + xml, tracked);
+        await caret(page, 'before', text[0]);
+        await page.keyboard.press('Shift+ArrowRight');
+        await page.keyboard.type(text.slice(1));
+        expect(await saved(page)).toEqual({ text: `Lead ${text} tail`, failures: [] });
+        expect(await shownText(page)).toBe(`Lead ${text} tail`);
+        expect(await outsideFields(page)).toEqual({ text: `Lead ${text} tail`, inserted: tracked });
+      });
+  }
+}
+
+// Typing over a selected atom its own counted text leaves the block's text as it was, but the field goes: the typed
+// text shows, hidden code text and all.
+for (const tracked of [false, true]) {
+  test(`typing over an IF atom its own counted text replaces the field${tracked ? ' (tracked)' : ''}`, async ({ page }) => {
+    await open(page, fields[0].xml, tracked);
+    await caret(page, 'before');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.type('1First');
+    expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead 1First tail');
+    expect(await outsideFields(page)).toEqual({ text: 'Lead 1First tail', inserted: tracked });
+  });
+}
+
+// Deleting an atom and text after it, where the atom before it ends as they begin: only the deleted atom and text go,
+// and the atom before keeps its text.
+const ending = (counted: string, shown: string) =>
+  field(code(' IF ') + field(code(' PAGE '), run(counted[0])) + code(` = "${counted[0]}" "${shown}" "no" `), run(shown));
+for (const tracked of [false, true]) {
+  test(`deleting an atom and text after it leaves the atom before it whole${tracked ? ' (tracked)' : ''}`, async ({ page }) => {
+    await open(page, ending('xbbbbbb', 'bbbbbb') + ending('bbbb', 'bbb') + run('bbb'), tracked);
+    await page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const atoms = block.querySelectorAll('[data-field="atom"]');
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      let literal = walker.nextNode();
+      while (literal && (literal.parentElement!.closest('[data-field]') || !literal.textContent!.startsWith('bbb'))) literal = walker.nextNode();
+      const range = document.createRange();
+      range.setStartAfter(atoms[0]);
+      range.setEnd(literal!, 2);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await page.keyboard.press('Delete');
+    expect(await saved(page)).toEqual({ text: 'Lead xbbbbbbb tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead bbbbbbb tail');
+    expect((await outsideFields(page)).text).toBe('Lead b tail');
+  });
+}
+
+// A selection from an atom into the text after it, typed over with text beginning as the field's counted text does:
+// the edit still takes the whole field and the selected text, and the typed text shows outside the field.
+for (const { name, xml, text } of [counted[0], counted[2]]) {
+  for (const tracked of [false, true]) {
+    test(`typing over a selection from a ${name} atom into the text after it${tracked ? ' (tracked)' : ''}`, async ({ page }) => {
+      await open(page, xml, tracked);
+      await caret(page, 'before');
+      for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.type(`${text[0]}Q`);
+      expect(await saved(page)).toEqual({ text: `Lead ${text[0]}Qail`, failures: [] });
+      expect(await shownText(page)).toBe(`Lead ${text[0]}Qail`);
+      expect((await outsideFields(page)).text).toBe(`Lead ${text[0]}Qail`);
+    });
+  }
+}
+
+// A cut across paragraphs leaves out the break that only holds the caret after a paragraph's last tab.
+test('a cut across paragraphs leaves out the caret\'s placeholder break', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate((paragraphs) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.insertXml(anchor, 'after', `${start}${paragraphs[1]}</w:p>`).success) throw new Error('insert');
+    if (!s.raw.replaceXml(anchor, `${start}${paragraphs[0]}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.editor = D.DocxEditor.open(container, bytes, D, {});
+    w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('p[data-anchor][contenteditable="true"]'));
+  }, ['<w:r><w:t xml:space="preserve">Lead</w:t><w:tab/></w:r><w:r><w:br/></w:r><w:r><w:t>Line</w:t><w:tab/></w:r>', run('Next end')]);
+  // The caret steps over the last tab, where the editor gives it a placeholder break to stand before.
+  await page.evaluate(() => {
+    const [first] = (window as any).blocks() as HTMLElement[];
+    first.focus();
+    const walker = document.createTreeWalker(first, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode())
+      if (n.textContent === 'Line') return window.getSelection()!.collapse(n, 4);
+  });
+  await page.keyboard.press('ArrowRight');
+  const placeholder = await page.evaluate(() => {
+    const [first] = (window as any).blocks() as HTMLElement[];
+    return first.lastChild?.nodeName === 'BR' && !(first.lastChild as HTMLElement).hasAttribute('data-docx-break');
+  });
+  expect(placeholder).toBe(true);
+  const cut = await page.evaluate(() => {
+    const [first, second] = (window as any).blocks() as HTMLElement[];
+    const range = document.createRange();
+    range.setStart(first, 0);
+    const end = document.createTreeWalker(second, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    range.setEnd(end, end.data.indexOf(' end'));
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const data = new DataTransfer();
+    first.dispatchEvent(new ClipboardEvent('cut', { clipboardData: data, bubbles: true, cancelable: true }));
+    const html = new DOMParser().parseFromString(data.getData('text/html'), 'text/html').body;
+    return { text: data.getData('text/plain'), breaks: html.querySelectorAll('br').length };
+  });
+  expect(cut).toEqual({ text: 'Lead\t\nLine\t\nNext', breaks: 1 });
+});
+
+// A field's cached text can hold the converter's direction marks (a page-number field in a right-to-left paragraph of
+// the page view); the editor measures it without them, as it does the rest of the text, so typing after the field at
+// the paragraph's end is not taken for an edit inside it.
+test('typing after a page-number field that ends a right-to-left paragraph', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const rtl = (inner: string) => `<w:r><w:rPr><w:rtl/></w:rPr>${inner}</w:r>`;
+  await page.evaluate((content) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { paginated: true, onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, '<w:pPr><w:bidi/></w:pPr>' + rtl('<w:t xml:space="preserve">שלום </w:t>') + rtl('<w:fldChar w:fldCharType="begin"/>')
+    + rtl('<w:instrText xml:space="preserve"> PAGE </w:instrText>') + rtl('<w:fldChar w:fldCharType="separate"/>')
+    + rtl('<w:t>1</w:t>') + rtl('<w:fldChar w:fldCharType="end"/>'));
+  expect(await page.evaluate(() => /[‎‏]/.test((window as any).block().querySelector('[data-field]').dataset.fieldCached)))
+    .toBe(true);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.collapse(block, block.childNodes.length);
+  });
+  await page.keyboard.type('x');
+  expect(await saved(page)).toEqual({ text: 'שלום 1x', failures: [] });
+});
+
+// A field inside a rendered tracked deletion is chrome: the committed text leaves it out, so its counted text must
+// not be recorded as a field span either, or typing in the live text beside it reads as an edit inside the field.
+test('typing beside a field inside a rendered tracked deletion', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const del = (inner: string) => `<w:r>${inner}</w:r>`;
+  await page.evaluate((content) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, {
+      paginated: true, trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer',
+      onEditFailed: (e: unknown) => w.failures.push(e),
+    });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, '<w:del w:id="9" w:author="Author" w:date="2026-01-01T00:00:00Z">'
+    + del('<w:fldChar w:fldCharType="begin"/>') + del('<w:delInstrText xml:space="preserve"> PAGE </w:delInstrText>')
+    + del('<w:fldChar w:fldCharType="separate"/>') + del('<w:delText>123456789</w:delText>')
+    + del('<w:fldChar w:fldCharType="end"/>') + '</w:del>' + run('Hi'));
+  // The shape under test: a field marker the editor renders inside a tracked deletion.
+  expect(await page.evaluate(() => !!(window as any).block().querySelector('del[class*="-del"] [data-field]'))).toBe(true);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.textContent === 'Hi' && !n.parentElement!.closest('del')) return window.getSelection()!.collapse(n, 1);
+    }
+    throw new Error('no live Hi');
+  });
+  await page.keyboard.type('X');
+  expect(await saved(page)).toEqual({ text: 'HXi', failures: [] });
+});

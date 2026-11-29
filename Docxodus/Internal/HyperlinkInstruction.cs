@@ -2,13 +2,18 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Text;
 
 namespace Docxodus.Internal;
 
 /// <summary>
 /// Reads where a <c>HYPERLINK</c> field instruction points. The IR and the HTML converter both read it here, so a
-/// field's link has one target whichever of them reads it.
+/// field's link has one target whichever of them reads it. A field nested in the code is the exception: the HTML
+/// converter passes the code with each nested field replaced by its cached result, as Word links (issue #1875),
+/// and the IR passes the code as written.
 /// </summary>
 internal static class HyperlinkInstruction
 {
@@ -25,7 +30,10 @@ internal static class HyperlinkInstruction
     /// backslash escapes the character after it, as Word writes a path (<c>"\\\\server\\share"</c>) and as
     /// <c>DocxSession</c>'s field tokenizer reads it. An empty value names nothing.
     /// </remarks>
-    public static string? Target(string instruction)
+    public static string? Target(string instruction) => Target(instruction, null);
+
+    /// <param name="restore">Gives each operand's text before it is read (the nested results in it put back).</param>
+    private static string? Target(string instruction, Func<string, string>? restore)
     {
         var s = instruction.Trim();
         if (!s.StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase))
@@ -46,7 +54,7 @@ internal static class HyperlinkInstruction
                 pending = takesValue ? name : null;
                 if (i < s.Length && !char.IsWhiteSpace(s[i]))
                 {
-                    var glued = ReadOperand(s, ref i);
+                    var glued = Restored(ReadOperand(s, ref i));
                     if (takesValue) Assign(name, glued);
                     pending = null;
                 }
@@ -57,7 +65,7 @@ internal static class HyperlinkInstruction
                 i++; // a lone backslash names no switch
                 continue;
             }
-            var operand = ReadOperand(s, ref i);
+            var operand = Restored(ReadOperand(s, ref i));
             if (pending is { } owner) Assign(owner, operand);
             else if (operand.Length > 0) address ??= operand;
             pending = null;
@@ -70,6 +78,39 @@ internal static class HyperlinkInstruction
         {
             if (name == 'l' && value.Length > 0) location ??= value;
         }
+
+        string Restored(string operand) => restore is null ? operand : restore(operand);
+    }
+
+    /// <summary>
+    /// The target of a code made of pieces, each the field's own code or (<c>Result</c>) a nested field's cached result,
+    /// as <see cref="FieldRetriever.EvaluatedInstrText"/> reads them. A result is read literally, as one stretch of the
+    /// operand it is part of: its spaces, quotes and backslashes are text, not the code's syntax, so a merged
+    /// <c>C:\Docs\a.pdf</c> in <c>"{ MERGEFIELD Path }"</c> is the address <c>C:\Docs\a.pdf</c> (issue #1875). An
+    /// empty result is an empty operand, which names nothing.
+    /// </summary>
+    public static string? Target(IReadOnlyList<(string Text, bool Result)> pieces)
+    {
+        // Each result stands in the code as its number between two marks, a private-use character no piece holds, which
+        // no tokenizer rule touches; each operand gets its results back before it is read.
+        var mark = Enumerable.Range(0xE000, 0x1900).Select(c => (char)c).FirstOrDefault(c => !pieces.Any(p => p.Text.Contains(c)));
+        if (mark == default)
+            return Target(string.Concat(pieces.Select(p => p.Text)));
+        var code = new StringBuilder();
+        var results = new List<string>();
+        foreach (var (text, result) in pieces)
+        {
+            if (!result)
+            {
+                code.Append(text);
+                continue;
+            }
+            code.Append(mark).Append(results.Count.ToString(CultureInfo.InvariantCulture)).Append(mark);
+            results.Add(text);
+        }
+        return Target(code.ToString(), operand => string.Concat(operand.Split(mark).Select((part, index) =>
+            index % 2 == 1 && int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n < results.Count
+                ? results[n] : part)));
     }
 
     /// <summary>The quoted (without its quotes, double or single as the field tokenizer takes them, escapes read) or

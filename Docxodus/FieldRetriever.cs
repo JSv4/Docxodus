@@ -93,6 +93,63 @@ namespace Docxodus
         }
 
         /// <summary>
+        /// The code of field <paramref name="id"/> as Word reads it to run the field, in order: the code's own text, and in
+        /// place of each field nested in it that field's cached result (<c>Result</c> true), so a <c>HYPERLINK</c> whose
+        /// address is a <c>MERGEFIELD</c> points to the merged address. A simple field's content is its result.
+        /// <see cref="InstrText"/> keeps a nested field's code instead, in braces. Only results show through: a field
+        /// nested in a nested field's code adds nothing, and nor does a live field's nested result that is tracked as
+        /// removed (in a <c>w:del</c> or <c>w:moveFrom</c>).
+        /// </summary>
+        internal static List<(string Text, bool Result)> EvaluatedInstrText(XElement root, int id)
+        {
+            var pieces = new List<(string Text, bool Result)>();
+            var cached = root.Annotation<Dictionary<int, List<XElement>>>();
+            if (cached == null || !cached.TryGetValue(id, out var elements))
+                return pieces;
+            // As InstrText reads a deleted field's code from w:delInstrText, a deleted field's nested results are
+            // w:delText, and a moved-away field's are the w:t its move source keeps.
+            var deletedField = IsDeletedField(root, id);
+            foreach (var element in elements)
+            {
+                // A field nested in the code starts a result there, though it may hold no text (a merge field that
+                // merged nothing): an empty result is still an operand, so the code's next one is not read in its
+                // place. One nested in a nested field's code starts nothing, as its text shows nothing.
+                var opens = element.Name == W.fldSimple
+                    || (element.Name == W.fldChar && (string?)element.Attribute(W.fldCharType) == "begin");
+                bool nested = false, shown = true, own = opens && element.Name == W.fldChar;
+                foreach (var info in element.Annotation<Stack<FieldElementTypeInfo>>()!)
+                {
+                    if (info.Id == id)
+                        break;
+                    nested = true;
+                    // (A begin character's own field is the one it starts.)
+                    shown &= own || info.FieldElementType == FieldElementTypeEnum.Result;
+                    own = false;
+                }
+                // A simple field's cached text, live or deleted, is its result; which shows is decided below.
+                var result = nested || ((element.Name == W.t || element.Name == W.delText)
+                    && element.Ancestors(W.fldSimple).Any(simple =>
+                        simple.Annotation<Stack<FieldElementTypeInfo>>()?.Any(info => info.Id == id) == true));
+                result |= opens;
+                var text = opens ? shown && Kept(element, deletedField)
+                    : !result ? element.Name == W.instrText || (deletedField && element.Name == W.delInstrText)
+                    : shown && (element.Name == W.t || (deletedField && element.Name == W.delText)) && Kept(element, deletedField);
+                if (!text)
+                    continue;
+                var value = opens ? "" : element.Value;
+                if (pieces.Count > 0 && pieces[^1].Result == result)
+                    pieces[^1] = (pieces[^1].Text + value, result);
+                else
+                    pieces.Add((value, result));
+            }
+            return pieces;
+
+            // A live field's nested result tracked as removed is no part of its code.
+            static bool Kept(XElement element, bool deletedField) =>
+                deletedField || !element.Ancestors().Any(a => a.Name == W.del || a.Name == W.moveFrom);
+        }
+
+        /// <summary>
         /// Returns whether <paramref name="element"/> is in the cached result of a field of
         /// <paramref name="fieldType"/>: a complex field's, or a simple field's, whose content is
         /// its result. Nested fields are considered independently, so a PAGEREF result nested

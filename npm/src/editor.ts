@@ -977,6 +977,24 @@ function isTab(node: Node): node is HTMLElement {
   return node.nodeType === 1 && (node as HTMLElement).hasAttribute("data-docx-tab");
 }
 
+/** Range.cloneContents keeps the selected descendants in document order, including partial ancestors: `visit` gets
+ *  each element of `clone` with its live counterpart, for what the clone loses with its editing host. */
+function eachClonedElement(range: Range, clone: ParentNode,
+  visit: (copy: HTMLElement, original: HTMLElement) => void): void {
+  const common = range.commonAncestorContainer;
+  const source = (common.ownerDocument ?? document).createTreeWalker(common, NodeFilter.SHOW_ELEMENT,
+    { acceptNode: node => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
+  clone.querySelectorAll<HTMLElement>("*").forEach(copy => visit(copy, source.nextNode() as HTMLElement));
+}
+
+/** A copy of `range`'s content without the caret's placeholder breaks, which only a live node can tell from authored
+ *  ones. */
+function cloneWithoutPlaceholders(range: Range): DocumentFragment {
+  const fragment = range.cloneContents();
+  eachClonedElement(range, fragment, (copy, original) => { if (isPlaceholderBreak(original)) copy.remove(); });
+  return fragment;
+}
+
 /** Chromium's final, unstamped BR holds the caret on an empty line; it is not another break. */
 function isPlaceholderBreak(node: HTMLElement): boolean {
   if (node.tagName !== "BR" || node.hasAttribute("data-docx-break")) return false;
@@ -1010,12 +1028,42 @@ function fieldText(field: HTMLElement): string {
   return field.dataset.fieldCached ?? field.textContent ?? "";
 }
 
-/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. */
+/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. A link in the field,
+ *  now a non-editable island, would follow a click, which a link in the editable flow does not (issue #1875). */
 function adoptFields(block: HTMLElement): void {
   for (const field of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
     if (field.dataset.fieldCached === undefined) field.dataset.fieldCached = field.textContent ?? "";
     field.setAttribute("contenteditable", "false");
+    field.querySelectorAll("a[href]").forEach((link) => {
+      for (const type of ["click", "auxclick"]) link.addEventListener(type, stopLink);
+    });
   }
+}
+
+const stopLink = (ev: Event): void => ev.preventDefault();
+
+/** A field copied in the editor keeps its marker, whose cached text (a field's hidden code text included) the editor
+ *  counts, and would commit as typed text. Such a paste is the clipboard's plain text, what the field shows; its HTML
+ *  is never inserted (issue #1875). */
+function pasteFieldsAsShown(ev: InputEvent): void {
+  const data = ev.inputType === "insertFromPaste" ? ev.dataTransfer : null;
+  if (ev.defaultPrevented || !data?.getData("text/html").includes("data-field")) return;
+  ev.preventDefault();
+  document.execCommand("insertText", false, data.getData("text/plain"));
+}
+
+/** Each field atom of a block, with where its counted text lies in the block's committed text, as [atom, offset,
+ *  length]. Kept off the DOM, so the block's markup is only the render's (an in-place image repaint compares it). */
+const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]>();
+
+/** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
+function markCommitted(el: HTMLElement): void {
+  el.dataset.committedText = blockContentText(el);
+  committedFields.set(el, Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
+    // A field inside generated chrome, such as a rendered tracked deletion, is not in the committed text.
+    .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field))
+    .map((field) => [field, contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field)),
+      stripBidi(fieldText(field)).length]));
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -1138,10 +1186,11 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
 
 /** Visible content text of `block`, excluding generated list-marker text (the same content
  *  caretOffsetIn/contentOffsetOf count). */
-function blockContentText(block: HTMLElement): string {
+function blockContentText(block: Node, shown = false): string {
   let out = "";
   const walk = (node: Node): void => {
-    const atom = atomText(node);
+    // `shown`: a field is the text it shows (its children), as a copy gives it, not the text it counts (issue #1875).
+    const atom = shown && isField(node) ? null : atomText(node);
     if (atom !== null && !isInMarker(node)) {
       out += stripBidi(atom);
     } else if (node.nodeType === 3 /* TEXT_NODE */) {
@@ -1696,10 +1745,7 @@ export class DocxEditor {
     };
     const common = range.commonAncestorContainer;
     inlineTextStyle(clone, common.nodeType === 1 ? common as Element : common.parentElement!);
-    const source = this.container.ownerDocument.createTreeWalker(common, NodeFilter.SHOW_ELEMENT,
-      { acceptNode: node => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
-    clone.querySelectorAll<HTMLElement>("*").forEach(copy => {
-      const original = source.nextNode() as HTMLElement;
+    eachClonedElement(range, clone, (copy, original) => {
       if (isPlaceholderBreak(original)) { copy.remove(); return; }
       const display = inlineTextStyle(copy, original).display;
       if (display.includes("flex") || display === "none") copy.style.display = display;
@@ -3188,7 +3234,7 @@ export class DocxEditor {
     adoptFields(el);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
-    el.dataset.committedText = blockContentText(el);
+    markCommitted(el);
     el.addEventListener("focus", () => {
       this.activeBlock = el;
       // Follow the caret's section so a cover-page-plus-body document shows the stories that
@@ -3202,6 +3248,7 @@ export class DocxEditor {
     el.addEventListener("beforeinput", (ev) => {
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
+      pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
@@ -3270,7 +3317,7 @@ export class DocxEditor {
     // another bullet; numbering also needs whole-document context a single-block render lacks. The
     // DOM already shows what the user typed with the correct marker — sync the baseline only.
     if (el.querySelector(":scope > [data-list-marker]")) {
-      el.dataset.committedText = blockContentText(el);
+      markCommitted(el);
       this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
       return;
     }
@@ -3629,7 +3676,10 @@ export class DocxEditor {
     // committed "" over a paragraph another op just filled would wipe that op's work.
     const old = stripBidi(el.dataset.committedText ?? "").replace(/\u00a0$/, " ");
     const next = blockContentText(el).replace(/\u00a0$/, " ");
-    if (old === next) return null;
+    // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
+    const fields = committedFields.get(el) ?? [];
+    const gone = fields.filter(([field]) => !el.contains(field));
+    if (old === next && !gone.length) return null;
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
@@ -3666,15 +3716,58 @@ export class DocxEditor {
       );
     }
 
+    // Field atoms, where the committed text has them (issue #1875). The caret is never inside one. An atom the edit
+    // took out goes whole: the diff is bounded to cover it, so no character of its counted text is matched with the same
+    // character beside it or typed in its place. An edit the diff puts partly inside an atom still there is text typed
+    // or deleted beside it: it moves to the atom's edge where it gives the same text, covers every atom taken out and
+    // touches no atom still there; else it widens to cover the atom.
+    const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
     const minLen = Math.min(old.length, next.length);
     let p = 0;
-    while (p < minLen && old[p] === next[p]) p++;
+    while (p < minLen && p < first && old[p] === next[p]) p++;
     let s = 0;
-    while (s < minLen - p && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+    while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
 
     let start = p;
     let len = old.length - p - s;
     let middle = next.slice(p, next.length - s);
+
+    const fits = (from: number) => fields.every(([field, at, n]) => !el.contains(field) ? from <= at && from + len >= at + n
+      : len === 0 ? !(from > at && from < at + n) : from + len <= at || from >= at + n);
+    for (const [field, at, n] of fields) {
+      const partly = len === 0 ? start > at && start < at + n
+        : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
+      if (!el.contains(field) || !partly) continue;
+      const edge = [at - len, at + n].find((edge) => edge >= 0 && fits(edge)
+        && old.slice(0, edge) + next.slice(edge, edge + middle.length) + old.slice(edge + len) === next);
+      const from = edge ?? Math.min(start, at), to = edge === undefined ? Math.max(start + len, at + n) : edge + len;
+      middle = next.slice(from, next.length - (old.length - to));
+      start = from;
+      len = to - from;
+    }
+
+    // A replacement that starts at a field atom or covers one goes in as two edits in one undo step: the text first, a
+    // plain insertion beside the field while it stands, then the deletion of the field's text wherever the insertion
+    // left it (before the text, or after it when the engine put the text after the field). Replaced as one, the text
+    // would go where the span starts: in the field's code, or in the result of a field that shows nothing.
+    const bridge = this.exports.DocxSessionBridge;
+    if (len > 0 && middle && bridge.BeginTransaction
+      && fields.some(([, at, n]) => at === start || (at >= start && at + n <= start + len))) {
+      const tx = bridge.BeginTransaction(this.handle);
+      const inserted = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, fullId, start, 0, middle,
+        deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
+      const id = inserted.modified?.[0]?.id ?? fullId;
+      const text = inserted.success ? this.sessionTextOf(id) : null;
+      const before = old.slice(0, start), cut = old.slice(start, start + len), after = old.slice(start + len);
+      const at = text === before + middle + cut + after ? start + middle.length : text === before + cut + middle + after ? start : -1;
+      const result = at < 0 ? null
+        : this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, id, at, len, ""), { expectRejection: true });
+      if (result?.success) {
+        bridge.CommitTransaction!(tx);
+        return result;
+      }
+      bridge.RollbackTransaction?.(tx); // and the edit goes in as one replacement, as before
+    }
 
     if (len === 0) {
       // A pure insertion. The engine inserts a NEW run at a run boundary (and steps outside a
@@ -3716,7 +3809,7 @@ export class DocxEditor {
       this.restoreBlock(el, fullId);
       return undefined;
     }
-    el.dataset.committedText = blockContentText(el);
+    markCommitted(el);
     return result.modified?.[0]?.id ?? fullId;
   }
 
@@ -4204,11 +4297,15 @@ export class DocxEditor {
     }
   }
 
-  /** The selected text of a selection spanning blocks, a line for each block. */
+  /** The selected text of a selection spanning blocks, a line for each block, each field the text it shows. */
   private crossBlockText(blocks: HTMLElement[]): string {
-    return this.multiBlockTargets(blocks).map((t) => {
-      const text = blockContentText(t.block);
-      return t.span ? text.slice(t.span.start, t.span.start + t.span.length) : text;
+    const range = window.getSelection()!.getRangeAt(0);
+    return blocks.map((block) => {
+      const part = document.createRange();
+      part.selectNodeContents(block);
+      if (block.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      return blockContentText(cloneWithoutPlaceholders(part), true);
     }).join("\n");
   }
 
@@ -4221,7 +4318,7 @@ export class DocxEditor {
     ev.preventDefault();
     const range = window.getSelection()!.getRangeAt(0);
     const holder = document.createElement("div");
-    holder.append(range.cloneContents());
+    holder.append(cloneWithoutPlaceholders(range));
     ev.clipboardData.setData("text/html", holder.innerHTML);
     ev.clipboardData.setData("text/plain", this.crossBlockText(blocks));
     this.replaceCrossBlockSelection("");
