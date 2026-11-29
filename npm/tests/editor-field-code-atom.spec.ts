@@ -1,0 +1,145 @@
+import { test, expect, Page } from '@playwright/test';
+
+// Issue #1875: a field whose code holds another field's result shows only its own result. The session still counts
+// the hidden result as the paragraph's text, so in the editor the field is one atom, a field marker whose cached text is
+// the session's text for the whole field. Backspace or Delete beside it removes that text whole (not just the hidden
+// part), typing goes before or after the field, the arrow keys step over it, and a link built from a merged address
+// stays inert to a click, as every link in the editor is.
+
+const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+const code = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const field = (instruction: string, result: string) => char('begin') + instruction + char('separate') + result + char('end');
+
+const fields = [
+  // { IF { PAGE } > 1 "Later" "First" }: the nested PAGE's cached 1 is code.
+  { kind: 'IF', hidden: '1', shown: 'First',
+    xml: field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "First" '), run('First')) },
+  // { HYPERLINK "{ MERGEFIELD Url }" }: the merged address is code, and the link's target.
+  { kind: 'HYPERLINK', hidden: '#merged', shown: 'Visit',
+    xml: field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Visit')) },
+] as const;
+
+async function open(page: Page, fieldXml: string) {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate((content) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    const edit = s.raw.replaceXml(anchor, `${start}${content}</w:p>`);
+    if (!edit.success) throw new Error(JSON.stringify(edit));
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, run('Lead ') + fieldXml + run(' tail'));
+}
+
+/** Collapse the caret at the end of "Lead " (before the field) or the start of " tail" (after it). */
+async function caret(page: Page, side: 'before' | 'after') {
+  await page.evaluate((side) => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const text = n.textContent ?? '';
+      if (side === 'before' && text.endsWith('Lead ')) return window.getSelection()!.collapse(n, text.length);
+      if (side === 'after' && text.includes(' tail')) return window.getSelection()!.collapse(n, text.indexOf(' tail'));
+    }
+    throw new Error(`no text ${side} the field`);
+  }, side);
+}
+
+/** The paragraph's text as the saved session holds it, and any edit the editor reported failed. */
+async function saved(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      return { text: s.getAnchorInfo(id).visibleText as string, failures: w.failures as unknown[] };
+    } finally { s.close(); }
+  });
+}
+
+for (const { kind, hidden, shown, xml } of fields) {
+  test.describe(`${kind} field whose code holds a nested result`, () => {
+    test('renders one atom that counts the whole field', async ({ page }) => {
+      await open(page, xml);
+      const atom = await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        const markers = Array.from(block.querySelectorAll<HTMLElement>('[data-field]'));
+        return {
+          count: markers.length,
+          kind: markers[0]?.dataset.field,
+          type: markers[0]?.dataset.fieldType,
+          cached: markers[0]?.dataset.fieldCached,
+          editable: markers[0]?.getAttribute('contenteditable'),
+          inLink: markers[0]?.closest('a')?.getAttribute('href') ?? null,
+          shown: (block.textContent ?? '').replace(/[\u200e\u200f]/g, ''),
+          committed: block.dataset.committedText,
+        };
+      });
+      expect(atom).toEqual({
+        count: 1, kind: 'atom', type: kind, cached: hidden + shown, editable: 'false',
+        inLink: kind === 'HYPERLINK' ? '#merged' : null, shown: `Lead ${shown} tail`, committed: `Lead ${hidden}${shown} tail`,
+      });
+    });
+
+    test('Backspace after the atom removes the field whole', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'after');
+      await page.keyboard.press('Backspace');
+      expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+    });
+
+    test('Delete before the atom removes the field whole', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.press('Delete');
+      expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+    });
+
+    test('typing on either side goes before or after the field', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.type('X');
+      await caret(page, 'after');
+      await page.keyboard.type('Y');
+      expect(await saved(page)).toEqual({ text: `Lead X${hidden}${shown}Y tail`, failures: [] });
+    });
+
+    test('ArrowRight steps from before the atom to after it', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.type('Y');
+      expect(await saved(page)).toEqual({ text: `Lead ${hidden}${shown}Y tail`, failures: [] });
+    });
+
+    test('ArrowLeft steps from after the atom to before it', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'after');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.type('Z');
+      expect(await saved(page)).toEqual({ text: `Lead Z${hidden}${shown} tail`, failures: [] });
+    });
+  });
+}
+
+test('clicking a link built from a merged address does not follow it', async ({ page }) => {
+  await open(page, fields[1].xml);
+  const before = page.url();
+  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"]').click();
+  await page.waitForTimeout(200);
+  expect(page.url()).toBe(before);
+  expect(await page.evaluate(() => location.hash)).toBe('');
+  expect(await saved(page)).toEqual({ text: 'Lead #mergedVisit tail', failures: [] });
+});
