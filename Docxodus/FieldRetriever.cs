@@ -119,8 +119,10 @@ namespace Docxodus
                     nested = true;
                     shown &= info.FieldElementType == FieldElementTypeEnum.Result;
                 }
-                var result = nested || (element.Name == W.t && element.Ancestors(W.fldSimple).Any(simple =>
-                    simple.Annotation<Stack<FieldElementTypeInfo>>()?.Any(info => info.Id == id) == true));
+                // A simple field's cached text, live or deleted, is its result; which shows is decided below.
+                var result = nested || ((element.Name == W.t || element.Name == W.delText)
+                    && element.Ancestors(W.fldSimple).Any(simple =>
+                        simple.Annotation<Stack<FieldElementTypeInfo>>()?.Any(info => info.Id == id) == true));
                 var text = !result ? element.Name == W.instrText || (deletedField && element.Name == W.delInstrText)
                     : shown && (element.Name == W.t || (deletedField && element.Name == W.delText))
                         && (deletedField || !element.Ancestors().Any(a => a.Name == W.del || a.Name == W.moveFrom));

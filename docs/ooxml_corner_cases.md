@@ -10068,14 +10068,17 @@ the hidden part. Typing over a selected atom replaces a span that starts in the 
 it; the session puts the new text before the field (`OutsideFieldCode` in `DocxSession`), untracked or as a
 tracked insertion, where it shows, and still deletes the span. Put in the span's first run, the nested result,
 it would be code. For a field begun in an earlier paragraph the text goes at the start of the field's result in
-this one, else after its end. A span wholly inside one field's code, which only an agent addresses (part of a
+this one, else after its end. The place is the field character itself, found again once the span is deleted (a
+tracked deletion rewrites runs): its run is cut there when it holds other text on that side, and a span's ends are
+read at the text holding them, since one run can hold a separate character and the result after it. A span wholly inside one field's code, which only an agent addresses (part of a
 merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
 agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
 two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
 field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
 when the field's begin character shares a run with the text before it). An edit the editor's text diff puts
 partly inside an atom (text typed beside a field whose counted text begins with the typed character) moves to the
-atom's edge. A field
+atom's edge; one no edge explains took the atom out, and is the atom's own span when replacing that gives the new
+text (an atom deleted before text that begins with its first character), else widens to cover it. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
 or cut across paragraphs writes each field as the text it shows too.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
@@ -10092,7 +10095,8 @@ cached result (a simple field's content included) in place of its code; a field 
 code adds nothing, and nor does a live field's nested result tracked as removed (`w:del`, `w:moveFrom`).
 `HyperlinkInstruction.Target` reads each result literally, as one stretch of the operand it is part of, so
 a merged `C:\Docs\file.pdf`, `\\server\share\doc.pdf` or `https://a.test/?q="x"` is the address as
-written rather than code syntax (backslash escapes, quotes). A stamped reference field reads its bookmark
+written rather than code syntax (backslash escapes, quotes). An empty result is an empty operand, so a `\l`
+location built from one names nothing. A deleted simple field's `w:delText` is its result as its `w:t` is. A stamped reference field reads its bookmark
 from the evaluated code too (`{ REF Mark{ PAGE } }` names `Mark1`); kind detection and the page-number parser
 still read `FieldRetriever.InstrText`. The IR reads a HYPERLINK field's code on its own (`IrReader`'s inline
 walker), as written, so for an address built from a nested field the IR's target and the HTML link's differ.
@@ -10119,6 +10123,11 @@ Known limits:
   link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
   selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
   code with empty results, which is valid and which Word fills in again on an update.
+- The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
+  together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
+  covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text
+  that span holds in the page's counting, its hidden code text included. A stamped reference field's atom does
+  the same.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

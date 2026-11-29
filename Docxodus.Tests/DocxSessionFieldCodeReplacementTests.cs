@@ -250,4 +250,99 @@ public class DocxSessionFieldCodeReplacementTests
                     Assert.Contains("R", Shown(session).Value);
                 }
     }
+
+    private const string BeginChar = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
+
+    // A field's begin character in the run of the text before it, as generated documents write it.
+    private static string BeginInLeadRun(string field) =>
+        "<w:r><w:t xml:space=\"preserve\">Lead </w:t><w:fldChar w:fldCharType=\"begin\"/></w:r>" + field.Substring(BeginChar.Length);
+
+    // Text replacing the whole field from its code goes between the text before the field and the field's begin
+    // character when they share a run: the run is cut there, not the text put before the run.
+    [Fact]
+    public void TextReplacingAFieldWhoseBeginSharesARunGoesBetweenThem()
+    {
+        foreach (var tracked in new[] { false, true })
+        {
+            using var session = Open(DocxOf($"<w:p>{BeginInLeadRun(IfOnPage)}{Run(" tail")}</w:p>"), tracked);
+            var anchor = session.ListBlocks().Body.First().Id;
+            Assert.True(session.ReplaceTextAtSpan(anchor, "Lead ".Length, "1First".Length, "R").Success);
+            Assert.Equal("Lead R tail", session.GetAnchorInfo(anchor)!.VisibleText);
+            Assert.Equal("Lead R tail", Shown(session).Value);
+        }
+    }
+
+    // A field begun in an earlier paragraph whose separate character shares its run with the field's result.
+    private static readonly byte[] SeparateWithResult = DocxOf($"<w:p>{Run("K: ")}{BeginChar}{Code(" IF ")}{BeginChar}"
+        + $"{Code(" MERGEFIELD Addr ")}<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Line one")}</w:p>"
+        + $"<w:p>{Run("Line two")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>{Code(" = \"\" \"none\" \"some\" ")}"
+        + "<w:r><w:fldChar w:fldCharType=\"separate\"/><w:t>some</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+        + $"{Run(" tail")}</w:p>");
+
+    // Typing over that field's part here: the run is rewritten by the replacement, and the text still goes after the
+    // separate character.
+    [Fact]
+    public void TextReplacingAFieldWhoseSeparateSharesARunWithTheResult()
+    {
+        var bytes = SeparateWithResult;
+        foreach (var tracked in new[] { false, true })
+        {
+            using var session = Open(bytes, tracked);
+            var second = session.ListBlocks().Body[1].Id;
+            Assert.True(session.ReplaceTextAtSpan(second, 0, "Line twosome".Length, "R").Success);
+            Assert.Equal("R tail", session.GetAnchorInfo(second)!.VisibleText);
+            Assert.Equal("R tail", Shown(session, 1).Value);
+        }
+    }
+
+    // ReplaceTextAtSpanWithFormat formats the text where it went, outside the field's code, not the span's offset:
+    // before the field, or after a separate character behind the deleted text.
+    [Fact]
+    public void FormattedTextReplacingAFieldFromItsCodeIsFormattedWhereItGoes()
+    {
+        foreach (var tracked in new[] { false, true })
+        {
+            using (var session = Open(Docx(MergedLink), tracked))
+            {
+                var anchor = session.ListBlocks().Body.First().Id;
+                var at = session.GetAnchorInfo(anchor)!.VisibleText.IndexOf("test/mergedVis", System.StringComparison.Ordinal);
+                Assert.True(session.ReplaceTextAtSpanWithFormat(anchor, at, "test/mergedVis".Length, "Z", new FormatOp { Bold = true }).Success);
+                AssertOnlyBold(session, anchor, "Z");
+            }
+            using (var session = Open(SeparateWithResult, tracked))
+            {
+                var second = session.ListBlocks().Body[1].Id;
+                Assert.True(session.ReplaceTextAtSpanWithFormat(second, 0, "Line twosome".Length, "R", new FormatOp { Bold = true }).Success);
+                Assert.Equal("R tail", session.GetAnchorInfo(second)!.VisibleText);
+                AssertOnlyBold(session, second, "R");
+            }
+        }
+
+        static void AssertOnlyBold(DocxSession session, string anchor, string text)
+        {
+            var paragraph = XElement.Parse(session.Raw.GetXml(anchor));
+            var placed = Assert.Single(paragraph.Descendants(W.t), t => t.Value == text);
+            Assert.NotNull(placed.Parent!.Element(W.rPr)?.Element(W.b));
+            Assert.DoesNotContain(paragraph.Descendants(W.r), r => r.Element(W.rPr)?.Element(W.b) is not null
+                && r.Elements().Any(e => (e.Name == W.t || e.Name == W.delText) && e.Value != text));
+        }
+    }
+
+    // The author's own pending insertion that starts with the field's begin character: the text typed over the field
+    // goes before that insertion, as an insertion of its own, so rejecting every revision takes it away.
+    [Fact]
+    public void TextReplacingAFieldInTheAuthorsOwnInsertionIsTracked()
+    {
+        var own = $"<w:ins w:id=\"81\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">{IfOnPage}</w:ins>";
+        using var session = new DocxSession(Docx(own), new DocxSessionSettings
+        {
+            TrackedChanges = TrackedChangeMode.RenderInline,
+            RevisionAuthor = "Reviewer",
+        });
+        var anchor = session.ListBlocks().Body.First().Id;
+        Assert.True(session.ReplaceTextAtSpan(anchor, "Lead ".Length, "1First".Length, "R").Success);
+        Assert.Equal("Lead R tail", session.GetAnchorInfo(anchor)!.VisibleText);
+        var rejected = RevisionProcessor.RejectRevisions(new WmlDocument("rejected.docx", session.Save()));
+        Assert.Equal("Lead  tail", WmlToHtmlConverter.ConvertToHtml(rejected, new WmlToHtmlConverterSettings()).Descendants(Xhtml.p).First().Value);
+    }
 }
