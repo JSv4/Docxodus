@@ -10109,9 +10109,12 @@ target in the HTML, which an export of anchor-stamped HTML needs; the editor sto
 field marker (`adoptFields` in `npm/src/editor.ts`).
 The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
 after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
-the hidden part. Typing over a selected atom replaces a span that starts in the field's code; the session puts
-the new text before the field (`CodeFieldBeginRun` in `DocxSession`), untracked or as a tracked insertion,
-where it shows, and still deletes the span. Put in the span's first run, the nested result, it would be code.
+the hidden part. Typing over a selected atom replaces a span that starts in the field's code and reaches past
+it; the session puts the new text before the field (`OutsideFieldCode` in `DocxSession`), untracked or as a
+tracked insertion, where it shows, and still deletes the span. Put in the span's first run, the nested result,
+it would be code. For a field begun in an earlier paragraph the text goes at the start of the field's result in
+this one, else after its end. A span wholly inside one field's code, which only an agent addresses (part of a
+merged address), is edited in place. A field pasted in the editor is the text it shows, not its counted text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
@@ -10146,7 +10149,8 @@ Known limits:
 - Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
   comments part.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
-  link's text is replaced or deleted whole. Deleting an atom removes the field's text and leaves the field's
+  link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
+  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
   code with empty results, which is valid and which Word fills in again on an update.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
