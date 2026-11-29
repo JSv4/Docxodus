@@ -364,7 +364,9 @@ public class WmlToHtmlConverterFieldLinkTabTests
     // Whether a wrapping title gets that box at all depends on where the converter measures its last line to end, so
     // on the fonts it can measure: where the page number would not fit after that line, the entry keeps the
     // fixed-width tab, with or without text after the link. The runs name DejaVu Serif, which the converter measures on
-    // most Linux hosts and keeps the box with; where it cannot measure it, both entries keep the fixed-width tab.
+    // most Linux hosts and keeps the box with; where it cannot measure it, both entries keep the fixed-width tab and
+    // this test checks only that. On such a host the narrowing is still pinned by the next test, whose box is built
+    // whether or not the converter can measure fonts.
     [Fact]
     public void AWrappingLinkEntryEndsItsBoxBeforeTheTextAfterTheLink() =>
         AssertAWrappingEntryNarrowsItsBox("<w:pStyle w:val=\"TOC1\"/>", "field", PaginationMode.None);
