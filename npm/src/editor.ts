@@ -1024,6 +1024,17 @@ function adoptFields(block: HTMLElement): void {
 
 const stopLink = (ev: Event): void => ev.preventDefault();
 
+/** A field copied in the editor keeps its marker, whose cached text (a field's hidden code text included) the editor
+ *  counts, and would commit as typed text. Pasted, a field is the text it shows (issue #1875). */
+function pasteFieldsAsShown(ev: InputEvent): void {
+  const html = ev.inputType === "insertFromPaste" ? ev.dataTransfer?.getData("text/html") : "";
+  if (ev.defaultPrevented || !html?.includes("data-field")) return;
+  const pasted = new DOMParser().parseFromString(html, "text/html");
+  pasted.querySelectorAll("[data-field]").forEach((field) => field.replaceWith(field.textContent ?? ""));
+  ev.preventDefault();
+  document.execCommand("insertHTML", false, pasted.body.innerHTML);
+}
+
 /** True if `node` is, or is inside, generated chrome (not editable content). */
 function isInMarker(node: Node | null): boolean {
   let el: Element | null = node && node.nodeType === 1 ? (node as Element) : node?.parentElement ?? null;
@@ -3208,6 +3219,7 @@ export class DocxEditor {
     el.addEventListener("beforeinput", (ev) => {
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
+      pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
