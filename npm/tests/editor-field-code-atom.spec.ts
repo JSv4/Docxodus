@@ -20,10 +20,10 @@ const fields = [
     xml: field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Visit')) },
 ] as const;
 
-async function open(page: Page, fieldXml: string) {
+async function open(page: Page, fieldXml: string, tracked = false) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  await page.evaluate((content) => {
+  await page.evaluate(({ content, tracked }) => {
     const w = window as any;
     const D = w.Docxodus;
     const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
@@ -36,9 +36,12 @@ async function open(page: Page, fieldXml: string) {
     const container = document.createElement('div');
     document.body.appendChild(container);
     w.failures = [];
-    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.editor = D.DocxEditor.open(container, bytes, D, {
+      onEditFailed: (e: unknown) => w.failures.push(e),
+      ...(tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {}),
+    });
     w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
-  }, run('Lead ') + fieldXml + run(' tail'));
+  }, { content: run('Lead ') + fieldXml + run(' tail'), tracked });
 }
 
 /** Collapse the caret at the end of "Lead " (before the field) or the start of " tail" (after it). */
@@ -216,4 +219,51 @@ test('clicking a link in an atom\'s result does not follow it', async ({ page })
   expect(page.url()).toBe(before);
   expect(await page.evaluate(() => location.hash)).toBe('');
   expect(await saved(page)).toEqual({ text: 'Lead 1Inner tail', failures: [] });
+});
+
+// { IF { MERGEFIELD Title } = "" "" "" }, the merged Dr in its code: the field shows nothing, but counts "Dr".
+const showsNothing = field(code(' IF ') + field(code(' MERGEFIELD Title '), run('Dr')) + code(' = "" "" "" '), '');
+
+/** The block's text as the page shows it. */
+async function blockText(page: Page) {
+  return page.evaluate(() => ((window as any).block().textContent ?? '').replace(/[\u200e\u200f]/g, ''));
+}
+
+for (const tracked of [false, true]) {
+  for (const select of ['Shift+ArrowRight', 'Shift+ArrowLeft'] as const) {
+    test(`typing over an atom whose field shows nothing keeps the text (${select}${tracked ? ', tracked' : ''})`, async ({ page }) => {
+      await open(page, showsNothing, tracked);
+      await caret(page, select === 'Shift+ArrowRight' ? 'before' : 'after');
+      await page.keyboard.press(select);
+      await page.keyboard.type('R');
+      expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+      expect(await shownText(page)).toBe('Lead R tail');
+      expect(await blockText(page)).toContain('R');
+      // One undo step takes back the whole replacement, in the session and on the page.
+      await page.evaluate(() => (window as any).block().focus());
+      await page.keyboard.press('Control+Z');
+      expect(await saved(page)).toEqual({ text: 'Lead Dr tail', failures: [] });
+      expect(await blockText(page)).toBe('Lead  tail');
+    });
+  }
+}
+
+test('a paste holding a field marker inserts the clipboard\'s text, never its HTML', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+    const data = new DataTransfer();
+    data.setData('text/html', '<span data-field="x">a</span><img src="x:" onerror="window.__xss=\'fired\'">');
+    data.setData('text/plain', 'a');
+    block.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertFromPaste', dataTransfer: data, bubbles: true, cancelable: true,
+    }));
+  });
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+  expect(await page.evaluate(() => document.querySelectorAll('[onerror]').length)).toBe(0);
+  expect(await saved(page)).toEqual({ text: 'Lead 1First taila', failures: [] });
 });

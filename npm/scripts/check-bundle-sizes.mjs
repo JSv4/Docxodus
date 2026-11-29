@@ -149,10 +149,11 @@ const budgetsKiB = {
   // stylesheets switched off and the scroll offsets kept meanwhile (#1868), on top of #1861-#1869,
   // measures 164.064/164.102/142.946/57.258 KiB for embed/IIFE/editor/pagination. Raise the four
   // exhausted gates, to the next 0.1 KiB with at least 0.05 KiB to spare.
-  // Field atoms in the editor (#1875): a click on a link inside one goes nowhere, and a field pasted is
-  // the text it shows. On top of #1868 that measures 164.192/164.227/143.076 KiB for embed/IIFE/editor;
-  // raise these three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 164.3,
+  // Field atoms in the editor (#1875): a click on a link inside one goes nowhere, a field pasted is the
+  // clipboard's plain text, and typing over one commits as an insertion and then a deletion. On top of
+  // #1868 that measures 164.419/164.440/143.275 KiB for embed/IIFE/editor; raise these three gates to
+  // the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 164.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -175,7 +176,7 @@ const budgetsKiB = {
   // Scroll offsets after re-pagination (#1863): see the editor budget.
   // Opening in page view (#1868, above).
   // Field atoms in the editor (#1875, above).
-  'embed.iife.js': 164.3,
+  'embed.iife.js': 164.5,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -185,7 +186,7 @@ const budgetsKiB = {
   // 163.880/163.908/142.757/57.249 KiB for embed/IIFE/editor/pagination. Embed still fits by 20 bytes;
   // raise only the three exhausted gates, to the next 0.1 KiB with at least 0.05 KiB to spare.
   // Field atoms in the editor (#1875): see the embed budget.
-  'editor.bundle.js': 143.2,
+  'editor.bundle.js': 143.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
