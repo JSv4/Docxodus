@@ -10113,6 +10113,8 @@ Known limits:
   comments part.
 - A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
   shows nothing, and an edit there stays in the code, where it does not show either.
+- A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
+  paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
   link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
   selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's

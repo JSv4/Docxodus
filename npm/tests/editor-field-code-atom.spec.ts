@@ -437,7 +437,9 @@ for (const { kind, hidden, shown, xml } of fields) {
   });
 }
 
-test('a paste of field HTML with no plain text inserts the text the HTML shows', async ({ page }) => {
+// A paste whose HTML holds a field marker inserts only the clipboard's plain text, so with none it inserts nothing:
+// clipboard HTML is never read.
+test('a paste of field HTML with no plain text inserts nothing', async ({ page }) => {
   await open(page, fields[0].xml);
   await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
@@ -448,5 +450,5 @@ test('a paste of field HTML with no plain text inserts the text the HTML shows',
     data.setData('text/html', '<span data-field="atom" data-field-cached="Hidden">Shown</span>');
     block.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer: data, bubbles: true, cancelable: true }));
   });
-  expect(await saved(page)).toEqual({ text: 'Lead 1First tailShown', failures: [] });
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
 });
