@@ -69,6 +69,19 @@ async function saved(page: Page) {
   });
 }
 
+/** The paragraph's text as the saved session renders it: what a reader sees. */
+async function shownText(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      const body = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').body;
+      return (body.textContent ?? '').replace(/[\u200e\u200f]/g, '');
+    } finally { s.close(); }
+  });
+}
+
 for (const { kind, hidden, shown, xml } of fields) {
   test.describe(`${kind} field whose code holds a nested result`, () => {
     test('renders one atom that counts the whole field', async ({ page }) => {
@@ -114,6 +127,30 @@ for (const { kind, hidden, shown, xml } of fields) {
       await caret(page, 'after');
       await page.keyboard.type('Y');
       expect(await saved(page)).toEqual({ text: `Lead X${hidden}${shown}Y tail`, failures: [] });
+    });
+
+    test('typing over the selected atom replaces the field with text that shows', async ({ page }) => {
+      await open(page, xml);
+      await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        block.focus();
+        const range = document.createRange();
+        range.selectNode(block.querySelector('[data-field]')!);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      });
+      await page.keyboard.type('R');
+      expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+      expect(await shownText(page)).toBe('Lead R tail');
+    });
+
+    test('Shift+ArrowRight selects the atom, and typing replaces the field with text that shows', async ({ page }) => {
+      await open(page, xml);
+      await caret(page, 'before');
+      await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.type('R');
+      expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+      expect(await shownText(page)).toBe('Lead R tail');
     });
 
     test('ArrowRight steps from before the atom to after it', async ({ page }) => {

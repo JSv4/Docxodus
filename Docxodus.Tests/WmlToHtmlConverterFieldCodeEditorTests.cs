@@ -41,7 +41,7 @@ public class WmlToHtmlConverterFieldCodeEditorTests
     // Each shape: what the paragraph shows, the field's type, then its content. The DOCPROPERTY one sits in a part the
     // converter already evaluated fields in before issue #1875; the PAGE one is a page-number marker in page view; the
     // next two hold a tab in a code (it lays out nothing), the next a symbol (it shows nothing either); the last two
-    // hold a link in the atom's result, which keeps no target there (a link in a non-editable island is live).
+    // hold a link in the atom's result, which keeps its target (the editor keeps a click on it from following it).
     public static TheoryData<string, string, string, string> Shapes() => new()
     {
         { "If", "If: First tail", "IF", Field(Code(" IF ") + Field(Code(" PAGE "), Run("1")) + Code(" &gt; 1 \"Later\" \"First\" "), Run("First")) },
@@ -150,8 +150,6 @@ public class WmlToHtmlConverterFieldCodeEditorTests
             Assert.Equal("atom", (string?)atom.Attribute("data-field"));
             Assert.Equal(kind, (string?)atom.Attribute("data-field-type"));
         }
-        // A link is outside its atom, in the editable flow, where a click does not follow it.
-        Assert.DoesNotContain(atom.Descendants(Xhtml.a), a => a.Attribute("href") != null);
         return atom;
     }
 
@@ -178,9 +176,13 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                     var atom = Atom(block, kind);
                     Assert.Equal(Result(label, shown), atom.Value);
                     Assert.Equal(fieldText, (string?)atom.Attribute("data-field-cached"));
-                    // A link built from a nested field holds its atom: the link stays in the editable flow.
+                    // A link built from a nested field holds its atom: the link stays in the editable flow, where a
+                    // click does not follow it.
                     if (kind == "HYPERLINK")
+                    {
                         Assert.Equal("https://example.test/merged", (string?)atom.Ancestors(Xhtml.a).Single().Attribute("href"));
+                        Assert.Empty(atom.Descendants(Xhtml.a));
+                    }
                     // The full render stamps the body's and the notes' paragraphs; a running story is edited through
                     // its block render.
                     if (story != "Header ")
@@ -366,12 +368,12 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         }
     }
 
-    // A link in an atom's result keeps its text and look in editor HTML, but no target, so a click on it is not
-    // followed; HTML no editor addresses links as before.
+    // A link in an atom's result keeps its target in every HTML, as an export of the editor's HTML needs; the editor
+    // itself keeps a click on it from following it.
     [Theory]
     [InlineData("Linked", "Inner", "https://example.test/inner")]
     [InlineData("Anchored", "Marked", "#Mark1")]
-    public void ALinkInAnAtomsResultHasNoTargetOnlyInEditorHtml(string label, string text, string href)
+    public void ALinkInAnAtomsResultKeepsItsTarget(string label, string text, string href)
     {
         var field = label == "Linked" ? LinkInResult(Field(Code($" HYPERLINK \"{href}\" "), Run(text)))
             : LinkInResult($"<w:hyperlink w:anchor=\"Mark1\">{Run(text)}</w:hyperlink>");
@@ -385,7 +387,7 @@ public class WmlToHtmlConverterFieldCodeEditorTests
             var anchor = AnchorOf(session, "", label);
             var link = Assert.Single(Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, Profile(false, false, true)), anchor)
                 .Descendants(Xhtml.a), a => a.Value == text);
-            Assert.Null(link.Attribute("href"));
+            Assert.Equal(href, (string?)link.Attribute("href"));
             Assert.Contains(link.Ancestors(), a => (string?)a.Attribute("data-field") == "atom");
         }
         finally
