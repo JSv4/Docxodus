@@ -1060,7 +1060,8 @@ const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]
 function markCommitted(el: HTMLElement): void {
   el.dataset.committedText = blockContentText(el);
   committedFields.set(el, Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
-    .filter((field) => !field.parentElement!.closest("[data-field]"))
+    // A field inside generated chrome, such as a rendered tracked deletion, is not in the committed text.
+    .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field))
     .map((field) => [field, contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field)),
       stripBidi(fieldText(field)).length]));
 }
