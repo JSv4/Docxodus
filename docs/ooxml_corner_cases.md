@@ -10059,11 +10059,14 @@ holding its result, its cached text the session's text for the whole field in th
 Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
 carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
 link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
-followed. So a link in an atom's result (an IF whose result holds a HYPERLINK field or a `w:hyperlink`) keeps
-its text and look there but no `href` (`EditorAtom`); the editor follows no link, and other HTML keeps it.
+followed. A link in an atom's result (an IF whose result holds a HYPERLINK field or a `w:hyperlink`) keeps its
+target in the HTML, which an export of anchor-stamped HTML needs; the editor stops a click on a link inside a
+field marker (`adoptFields` in `npm/src/editor.ts`).
 The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
 after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
-the hidden part.
+the hidden part. Typing over a selected atom replaces a span that starts in the field's code; the session puts
+the new text before the field (`CodeFieldBeginRun` in `DocxSession`), untracked or as a tracked insertion,
+where it shows, and still deletes the span. Put in the span's first run, the nested result, it would be code.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's

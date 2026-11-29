@@ -1010,13 +1010,19 @@ function fieldText(field: HTMLElement): string {
   return field.dataset.fieldCached ?? field.textContent ?? "";
 }
 
-/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. */
+/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. A link in the field,
+ *  now a non-editable island, would follow a click, which a link in the editable flow does not (issue #1875). */
 function adoptFields(block: HTMLElement): void {
   for (const field of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
     if (field.dataset.fieldCached === undefined) field.dataset.fieldCached = field.textContent ?? "";
     field.setAttribute("contenteditable", "false");
+    field.querySelectorAll("a[href]").forEach((link) => {
+      for (const type of ["click", "auxclick"]) link.addEventListener(type, stopLink);
+    });
   }
 }
+
+const stopLink = (ev: Event): void => ev.preventDefault();
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
 function isInMarker(node: Node | null): boolean {
