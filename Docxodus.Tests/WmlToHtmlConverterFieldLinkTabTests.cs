@@ -360,15 +360,29 @@ public class WmlToHtmlConverterFieldLinkTabTests
     // by that text's width too. This pins only that narrowing. It is not the whole answer: every line of the title then
     // wraps within the narrower box, not just the last, and the text after the link is drawn beside the title's first
     // line rather than after the page number (a known limit, see ooxml_corner_cases.md).
+    //
+    // Whether a wrapping title gets that box at all depends on where the converter measures its last line to end, so
+    // on the fonts it can measure: where the page number would not fit after that line, the entry keeps the
+    // fixed-width tab, with or without text after the link. The runs name DejaVu Serif, which the converter measures on
+    // most Linux hosts and keeps the box with; where it cannot measure it, both entries keep the fixed-width tab.
     [Fact]
     public void AWrappingLinkEntryEndsItsBoxBeforeTheTextAfterTheLink()
     {
-        var wrapping = Run(Hyperlink, Text(string.Join(" ", Enumerable.Repeat("A long contents heading that wraps", 6))))
-            + Run(Hyperlink, "<w:tab/>") + Field("PAGEREF _Toc1 \\h", Run("", Text("12")));
-        var entries = Render(Paragraph(AsField(wrapping)) + Paragraph(AsField(wrapping) + Run("", Text(" more"))) + Heading,
+        static string Font(string style = "") => $"<w:rPr>{style}<w:rFonts w:ascii=\"DejaVu Serif\" w:hAnsi=\"DejaVu Serif\"/></w:rPr>";
+        const string LinkStyle = "<w:rStyle w:val=\"Hyperlink\"/>";
+        var wrapping = Run(Font(LinkStyle), Text(string.Join(" ", Enumerable.Repeat("A long contents heading that wraps", 6))))
+            + Run(Font(LinkStyle), "<w:tab/>") + Field("PAGEREF _Toc1 \\h", Run(Font(), Text("12")));
+        var entries = Render(Paragraph(AsField(wrapping)) + Paragraph(AsField(wrapping) + Run(Font(), Text(" more"))) + Heading,
             new WmlToHtmlConverterSettings());
-        Assert.Equal("wrap", Declaration(TabBox(entries[0]), "flex-wrap"));
-        Assert.True(WidthOf(TabBox(entries[1])) < WidthOf(TabBox(entries[0])));
+        XElement? Box(XElement entry) => Assert.Single(entry.Descendants(), IsTab).Ancestors()
+            .FirstOrDefault(e => Declaration(e, "display") == "inline-flex");
+        if (Box(entries[0]) is not { } reaching)
+        {
+            Assert.Null(Box(entries[1]));
+            return;
+        }
+        Assert.Equal("wrap", Declaration(reaching, "flex-wrap"));
+        Assert.True(WidthOf(Assert.IsType<XElement>(Box(entries[1]))) < WidthOf(reaching));
     }
 
     // A tracked insertion holding a tab and the text after it, the paragraph's text going on after the insertion: the
