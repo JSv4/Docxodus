@@ -8161,7 +8161,7 @@ namespace Docxodus
                 .Any(id =>
                 {
                     var instrText = FieldRetriever.InstrText(root, id).TrimStart('{').TrimEnd('}');
-                    return FieldRetriever.ParseField(instrText).FieldType == "HYPERLINK" && !tabRun.Ancestors(W.hyperlink).Any() ||
+                    return IsHyperlinkField(instrText) && !tabRun.Ancestors(W.hyperlink).Any() ||
                         Internal.PageNumberFieldInstr.TryParse(instrText) != null ||
                         settings.StampReferenceFields && Internal.ReferenceFieldInstr.TryParse(instrText) != null ||
                         settings.StampAnchors && IsFieldAtom(root, paragraph, id);
