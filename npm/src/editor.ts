@@ -3675,7 +3675,10 @@ export class DocxEditor {
     // committed "" over a paragraph another op just filled would wipe that op's work.
     const old = stripBidi(el.dataset.committedText ?? "").replace(/\u00a0$/, " ");
     const next = blockContentText(el).replace(/\u00a0$/, " ");
-    if (old === next) return null;
+    // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
+    const fields = committedFields.get(el) ?? [];
+    const gone = fields.filter(([field]) => !el.contains(field));
+    if (old === next && !gone.length) return null;
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
@@ -3717,8 +3720,6 @@ export class DocxEditor {
     // character beside it or typed in its place. An edit the diff puts partly inside an atom still there is text typed
     // or deleted beside it: it moves to the atom's edge where it gives the same text, covers every atom taken out and
     // touches no atom still there; else it widens to cover the atom.
-    const fields = committedFields.get(el) ?? [];
-    const gone = fields.filter(([field]) => !el.contains(field));
     const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
     const minLen = Math.min(old.length, next.length);
     let p = 0;

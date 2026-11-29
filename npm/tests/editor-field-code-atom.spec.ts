@@ -529,6 +529,20 @@ for (const { name, xml, text } of counted) {
   }
 }
 
+// Typing over a selected atom its own counted text leaves the block's text as it was, but the field goes: the typed
+// text shows, hidden code text and all.
+for (const tracked of [false, true]) {
+  test(`typing over an IF atom its own counted text replaces the field${tracked ? ' (tracked)' : ''}`, async ({ page }) => {
+    await open(page, fields[0].xml, tracked);
+    await caret(page, 'before');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.type('1First');
+    expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead 1First tail');
+    expect(await outsideFields(page)).toEqual({ text: 'Lead 1First tail', inserted: tracked });
+  });
+}
+
 // Deleting an atom and text after it, where the atom before it ends as they begin: only the deleted atom and text go,
 // and the atom before keeps its text.
 const ending = (counted: string, shown: string) =>
