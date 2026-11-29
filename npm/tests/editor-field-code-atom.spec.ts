@@ -20,7 +20,19 @@ const fields = [
     xml: field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Visit')) },
 ] as const;
 
-async function open(page: Page, fieldXml: string, tracked = false) {
+/** Where the field's characters sit: in runs of their own, or the begin character in the run of the text before the
+ *  field, or the end character in the run of the text after it, as generated documents often write them. */
+type Shape = 'apart' | 'lead' | 'tail';
+
+function paragraph(fieldXml: string, shape: Shape) {
+  if (shape === 'lead') return '<w:r><w:t xml:space="preserve">Lead </w:t><w:fldChar w:fldCharType="begin"/></w:r>'
+    + fieldXml.slice(char('begin').length) + run(' tail');
+  if (shape === 'tail') return run('Lead ') + fieldXml.slice(0, -char('end').length)
+    + '<w:r><w:fldChar w:fldCharType="end"/><w:t xml:space="preserve"> tail</w:t></w:r>';
+  return run('Lead ') + fieldXml + run(' tail');
+}
+
+async function open(page: Page, fieldXml: string, tracked = false, shape: Shape = 'apart') {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
   await page.evaluate(({ content, tracked }) => {
@@ -41,22 +53,22 @@ async function open(page: Page, fieldXml: string, tracked = false) {
       ...(tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {}),
     });
     w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
-  }, { content: run('Lead ') + fieldXml + run(' tail'), tracked });
+  }, { content: paragraph(fieldXml, shape), tracked });
 }
 
-/** Collapse the caret at the end of "Lead " (before the field) or the start of " tail" (after it). */
-async function caret(page: Page, side: 'before' | 'after') {
-  await page.evaluate((side) => {
+/** Collapse the caret at the end of `lead` (before the field) or before ` tail` (after it). */
+async function caret(page: Page, side: 'before' | 'after', lead = 'Lead ') {
+  await page.evaluate(({ side, lead }) => {
     const block: HTMLElement = (window as any).block();
     block.focus();
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const text = n.textContent ?? '';
-      if (side === 'before' && text.endsWith('Lead ')) return window.getSelection()!.collapse(n, text.length);
+      if (side === 'before' && text.endsWith(lead)) return window.getSelection()!.collapse(n, text.length);
       if (side === 'after' && text.includes(' tail')) return window.getSelection()!.collapse(n, text.indexOf(' tail'));
     }
     throw new Error(`no text ${side} the field`);
-  }, side);
+  }, { side, lead });
 }
 
 /** The paragraph's text as the saved session holds it, and any edit the editor reported failed. */
@@ -355,4 +367,86 @@ test('a selection across blocks copies and cuts each field as the text it shows'
   expect(pasted).toContain('Next Visit');
   expect(pasted).not.toMatch(hidden);
   expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+});
+
+// Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
+// put text typed at the field's start after the field, and the deletion follows it there.
+for (const shape of ['lead', 'tail', 'apart'] as const) {
+  for (const [name, xml, original] of [['IF', fields[0].xml, 'Lead 1First tail'], ['empty IF', showsNothing, 'Lead Dr tail'],
+    ['HYPERLINK', fields[1].xml, 'Lead #mergedVisit tail']] as const) {
+    for (const tracked of [false, true]) {
+      test(`typing over a ${name} atom keeps the text (${shape} runs${tracked ? ', tracked' : ''})`, async ({ page }) => {
+        await open(page, xml, tracked, shape);
+        await caret(page, 'before');
+        await page.keyboard.press('Shift+ArrowRight');
+        await page.keyboard.type('R');
+        expect(await saved(page)).toEqual({ text: 'Lead R tail', failures: [] });
+        expect(await shownText(page)).toBe('Lead R tail');
+        await page.evaluate(() => (window as any).block().focus());
+        await page.keyboard.press('Control+Z');
+        expect(await saved(page)).toEqual({ text: original, failures: [] });
+      });
+    }
+  }
+}
+
+/** The target of the block's link as the saved session renders it. */
+async function href(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      return new DOMParser().parseFromString(s.renderBlock(id), 'text/html').querySelector('a[href]')?.getAttribute('href') ?? null;
+    } finally { s.close(); }
+  });
+}
+
+// Text typed beside an atom whose counted text begins (or ends) with the typed character stays beside it, not in the
+// field's hidden code; Backspace and Delete beside an atom take the character beside it.
+for (const { kind, hidden, shown, xml } of fields) {
+  const first = hidden[0], last = shown[shown.length - 1];
+  const link = kind === 'HYPERLINK' ? '#merged' : null;
+  test(`typing an atom's first character before it, and deleting it, leave the ${kind} field as it was`, async ({ page }) => {
+    await open(page, xml);
+    await caret(page, 'before');
+    await page.keyboard.type(first);
+    expect(await saved(page)).toEqual({ text: `Lead ${first}${hidden}${shown} tail`, failures: [] });
+    expect(await shownText(page)).toBe(`Lead ${first}${shown} tail`);
+    expect(await href(page)).toBe(link);
+    await caret(page, 'before', `Lead ${first}`);
+    await page.keyboard.press('Backspace');
+    expect(await saved(page)).toEqual({ text: `Lead ${hidden}${shown} tail`, failures: [] });
+    expect(await href(page)).toBe(link);
+  });
+
+  test(`typing an atom's last character after it, and Backspace and Delete beside it (${kind})`, async ({ page }) => {
+    await open(page, xml);
+    await caret(page, 'after');
+    await page.keyboard.type(last);
+    expect(await saved(page)).toEqual({ text: `Lead ${hidden}${shown}${last} tail`, failures: [] });
+    expect(await shownText(page)).toBe(`Lead ${shown}${last} tail`);
+    expect(await href(page)).toBe(link);
+    await caret(page, 'before');
+    await page.keyboard.press('Backspace');
+    expect(await saved(page)).toEqual({ text: `Lead${hidden}${shown}${last} tail`, failures: [] });
+    await caret(page, 'after');
+    await page.keyboard.press('Delete');
+    expect(await saved(page)).toEqual({ text: `Lead${hidden}${shown}${last}tail`, failures: [] });
+    expect(await href(page)).toBe(link);
+  });
+}
+
+test('a paste of field HTML with no plain text inserts the text the HTML shows', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+    const data = new DataTransfer();
+    data.setData('text/html', '<span data-field="atom" data-field-cached="Hidden">Shown</span>');
+    block.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer: data, bubbles: true, cancelable: true }));
+  });
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tailShown', failures: [] });
 });

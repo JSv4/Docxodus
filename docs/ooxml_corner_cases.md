@@ -10119,7 +10119,11 @@ it would be code. For a field begun in an earlier paragraph the text goes at the
 this one, else after its end. A span wholly inside one field's code, which only an agent addresses (part of a
 merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
 agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
-two edits in one undo step: the text, inserted beside the field while it stands, then the deletion. A field
+two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
+field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
+when the field's begin character shares a run with the text before it). An edit the editor's text diff puts
+partly inside an atom (text typed beside a field whose counted text begins with the typed character) moves to the
+atom's edge. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
 or cut across paragraphs writes each field as the text it shows too.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link

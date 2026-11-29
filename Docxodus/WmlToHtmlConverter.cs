@@ -4224,6 +4224,8 @@ namespace Docxodus
             public static readonly WordHyperlinkAnchor Instance = new();
         }
 
+        /// <summary>The content of a link element, a <c>w:hyperlink</c> or a simple HYPERLINK field: laid out at its tabs
+        /// (<see cref="ConvertLinkTabs"/>), or else converted as inline content.</summary>
         private static IEnumerable<object?> ConvertHyperlinkRuns(
             WordprocessingDocument wordDoc,
             WmlToHtmlConverterSettings settings,
@@ -7941,10 +7943,12 @@ namespace Docxodus
             // Keep a HYPERLINK before or across the tab whole: converting its preceding runs
             // individually would leave its text and bookmark targets outside the link. Reuse the field annotations
             // rather than looking for instructions under the already-flattened run list.
-            // A marked cross-reference that holds the tab stays whole too: in two parts, an edit could take one.
+            // A marked cross-reference that holds the tab stays whole too: in two parts, an edit could take one. So does
+            // any other field the converter wraps whole, such as an editor's atom (CutsAWrappedField).
             var hyperlinkPrecedesTab = elementsPrecedingTab.Any(e => FieldRetriever.IsFieldResult(e, "HYPERLINK")) ||
                 firstTabRun != null && (FieldRetriever.IsFieldResult(firstTabRun, "HYPERLINK") ||
-                    settings.StampReferenceFields && FieldRetriever.IsFieldResult(firstTabRun, "REF"));
+                    settings.StampReferenceFields && FieldRetriever.IsFieldResult(firstTabRun, "REF") ||
+                    CutsAWrappedField(settings, firstTabRun, null));
             if (hyperlinkPrecedesTab)
             {
                 var paraElement1 = new XElement(elementName,
@@ -8256,20 +8260,33 @@ namespace Docxodus
 
         /// <summary>Each stretch between tabs converts its fields on its own, so a field open across a tab is cut in
         /// two. That is harmless for a field drawn as its result's runs, but not for one the converter wraps whole: a
-        /// HYPERLINK's link, a page-number marker or, with <see cref="WmlToHtmlConverterSettings.StampReferenceFields"/>,
-        /// a cross-reference's marker. <paramref name="outerField"/>, the field whose result the stretches are, stays
-        /// whole: its caller wraps it around all of them.</summary>
+        /// HYPERLINK's link, a page-number marker, with <see cref="WmlToHtmlConverterSettings.StampReferenceFields"/> a
+        /// cross-reference's marker, or with <see cref="WmlToHtmlConverterSettings.StampAnchors"/> the atom a field whose
+        /// code hides text becomes (<see cref="FieldAtom"/>). Every field open across the tab is cut, a nested one too.
+        /// <paramref name="outerField"/>, the field whose result the stretches are, stays whole: its caller wraps it
+        /// around all of them.</summary>
         private static bool CutsAWrappedField(WmlToHtmlConverterSettings settings, XElement tabRun, int? outerField)
         {
-            var stack = tabRun.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
-                .Where(info => info.Id > (outerField ?? 0)).ToList();
-            if (stack is not { Count: > 0 }) return false;
-            var instrText = FieldRetriever.InstrText(tabRun.Ancestors().Last(), stack.Min(info => info.Id))
-                .TrimStart('{').TrimEnd('}');
-            return FieldRetriever.ParseField(instrText).FieldType == "HYPERLINK" && !tabRun.Ancestors(W.hyperlink).Any() ||
-                Internal.PageNumberFieldInstr.TryParse(instrText) != null ||
-                settings.StampReferenceFields && Internal.ReferenceFieldInstr.TryParse(instrText) != null;
+            var root = tabRun.Ancestors().Last();
+            var paragraph = tabRun.Ancestors(W.p).FirstOrDefault();
+            return tabRun.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
+                .Where(info => info.Id > (outerField ?? 0)).Select(info => info.Id).Distinct()
+                .Any(id =>
+                {
+                    var instrText = FieldRetriever.InstrText(root, id).TrimStart('{').TrimEnd('}');
+                    return FieldRetriever.ParseField(instrText).FieldType == "HYPERLINK" && !tabRun.Ancestors(W.hyperlink).Any() ||
+                        Internal.PageNumberFieldInstr.TryParse(instrText) != null ||
+                        settings.StampReferenceFields && Internal.ReferenceFieldInstr.TryParse(instrText) != null ||
+                        settings.StampAnchors && IsFieldAtom(root, paragraph, id);
+                }) == true;
         }
+
+        /// <summary>Whether field <paramref name="id"/> renders as one atom in <paramref name="paragraph"/> in HTML an
+        /// editor addresses: its code there holds hidden text (<see cref="FieldAtom"/>). Only the field's own code is read,
+        /// from the instruction elements the field annotations keep for it.</summary>
+        private static bool IsFieldAtom(XElement root, XElement? paragraph, int id) =>
+            root.Annotation<Dictionary<int, List<XElement>>>() is { } code && code.TryGetValue(id, out var elements) &&
+            HidesCodeText(elements.Where(e => e.Ancestors(W.p).FirstOrDefault() == paragraph), field => field == id);
 
         /// <summary>The width, in inches, of the text a right tab aligns that lies past <paramref name="last"/>, the end
         /// of the content a segment holds: up to the paragraph's next tab or break, measured as the tab widths measure
