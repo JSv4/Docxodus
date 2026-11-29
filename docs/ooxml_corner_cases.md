@@ -10059,9 +10059,11 @@ holding its result, its cached text the session's text for the whole field in th
 Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
 carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
 link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
-followed. The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes
-before or after the field and
-Backspace beside it removes the field's text, hidden and shown together, rather than only the hidden part.
+followed. So a link in an atom's result (an IF whose result holds a HYPERLINK field or a `w:hyperlink`) keeps
+its text and look there but no `href` (`EditorAtom`); the editor follows no link, and other HTML keeps it.
+The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
+after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
+the hidden part.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
@@ -10098,8 +10100,6 @@ Known limits:
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
   link's text is replaced or deleted whole. Deleting an atom removes the field's text and leaves the field's
   code with empty results, which is valid and which Word fills in again on an update.
-- A link nested in an atom's result (an IF whose result holds a HYPERLINK field) sits inside the atom's
-  non-editable island, where a click follows it.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

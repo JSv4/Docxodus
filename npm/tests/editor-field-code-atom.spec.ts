@@ -143,3 +143,15 @@ test('clicking a link built from a merged address does not follow it', async ({ 
   expect(await page.evaluate(() => location.hash)).toBe('');
   expect(await saved(page)).toEqual({ text: 'Lead #mergedVisit tail', failures: [] });
 });
+
+test('clicking a link in an atom\'s result does not follow it', async ({ page }) => {
+  // { IF { PAGE } > 1 "Later" "{ HYPERLINK "#inner" }" }: the IF is one atom, the link inside its result.
+  await open(page, field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Inner" '),
+    field(code(' HYPERLINK "#inner" '), run('Inner'))));
+  const before = page.url();
+  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"] a').click();
+  await page.waitForTimeout(200);
+  expect(page.url()).toBe(before);
+  expect(await page.evaluate(() => location.hash)).toBe('');
+  expect(await saved(page)).toEqual({ text: 'Lead 1Inner tail', failures: [] });
+});

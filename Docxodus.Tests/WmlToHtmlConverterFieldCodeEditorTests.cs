@@ -34,9 +34,14 @@ public class WmlToHtmlConverterFieldCodeEditorTests
     private static string TabbedIf(string tab) => Field(Code(" IF ") + Field(Code(" MERGEFIELD A "), Run("x") + tab + Run("y"))
         + Code(" = \"\" \"No\" \"Yes\" "), Run("Yes"));
 
+    // An IF on PAGE whose result is a link, a HYPERLINK field's or a w:hyperlink's.
+    private static string LinkInResult(string link) =>
+        Field(Code(" IF ") + Field(Code(" PAGE "), Run("1")) + Code(" &gt; 1 \"Later\" \"Linked\" "), link);
+
     // Each shape: what the paragraph shows, the field's type, then its content. The DOCPROPERTY one sits in a part the
     // converter already evaluated fields in before issue #1875; the PAGE one is a page-number marker in page view; the
-    // next two hold a tab in a code (it lays out nothing), the last a symbol (it shows nothing either).
+    // next two hold a tab in a code (it lays out nothing), the next a symbol (it shows nothing either); the last two
+    // hold a link in the atom's result, which keeps no target there (a link in a non-editable island is live).
     public static TheoryData<string, string, string, string> Shapes() => new()
     {
         { "If", "If: First tail", "IF", Field(Code(" IF ") + Field(Code(" PAGE "), Run("1")) + Code(" &gt; 1 \"Later\" \"First\" "), Run("First")) },
@@ -52,6 +57,8 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         { "Tab", "Tab: Yes tail", "IF", TabbedIf(Tab) },
         { "Inserted", "Inserted: Yes tail", "IF", TabbedIf(Ins(Tab)) },
         { "Symbol", "Symbol: Yes tail", "IF", TabbedIf("<w:r><w:sym w:font=\"Wingdings\" w:char=\"F0FC\"/></w:r>") },
+        { "Linked", "Linked: Inner tail", "IF", LinkInResult(Field(Code(" HYPERLINK \"https://example.test/inner\" "), Run("Inner"))) },
+        { "Anchored", "Anchored: Marked tail", "IF", LinkInResult($"<w:hyperlink w:anchor=\"Mark1\">{Run("Marked")}</w:hyperlink>") },
     };
 
     private const string Notes = "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"
@@ -352,6 +359,34 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                     Atom(block, "IF");
                 });
             }
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    // A link in an atom's result keeps its text and look in editor HTML, but no target, so a click on it is not
+    // followed; HTML no editor addresses links as before.
+    [Theory]
+    [InlineData("Linked", "Inner", "https://example.test/inner")]
+    [InlineData("Anchored", "Marked", "#Mark1")]
+    public void ALinkInAnAtomsResultHasNoTargetOnlyInEditorHtml(string label, string text, string href)
+    {
+        var field = label == "Linked" ? LinkInResult(Field(Code($" HYPERLINK \"{href}\" "), Run(text)))
+            : LinkInResult($"<w:hyperlink w:anchor=\"Mark1\">{Run(text)}</w:hyperlink>");
+        var bytes = Docx(label, field);
+        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("link.docx", bytes), new WmlToHtmlConverterSettings());
+        Assert.Equal(href, (string?)Assert.Single(html.Descendants(Xhtml.a), a => a.Value == text).Attribute("href"));
+        int handle = DocxSessionOps.OpenSession(bytes, null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            var anchor = AnchorOf(session, "", label);
+            var link = Assert.Single(Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, Profile(false, false, true)), anchor)
+                .Descendants(Xhtml.a), a => a.Value == text);
+            Assert.Null(link.Attribute("href"));
+            Assert.Contains(link.Ancestors(), a => (string?)a.Attribute("data-field") == "atom");
         }
         finally
         {
