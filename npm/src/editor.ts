@@ -977,6 +977,24 @@ function isTab(node: Node): node is HTMLElement {
   return node.nodeType === 1 && (node as HTMLElement).hasAttribute("data-docx-tab");
 }
 
+/** Range.cloneContents keeps the selected descendants in document order, including partial ancestors: `visit` gets
+ *  each element of `clone` with its live counterpart, for what the clone loses with its editing host. */
+function eachClonedElement(range: Range, clone: ParentNode,
+  visit: (copy: HTMLElement, original: HTMLElement) => void): void {
+  const common = range.commonAncestorContainer;
+  const source = (common.ownerDocument ?? document).createTreeWalker(common, NodeFilter.SHOW_ELEMENT,
+    { acceptNode: node => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
+  clone.querySelectorAll<HTMLElement>("*").forEach(copy => visit(copy, source.nextNode() as HTMLElement));
+}
+
+/** A copy of `range`'s content without the caret's placeholder breaks, which only a live node can tell from authored
+ *  ones. */
+function cloneWithoutPlaceholders(range: Range): DocumentFragment {
+  const fragment = range.cloneContents();
+  eachClonedElement(range, fragment, (copy, original) => { if (isPlaceholderBreak(original)) copy.remove(); });
+  return fragment;
+}
+
 /** Chromium's final, unstamped BR holds the caret on an empty line; it is not another break. */
 function isPlaceholderBreak(node: HTMLElement): boolean {
   if (node.tagName !== "BR" || node.hasAttribute("data-docx-break")) return false;
@@ -1726,10 +1744,7 @@ export class DocxEditor {
     };
     const common = range.commonAncestorContainer;
     inlineTextStyle(clone, common.nodeType === 1 ? common as Element : common.parentElement!);
-    const source = this.container.ownerDocument.createTreeWalker(common, NodeFilter.SHOW_ELEMENT,
-      { acceptNode: node => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
-    clone.querySelectorAll<HTMLElement>("*").forEach(copy => {
-      const original = source.nextNode() as HTMLElement;
+    eachClonedElement(range, clone, (copy, original) => {
       if (isPlaceholderBreak(original)) { copy.remove(); return; }
       const display = inlineTextStyle(copy, original).display;
       if (display.includes("flex") || display === "none") copy.style.display = display;
@@ -3708,20 +3723,27 @@ export class DocxEditor {
     let middle = next.slice(p, next.length - s);
 
     // Field atoms, where the committed text has them (issue #1875). The caret is never inside one, so an edit the diff
-    // puts partly inside one is the diff's artifact (text typed beside a field whose counted text begins with the same
-    // character): it moves to the field's edge where it gives the same text.
+    // puts partly inside one is the diff's artifact, from a character of the field's counted text matched with the same
+    // character beside it or typed in its place. Text typed beside a field moves to the field's edge where it gives the
+    // same text; else the edit took the field out: it is the field's own span when replacing that gives the new text,
+    // else it widens to cover the field, so the field goes whole, as over an atom.
     const fields = committedFields.get(el) ?? [];
     for (const [at, n] of fields) {
       const partly = len === 0 ? start > at && start < at + n
         : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
-      for (const edge of partly ? [at - len, at + n] : []) {
-        const moved = next.slice(edge, edge + middle.length);
-        if (edge >= 0 && old.slice(0, edge) + moved + old.slice(edge + len) === next) {
-          start = edge;
-          middle = moved;
-          break;
-        }
+      if (!partly) continue;
+      const edge = [at - len, at + n].find((edge) => edge >= 0
+        && old.slice(0, edge) + next.slice(edge, edge + middle.length) + old.slice(edge + len) === next);
+      if (edge !== undefined) {
+        middle = next.slice(edge, edge + middle.length);
+        start = edge;
+        continue;
       }
+      const own = next.length >= old.length - n && next.startsWith(old.slice(0, at)) && next.endsWith(old.slice(at + n));
+      const from = own ? at : Math.min(start, at), to = own ? at + n : Math.max(start + len, at + n);
+      middle = next.slice(from, next.length - (old.length - to));
+      start = from;
+      len = to - from;
     }
 
     // A replacement that starts at a field atom or covers one goes in as two edits in one undo step: the text first, a
@@ -4283,7 +4305,7 @@ export class DocxEditor {
       part.selectNodeContents(block);
       if (block.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
       if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
-      return blockContentText(part.cloneContents(), true);
+      return blockContentText(cloneWithoutPlaceholders(part), true);
     }).join("\n");
   }
 
@@ -4296,7 +4318,7 @@ export class DocxEditor {
     ev.preventDefault();
     const range = window.getSelection()!.getRangeAt(0);
     const holder = document.createElement("div");
-    holder.append(range.cloneContents());
+    holder.append(cloneWithoutPlaceholders(range));
     ev.clipboardData.setData("text/html", holder.innerHTML);
     ev.clipboardData.setData("text/plain", this.crossBlockText(blocks));
     this.replaceCrossBlockSelection("");
