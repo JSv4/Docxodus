@@ -153,6 +153,31 @@ for (const { kind, hidden, shown, xml } of fields) {
       expect(await shownText(page)).toBe('Lead R tail');
     });
 
+    for (const how of ['Control+C', 'Control+X'] as const) {
+      test(`a field copied with ${how} pastes as the text it shows`, async ({ page, context }) => {
+        await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+        await open(page, xml);
+        await page.evaluate(() => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const range = document.createRange();
+          range.selectNode(block.querySelector('[data-field]')!);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        });
+        await page.keyboard.press(how);
+        await page.evaluate(() => {
+          const block: HTMLElement = (window as any).block();
+          window.getSelection()!.selectAllChildren(block);
+          window.getSelection()!.collapseToEnd();
+        });
+        await page.keyboard.press('Control+V');
+        const kept = how === 'Control+C' ? `${hidden}${shown}` : '';
+        expect(await saved(page)).toEqual({ text: `Lead ${kept} tail${shown}`, failures: [] });
+        expect(await shownText(page)).toBe(`Lead ${how === 'Control+C' ? shown : ''} tail${shown}`);
+      });
+    }
+
     test('ArrowRight steps from before the atom to after it', async ({ page }) => {
       await open(page, xml);
       await caret(page, 'before');
