@@ -596,4 +596,19 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Equal(Url, (string?)NearestLink(lineBreak)?.Attribute("href"));
         Assert.Equal(Url, (string?)NearestLink(TextSpan(html, "After"))?.Attribute("href"));
     }
+
+    // A w:hyperlink nested in another renders as links side by side, each to its own target, rather than an anchor
+    // inside an anchor, which an HTML parser would end at the inner one and so drop the outer link from its tail.
+    [Fact]
+    public void AHyperlinkInsideAHyperlinkRendersAsSiblingLinks()
+    {
+        var html = Render($"<w:p><w:hyperlink r:id=\"rIdLink\">{Run("Outer ")}<w:hyperlink w:anchor=\"_Toc1\">{Run("Inner")}</w:hyperlink>"
+                + $"{Run(" Tail")}</w:hyperlink></w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false });
+        Assert.DoesNotContain(html.Descendants(Xhtml.a), a => a.Ancestors(Xhtml.a).Any());
+        Assert.Equal(Url, (string?)NearestLink(TextSpan(html, "Outer "))?.Attribute("href"));
+        Assert.Equal("#_Toc1", (string?)NearestLink(TextSpan(html, "Inner"))?.Attribute("href"));
+        Assert.Equal(Url, (string?)NearestLink(TextSpan(html, " Tail"))?.Attribute("href"));
+        Assert.Equal("Outer Inner Tail", TextSpan(html, "Inner").Ancestors(Xhtml.p).First().Value);
+    }
 }

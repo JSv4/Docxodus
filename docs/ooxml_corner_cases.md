@@ -10104,9 +10104,12 @@ holding its result, its cached text the session's text for the whole field in th
 Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
 carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
 link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
-followed. A link in an atom's result (an IF whose result holds a HYPERLINK field or a `w:hyperlink`) keeps its
-target in the HTML, which an export of anchor-stamped HTML needs; the editor stops a click on a link inside a
-field marker (`adoptFields` in `npm/src/editor.ts`).
+followed. Links can still end up inside an atom: a link in an atom's result (an IF whose result holds a
+HYPERLINK field or a `w:hyperlink`), and the pieces of a link split around a note reference or a comment marker
+in its text (#1878), which sit inside the atom the marker is in
+(`<span data-field="atom" …><a href="…">Title</a><a href="#fn-1" class="footnote-ref" …>1</a><a href="…"> More</a></span>`).
+They keep their targets in the HTML, which an export of anchor-stamped HTML needs, and stay safe in the editor:
+`adoptFields` in `npm/src/editor.ts` stops a click or a middle click on any `a[href]` inside a field marker.
 The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
 after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
 the hidden part. Typing over a selected atom replaces a span that starts in the field's code and reaches past
