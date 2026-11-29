@@ -10075,10 +10075,12 @@ merged address), is edited in place. The session cannot tell typing over a field
 agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
 two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
 field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
-when the field's begin character shares a run with the text before it). An edit the editor's text diff puts
-partly inside an atom (text typed beside a field whose counted text begins with the typed character) moves to the
-atom's edge; one no edge explains took the atom out, and is the atom's own span when replacing that gives the new
-text (an atom deleted before text that begins with its first character), else widens to cover it. A field
+when the field's begin character shares a run with the text before it). The editor keeps each atom's
+element with its place in the committed text (its length without the converter's direction marks). An atom an edit
+took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
+same character beside it or typed in its place. An edit the diff puts partly inside an atom still there (text typed
+beside a field whose counted text begins with the typed character) moves to the atom's edge, still covering every
+atom taken out and touching no other, else widens to cover it. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
 or cut across paragraphs writes each field as the text it shows too.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
