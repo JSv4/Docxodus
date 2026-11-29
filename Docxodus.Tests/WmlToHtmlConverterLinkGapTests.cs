@@ -661,4 +661,56 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Equal(Url, (string?)NearestLink(TextSpan(html, "Before "))?.Attribute("href"));
         Assert.Equal(Url, (string?)NearestLink(TextSpan(html, " After"))?.Attribute("href"));
     }
+
+    // A contents field whose code was edited with changes tracked holds its old code as w:delInstrText beside its new
+    // code as w:instrText, and means the new code, as the converter's field reader reads it. Edited from a REF into a
+    // TOC, it is a contents field: an entry keeps its run's own colour and drops the Hyperlink style's. Edited from a
+    // TOC into a QUOTE, it is no contents field, and the entry keeps the Hyperlink style's colour.
+
+    private static XElement RenderEditedCode(string oldCode, string newCode)
+    {
+        const string revision = "w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\"";
+        var entry = Run("EntryRed", Props(DirectRed)) + Run("EntryStyled", Props(HyperlinkStyle));
+        return Render("<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+                + $"<w:del w:id=\"7\" {revision}><w:r><w:delInstrText xml:space=\"preserve\"> {oldCode} </w:delInstrText></w:r></w:del>"
+                + $"<w:ins w:id=\"8\" {revision}><w:r><w:instrText xml:space=\"preserve\"> {newCode} </w:instrText></w:r></w:ins>"
+                + $"<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{LinkIn("element", "#_Toc1", entry)}{EndOfField}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, RenderTrackedChanges = true });
+    }
+
+    [Fact]
+    public void AFieldWhoseCodeWasEditedIntoATocKeepsTheEntrysOwnColour() =>
+        AssertKeepsOwnColourOnly(RenderEditedCode("REF _Ref1 \\h", "TOC \\o \"1-3\" \\h"));
+
+    [Fact]
+    public void AFieldWhoseCodeWasEditedFromATocKeepsTheHyperlinkStylesColour()
+    {
+        var html = RenderEditedCode("TOC \\o \"1-3\" \\h", "QUOTE \"x\"");
+        Assert.Contains("color: #FF0000", Declarations(html, TextSpan(html, "EntryRed")));
+        Assert.Contains("color: #0563C1", Declarations(html, TextSpan(html, "EntryStyled")));
+    }
+
+    // The same reading decides whether a part holds a field the converter fills in: a field whose code was edited from
+    // PAGE into TITLE, with changes tracked, shows the document's title, as its new code says. (Edited from TITLE into
+    // QUOTE, the control, it keeps its cached result.)
+    [Theory]
+    [InlineData("PAGE", "TITLE", "Report")]
+    [InlineData("TITLE", "QUOTE \"x\"", "Cached")]
+    public void AFieldWhoseCodeWasEditedIsFilledInByItsNewCode(string oldCode, string newCode, string shown)
+    {
+        const string revision = "w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\"";
+        var docx = Docx("<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+            + $"<w:del w:id=\"7\" {revision}><w:r><w:delInstrText xml:space=\"preserve\"> {oldCode} </w:delInstrText></w:r></w:del>"
+            + $"<w:ins w:id=\"8\" {revision}><w:r><w:instrText xml:space=\"preserve\"> {newCode} </w:instrText></w:r></w:ins>"
+            + $"<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Cached")}{EndOfField}</w:p>");
+        using var stream = new MemoryStream();
+        stream.Write(docx);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+            doc.PackageProperties.Title = "Report";
+        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("titled.docx", stream.ToArray()),
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, RenderTrackedChanges = true });
+        var paragraph = Assert.Single(html.Descendants(Xhtml.p));
+        Assert.Contains(shown, paragraph.Value);
+        Assert.DoesNotContain(shown == "Report" ? "Cached" : "Report", paragraph.Value);
+    }
 }

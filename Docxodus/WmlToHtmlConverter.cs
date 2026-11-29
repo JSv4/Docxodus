@@ -12570,11 +12570,14 @@ namespace Docxodus
         /// <summary>Whether <paramref name="root"/> holds a field, simple or complex, whose kind (its code's first word,
         /// upper-cased, as <see cref="FieldKind"/> reads it, up to twelve letters) <paramref name="kind"/> accepts; with
         /// <paramref name="formFields"/>, a form field's data counts too. A complex field's code is read across its
-        /// instruction runs, deleted ones included.</summary>
+        /// instruction runs as the converter's field reader reads it (<see cref="FieldRetriever.IsCodeText"/>): a live
+        /// field's live code, and a deleted field's deleted code.</summary>
         private static bool HasField(XElement root, Func<string, bool> kind, bool formFields = false)
         {
             var prefix = new StringBuilder(12);
             var finished = false;
+            // Whether each complex field open here is deleted, the innermost on top.
+            var deleted = new Stack<bool>();
             foreach (var element in root.Descendants())
             {
                 if (formFields && element.Name == W.ffData) return true;
@@ -12584,8 +12587,12 @@ namespace Docxodus
                 {
                     if (kind(prefix.ToString())) return true;
                     prefix.Clear(); finished = false;
+                    var type = (string?)element.Attribute(W.fldCharType);
+                    if (type == "begin") deleted.Push(FieldRetriever.IsDeletedBegin(element));
+                    else if (type == "end") deleted.TryPop(out _);
                 }
-                if (finished || (element.Name != W.instrText && element.Name != W.delInstrText)) continue;
+                if (finished || !FieldRetriever.IsCodeText(element, deleted.TryPeek(out var inDeletedField) && inDeletedField))
+                    continue;
                 foreach (var c in element.Value)
                 {
                     if (prefix.Length == 0 && char.IsWhiteSpace(c)) continue;
