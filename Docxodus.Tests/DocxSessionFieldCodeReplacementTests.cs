@@ -272,16 +272,19 @@ public class DocxSessionFieldCodeReplacementTests
         }
     }
 
-    // A field begun in an earlier paragraph whose separate character shares its run with the result text typed over:
-    // the run is rewritten by the replacement, and the text still goes after the separate character.
+    // A field begun in an earlier paragraph whose separate character shares its run with the field's result.
+    private static readonly byte[] SeparateWithResult = DocxOf($"<w:p>{Run("K: ")}{BeginChar}{Code(" IF ")}{BeginChar}"
+        + $"{Code(" MERGEFIELD Addr ")}<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Line one")}</w:p>"
+        + $"<w:p>{Run("Line two")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>{Code(" = \"\" \"none\" \"some\" ")}"
+        + "<w:r><w:fldChar w:fldCharType=\"separate\"/><w:t>some</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+        + $"{Run(" tail")}</w:p>");
+
+    // Typing over that field's part here: the run is rewritten by the replacement, and the text still goes after the
+    // separate character.
     [Fact]
     public void TextReplacingAFieldWhoseSeparateSharesARunWithTheResult()
     {
-        var bytes = DocxOf($"<w:p>{Run("K: ")}{BeginChar}{Code(" IF ")}{BeginChar}{Code(" MERGEFIELD Addr ")}"
-            + $"<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Line one")}</w:p>"
-            + $"<w:p>{Run("Line two")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>{Code(" = \"\" \"none\" \"some\" ")}"
-            + "<w:r><w:fldChar w:fldCharType=\"separate\"/><w:t>some</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
-            + $"{Run(" tail")}</w:p>");
+        var bytes = SeparateWithResult;
         foreach (var tracked in new[] { false, true })
         {
             using var session = Open(bytes, tracked);
@@ -292,21 +295,36 @@ public class DocxSessionFieldCodeReplacementTests
         }
     }
 
-    // ReplaceTextAtSpanWithFormat formats the text where it went, outside the field's code, not the span's offset.
+    // ReplaceTextAtSpanWithFormat formats the text where it went, outside the field's code, not the span's offset:
+    // before the field, or after a separate character behind the deleted text.
     [Fact]
     public void FormattedTextReplacingAFieldFromItsCodeIsFormattedWhereItGoes()
     {
         foreach (var tracked in new[] { false, true })
         {
-            using var session = Open(Docx(MergedLink), tracked);
-            var anchor = session.ListBlocks().Body.First().Id;
-            var at = session.GetAnchorInfo(anchor)!.VisibleText.IndexOf("test/mergedVis", System.StringComparison.Ordinal);
-            Assert.True(session.ReplaceTextAtSpanWithFormat(anchor, at, "test/mergedVis".Length, "Z", new FormatOp { Bold = true }).Success);
+            using (var session = Open(Docx(MergedLink), tracked))
+            {
+                var anchor = session.ListBlocks().Body.First().Id;
+                var at = session.GetAnchorInfo(anchor)!.VisibleText.IndexOf("test/mergedVis", System.StringComparison.Ordinal);
+                Assert.True(session.ReplaceTextAtSpanWithFormat(anchor, at, "test/mergedVis".Length, "Z", new FormatOp { Bold = true }).Success);
+                AssertOnlyBold(session, anchor, "Z");
+            }
+            using (var session = Open(SeparateWithResult, tracked))
+            {
+                var second = session.ListBlocks().Body[1].Id;
+                Assert.True(session.ReplaceTextAtSpanWithFormat(second, 0, "Line twosome".Length, "R", new FormatOp { Bold = true }).Success);
+                Assert.Equal("R tail", session.GetAnchorInfo(second)!.VisibleText);
+                AssertOnlyBold(session, second, "R");
+            }
+        }
+
+        static void AssertOnlyBold(DocxSession session, string anchor, string text)
+        {
             var paragraph = XElement.Parse(session.Raw.GetXml(anchor));
-            var z = Assert.Single(paragraph.Descendants(W.t), t => t.Value == "Z");
-            Assert.NotNull(z.Parent!.Element(W.rPr)?.Element(W.b));
+            var placed = Assert.Single(paragraph.Descendants(W.t), t => t.Value == text);
+            Assert.NotNull(placed.Parent!.Element(W.rPr)?.Element(W.b));
             Assert.DoesNotContain(paragraph.Descendants(W.r), r => r.Element(W.rPr)?.Element(W.b) is not null
-                && r.Elements(W.t).Any(t => t.Value != "Z"));
+                && r.Elements().Any(e => (e.Name == W.t || e.Name == W.delText) && e.Value != text));
         }
     }
 

@@ -10123,6 +10123,11 @@ Known limits:
   link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
   selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
   code with empty results, which is valid and which Word fills in again on an update.
+- The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
+  together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
+  covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text
+  that span holds in the page's counting, its hidden code text included. A stamped reference field's atom does
+  the same.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

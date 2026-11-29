@@ -392,7 +392,7 @@ public sealed partial class DocxSession
                         revisionDate)
                     : ApplyFragmentReplacement(element, match, replace);
                 if (moved is not null)
-                    placedAt = InlineRuns(element).TakeWhile(r => !ReferenceEquals(r, moved)).Sum(r => RunText(r).Length);
+                    placedAt = Internal.RunTextMap.Build(element).Segments.First(s => ReferenceEquals(s.Run, moved)).StartOffsetInBlock;
             }
             InvalidateProjectionCache();
             return new EditResult
