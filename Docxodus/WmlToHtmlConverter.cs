@@ -4177,7 +4177,7 @@ namespace Docxodus
             if (!settings.StampReferenceFields && !settings.StampAnchors && outerField == null)
                 return siblings.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var elements = siblings.ToList();
-            if (!settings.StampReferenceFields && !HidesCodeText(elements, _ => true))
+            if (!settings.StampReferenceFields && outerField == null && !HidesCodeText(elements, _ => true))
                 return elements.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var link = elements.FirstOrDefault()?.Parent is { } parent && parent.Name == W.hyperlink ? parent : null;
             return Flat(ConvertContentThatCanContainFields(wordDoc, settings, elements,
