@@ -1029,21 +1029,22 @@ const stopLink = (ev: Event): void => ev.preventDefault();
  *  is never inserted (issue #1875). */
 function pasteFieldsAsShown(ev: InputEvent): void {
   const data = ev.inputType === "insertFromPaste" ? ev.dataTransfer : null;
-  const html = data?.getData("text/html") ?? "";
-  if (ev.defaultPrevented || !html.includes("data-field")) return;
+  if (ev.defaultPrevented || !data?.getData("text/html").includes("data-field")) return;
   ev.preventDefault();
-  // With no plain text, the text the HTML shows, read from an inert parse (nothing in it loads or runs).
-  document.execCommand("insertText", false, data!.getData("text/plain")
-    || (new DOMParser().parseFromString(html, "text/html").body.textContent ?? ""));
+  document.execCommand("insertText", false, data.getData("text/plain"));
 }
 
-/** Record `el`'s text as committed, with where each field atom's counted text lies in it (`offset:length`). */
+/** Where each field atom's counted text lies in a block's committed text, as [offset, length]. Kept off the DOM, so the
+ *  block's markup is only the render's (an in-place image repaint compares it). */
+const committedFields = new WeakMap<HTMLElement, number[][]>();
+
+/** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
 function markCommitted(el: HTMLElement): void {
   el.dataset.committedText = blockContentText(el);
-  el.dataset.committedFields = Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
+  committedFields.set(el, Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
     .filter((field) => !field.parentElement!.closest("[data-field]"))
-    .map((field) => `${contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field))}:${fieldText(field).length}`)
-    .join(" ");
+    .map((field) => [contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field)),
+      fieldText(field).length]));
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -3709,7 +3710,7 @@ export class DocxEditor {
     // Field atoms, where the committed text has them (issue #1875). The caret is never inside one, so an edit the diff
     // puts partly inside one is the diff's artifact (text typed beside a field whose counted text begins with the same
     // character): it moves to the field's edge where it gives the same text.
-    const fields = (el.dataset.committedFields ?? "").split(" ").filter(Boolean).map((field) => field.split(":").map(Number));
+    const fields = committedFields.get(el) ?? [];
     for (const [at, n] of fields) {
       const partly = len === 0 ? start > at && start < at + n
         : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
