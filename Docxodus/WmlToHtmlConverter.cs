@@ -8109,8 +8109,7 @@ namespace Docxodus
         {
             var rPr = run.Element(W.rPr);
             return rPr != null && run.Elements().Count(e => e.Name != W.rPr) == 1 && run.Element(W.tab) != null &&
-                !(GetBoolProp(rPr, W.vanish) && !GetBoolProp(rPr, W.specVanish)) &&
-                !(rPr.Element(W.webHidden) != null && settings.RenderPagination != PaginationMode.Paginated) &&
+                RunShows(settings, rPr) &&
                 rPr.Element(W.rPrChange) == null && rPr.Element(W.bdr) == null &&
                 rPr.Element(W.position) == null && rPr.Element(W.vertAlign) == null &&
                 !GetBoolProp(rPr, W.rtl) && !GetBoolProp(rPr, W.cs);
@@ -8153,10 +8152,44 @@ namespace Docxodus
             if (stack is not { Count: > 0 }) return false;
             var instrText = FieldRetriever.InstrText(tabRun.Ancestors().Last(), stack.Min(info => info.Id))
                 .TrimStart('{').TrimEnd('}');
-            return FieldRetriever.ParseField(instrText).FieldType == "HYPERLINK" ||
+            return FieldRetriever.ParseField(instrText).FieldType == "HYPERLINK" && !tabRun.Ancestors(W.hyperlink).Any() ||
                 Internal.PageNumberFieldInstr.TryParse(instrText) != null ||
                 settings.StampReferenceFields && Internal.ReferenceFieldInstr.TryParse(instrText) != null;
         }
+
+        /// <summary>The width, in inches, of the text a right tab aligns that lies past <paramref name="last"/>, the end
+        /// of the content a segment holds: up to the paragraph's next tab or break, measured as the tab widths measure
+        /// it, counting only the text this rendering shows and not the spaces that end it, which hang past the line as
+        /// they do inside a segment. The tab widths also count hidden text, so subtracting this from the measured width
+        /// leaves the segment ending where the shown text after it must start.</summary>
+        private static decimal WidthOfShownTextPast(WmlToHtmlConverterSettings settings, XElement? paragraph,
+            XElement last, XElement tabRun)
+        {
+            if (paragraph == null ||
+                !last.AncestorsAndSelf().TakeWhile(e => e != paragraph).Any(e => e.ElementsAfterSelf().Any()))
+                return 0m;
+            var end = last.DescendantsAndSelf().Last();
+            var shown = paragraph.Descendants().SkipWhile(e => e != end).Skip(1)
+                .Where(e => !e.AncestorsAndSelf().TakeWhile(a => a != paragraph).Any(a =>
+                    a.Name == W.txbxContent || a.Attribute(HiddenFieldInstructionAttribute) != null ||
+                    !settings.ShowDeletedRevisionContent && (a.Name == W.del || a.Name == W.moveFrom)))
+                .TakeWhile(e => e.Name != W.tab && e.Name != W.br && e.Name != W.cr)
+                .Where(e => (e.Name == W.t || e.Name == W.delText) && RunShows(settings, e.Parent!.Element(W.rPr)))
+                .Select(e => (Run: e.Parent!, Text: e.Value))
+                .ToList();
+            while (shown.Count > 0 && shown[^1].Text.TrimEnd(' ').Length == 0)
+                shown.RemoveAt(shown.Count - 1);
+            if (shown.Count > 0)
+                shown[^1] = (shown[^1].Run, shown[^1].Text.TrimEnd(' '));
+            var font = tabRun.Attribute(PtOpenXml.FontName) ?? paragraph.Attribute(PtOpenXml.FontName);
+            return shown.Sum(t => (decimal)AlignedTextWidthInTwips(t.Run, t.Text, font)) / 1440m;
+        }
+
+        /// <summary>Whether a run with these properties shows in this rendering: it is not hidden (<c>w:vanish</c>
+        /// without <c>w:specVanish</c>), nor web-hidden outside paginated HTML.</summary>
+        private static bool RunShows(WmlToHtmlConverterSettings settings, XElement? rPr) =>
+            rPr == null || !(GetBoolProp(rPr, W.vanish) && !GetBoolProp(rPr, W.specVanish)) &&
+                !(rPr.Element(W.webHidden) != null && settings.RenderPagination != PaginationMode.Paginated);
 
         /// <summary>Keep each plain left/right tab segment pinned to its stop, including
         /// the following text in a right-aligned segment so real browser glyph widths are absorbed
@@ -8188,20 +8221,6 @@ namespace Docxodus
                 : e.Name != W.r || e.Elements().Any(c =>
                     c.Name != W.rPr && c.Name != W.t && c.Name != W.delText && c.Name != W.tab && c.Name != W.noBreakHyphen &&
                     c.Name != W.instrText && !(c.Name == W.fldChar && !c.HasElements));
-            // A right tab's following width runs to the paragraph's next tab or break, which can lie past this
-            // content: a link that ends after its tab while the paragraph's text goes on. The segment holds only the
-            // content, so it would take that text's width too and push the text past the stop (issue #1877).
-            bool RightTabAlignsTextPastContent()
-            {
-                if (paragraph == null || (string?)tabRuns[^1].Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) != "right")
-                    return false;
-                var last = content[^1].DescendantsAndSelf().Last();
-                return paragraph.Descendants().SkipWhile(e => e != last).Skip(1)
-                    .Where(e => !e.AncestorsAndSelf().TakeWhile(a => a != paragraph).Any(a =>
-                        a.Name == W.txbxContent || a.Attribute(HiddenFieldInstructionAttribute) != null))
-                    .TakeWhile(e => e.Name != W.tab && e.Name != W.br && e.Name != W.cr)
-                    .Any(e => (e.Name == W.t || e.Name == W.delText) && e.Value.Length > 0);
-            }
             // Text that wraps before a tab keeps the run-aware path, unless it is the last tab and a
             // right one whose wrapped text can wrap inside its segment (see below).
             bool AfterUnsupportedWrap(XElement r) =>
@@ -8210,8 +8229,7 @@ namespace Docxodus
                     (r != tabRuns[^1] || r.Element(W.tab)!.Attribute(TabWrappedSegmentWidthAttribute) == null);
             if (tabRuns.Count == 0 || content.Any(Unsupported) || tabRuns.Any(r => CutsAWrappedField(settings, r, outerField)) ||
                 tabRuns.Any(r => r.Elements().Count(e => e.Name != W.rPr) != 1 || AfterUnsupportedWrap(r) ||
-                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")) ||
-                RightTabAlignsTextPastContent())
+                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")))
                 return null;
 
             var result = new List<object?>();
@@ -8245,8 +8263,12 @@ namespace Docxodus
                 var following = content.Skip(tabIndex + 1).Take(nextTab - tabIndex - 1).ToList();
                 var precedingWidth = preceding.Elements().Attributes(PtOpenXml.TabWidth)
                     .Sum(a => (decimal)a);
-                var width = precedingWidth + ((decimal?)tab.Attribute(PtOpenXml.TabWidth) ?? 0m) +
-                    ((decimal?)tab.Attribute(TabFollowingWidthAttribute) ?? 0m);
+                // The tab aligns the text up to the paragraph's next tab or break, which can lie past this content:
+                // a link that ends after its tab while the paragraph's text goes on. That text follows the segment, so
+                // the segment ends its width before the stop (issue #1877).
+                var past = nextTab == content.Count ? WidthOfShownTextPast(settings, paragraph, content[^1], tabRun) : 0m;
+                var width = Math.Max(precedingWidth, precedingWidth + ((decimal?)tab.Attribute(PtOpenXml.TabWidth) ?? 0m) +
+                    ((decimal?)tab.Attribute(TabFollowingWidthAttribute) ?? 0m) - past);
                 XElement TextSpan(List<XElement> runs)
                 {
                     var span = new XElement(Xhtml.span,
@@ -8267,7 +8289,7 @@ namespace Docxodus
                 followingStyle["min-width"] = "0";
                 followingStyle["white-space"] = "normal";
                 var overhang = (decimal?)tab.Attribute(TabOverhangAttribute);
-                var wrappedWidth = (decimal?)tab.Attribute(TabWrappedSegmentWidthAttribute);
+                var wrappedWidth = (decimal?)tab.Attribute(TabWrappedSegmentWidthAttribute) - past;
                 var segment = wrappedWidth is { } wrapped
                     ? WrappedSegment(wordDoc, settings, preceding, tabSpan, followingSpan, wrapped, overhang ?? 0m, outerField)
                     : new XElement(Xhtml.span, TextSpan(preceding), tabSpan, followingSpan);
@@ -10491,10 +10513,7 @@ namespace Docxodus
                         // Following text can have a different size or font from the tab run.
                         var widthOfTextAfterTab = textElementsToMeasure
                             .Where(t => t.Name == W.t || t.Name == W.delText)
-                            .Sum(t => CalcWidthOfRunInTwips(new XElement(W.r,
-                                t.Parent!.Attribute(PtOpenXml.FontName) ?? fontNameAtt,
-                                t.Parent.Attribute(PtOpenXml.LanguageType), t.Parent.Elements(W.rPr),
-                                new XElement(W.t, t.Value))));
+                            .Sum(t => AlignedTextWidthInTwips(t.Parent!, t.Value, fontNameAtt));
                         var delta2 = WordprocessingMLUtil.StringToTwips((string)tabAfterText.Attribute(W.pos)!) - widthOfTextAfterTab - twipCounter;
                         if (delta2 < 0)
                             delta2 = 0;
@@ -11941,6 +11960,12 @@ namespace Docxodus
         /// the advance twip-exact once it is written as points; three made a 1417-twip stop 0.002pt short
         /// (issue #1153).
         /// </summary>
+        /// <summary>The width of text a right tab aligns, in its run's font and size, or in
+        /// <paramref name="fallbackFont"/> when the run names none.</summary>
+        private static int AlignedTextWidthInTwips(XElement run, string text, XAttribute? fallbackFont) =>
+            CalcWidthOfRunInTwips(new XElement(W.r, run.Attribute(PtOpenXml.FontName) ?? fallbackFont,
+                run.Attribute(PtOpenXml.LanguageType), run.Elements(W.rPr), new XElement(W.t, text)));
+
         private static string TabWidthValue(decimal twips) =>
             string.Format(NumberFormatInfo.InvariantInfo, "{0:0.000000}", twips / 1440m);
 
