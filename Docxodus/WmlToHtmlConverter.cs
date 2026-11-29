@@ -4115,15 +4115,22 @@ namespace Docxodus
         /// does not serialize self-closed. An anchor cannot hold another: an HTML parser ends the link at
         /// the anchor a note reference or a comment marker in its text renders as, and the link's text
         /// after it is no link. So the link is split around such an anchor into pieces, each with the
-        /// link's target and style, and the anchor stays as it is (issue #1878).</summary>
+        /// link's target and style, and the anchor stays as it is (issue #1878). A piece that would draw
+        /// nothing, such as the empty spans a field's code leaves before a note, would be a link a
+        /// keyboard user could tab onto and see nothing; its content goes into the piece beside it, past
+        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).</summary>
         private static object DocumentLink(XElement a)
         {
             if (a.Attribute("href") is { } href && Internal.LinkTarget.IsScript(href.Value))
                 href.Remove();
+            List<XElement>? pieces = null;
             if (!a.Descendants(Xhtml.a).Any())
                 return Piece(a);
             var attributes = a.Attributes().ToList();
-            return Around(TakeNodes(a));
+            pieces = new List<XElement>();
+            var split = new XElement(Xhtml.span, Around(TakeNodes(a)));
+            MergeEmptyPieces(split, pieces);
+            return TakeNodes(split);
 
             // Each stretch of content with no anchor in it becomes a piece of the link; an element that holds one
             // is split in its turn, and the anchor itself is left alone.
@@ -4156,7 +4163,7 @@ namespace Docxodus
             static bool IsFlexBox(XElement e) =>
                 e.Annotation<Dictionary<string, string>>()?.TryGetValue("display", out var display) == true && display.Contains("flex");
 
-            static XElement Piece(XElement link)
+            XElement Piece(XElement link)
             {
                 if (!link.Nodes().Any())
                     link.Add(new XText(""));
@@ -4166,8 +4173,48 @@ namespace Docxodus
                     { "color", "inherit" },
                     { "text-decoration", "none" },
                 });
+                pieces?.Add(link);
                 return link;
             }
+        }
+
+        /// <summary>Puts the content of each piece of a split link that draws nothing (no text, only empty spans)
+        /// into the next piece, or else the one before, when only the anchors the link was split around (a note
+        /// reference, a comment marker, a bookmark) lie between them; failing both, the content stays where it is,
+        /// without a link. Text the editor counts never crosses another: not text, a field's cached text or a tab,
+        /// and not a link nested in this one. A piece whose content draws something with no text, as a leader
+        /// tab's box or a line break does, stays a link. <paramref name="pieces"/> are in document order.</summary>
+        private static void MergeEmptyPieces(XElement split, List<XElement> pieces)
+        {
+            // Forward first, the last piece first, so pieces merged into one keep their order; then back.
+            foreach (var piece in Enumerable.Reverse(pieces).Where(DrawsNothing).ToList())
+                if (pieces.FirstOrDefault(p => p.Parent != null && p.IsAfter(piece) && !DrawsNothing(p)) is { } next
+                    && NothingCountedBetween(piece, next))
+                {
+                    next.AddFirst(TakeNodes(piece));
+                    piece.Remove();
+                }
+            foreach (var piece in pieces.Where(p => p.Parent != null && DrawsNothing(p)).ToList())
+            {
+                if (pieces.LastOrDefault(p => p.Parent != null && p.IsBefore(piece) && !DrawsNothing(p)) is { } previous
+                    && NothingCountedBetween(previous, piece))
+                    previous.Add(TakeNodes(piece));
+                else
+                    piece.AddAfterSelf(TakeNodes(piece));
+                piece.Remove();
+            }
+
+            static bool DrawsNothing(XElement piece) => piece.Value.Length == 0 && piece.Descendants().All(e =>
+                (e.Name == Xhtml.span || e.Name == Xhtml.ins || e.Name == Xhtml.del) && e.Attribute("data-docx-tab") == null);
+
+            bool NothingCountedBetween(XElement first, XElement last) => !split.DescendantNodes().Any(node =>
+                node.IsAfter(first) && node.IsBefore(last) && !node.Ancestors().Contains(first) && Counted(node));
+
+            // An anchor the link was split around is not counted; a link nested in this one is.
+            static bool Counted(XNode node) =>
+                !(node as XElement ?? node.Parent)!.AncestorsAndSelf(Xhtml.a).Any(a => a.Annotation<WordHyperlinkAnchor>() == null)
+                && (node is XText { Value.Length: > 0 }
+                    || node is XElement e && (e.Attribute("data-field-cached") != null || e.Attribute("data-docx-tab") != null));
         }
 
         /// <summary>Marks the <c>&lt;a&gt;</c> a <c>w:hyperlink</c> renders as, as opposed to the

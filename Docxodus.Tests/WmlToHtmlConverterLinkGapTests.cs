@@ -489,4 +489,111 @@ public class WmlToHtmlConverterLinkGapTests
         var paragraph = TextSpan(html, "Before ").Ancestors(Xhtml.p).First();
         Assert.Equal("Before Commented[0] After", paragraph.Value);
     }
+
+    // A piece of a split link that draws nothing (only the empty spans a field's code or a comment range leaves) is no
+    // link of its own, which a keyboard user would tab onto: its content goes into the piece beside it, past nothing
+    // but the anchor the link was split around. So the text the editor counts, and where each field, stamp and empty
+    // span sits in it, is as it is without that anchor.
+
+    private const string CommentEndingInside = "<w:commentRangeStart w:id=\"0\"/>" + "<w:r><w:t>Commented</w:t></w:r>"
+        + "<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>";
+
+    public static TheoryData<string, string, PaginationMode> SplitShapes()
+    {
+        var data = new TheoryData<string, string, PaginationMode>();
+        foreach (var shape in new[] { "note in a contents entry's label", "note at the end of a PAGEREF", "comment ending inside" })
+            foreach (var form in new[] { "element", "complex", "simple" })
+                foreach (var mode in new[] { PaginationMode.None, PaginationMode.Paginated })
+                    data.Add(shape, form, mode);
+        return data;
+    }
+
+    /// <summary>The shape's paragraph and its link's target, with the anchor the link splits around or without it.</summary>
+    private static (XElement Paragraph, string Target) RenderSplit(string shape, string form, PaginationMode mode, bool anchor)
+    {
+        var note = anchor ? FootnoteReference : "";
+        var (body, target) = shape switch
+        {
+            "note in a contents entry's label" => (TocTabs + BeginContents + LinkIn(form, "#_Toc1", Run("Label", Props(HyperlinkStyle))
+                + note + Run(" More", Props(HyperlinkStyle)) + $"<w:r>{Props(HyperlinkStyle)}<w:tab/></w:r>" + Run("7")) + EndOfField, "#_Toc1"),
+            "note at the end of a PAGEREF" => (LinkIn(form, Url, Run("Entry ") + Complex("PAGEREF _Toc1 \\h", Run("3") + note)), Url),
+            _ => (LinkIn(form, Url, Run("Before ") + CommentEndingInside), Url),
+        };
+        var html = Render($"<w:p>{body}</w:p>{Heading}", new WmlToHtmlConverterSettings
+        {
+            FabricateCssClasses = false,
+            RenderPagination = mode,
+            RenderFootnotesAndEndnotes = true,
+            RenderComments = anchor,
+            StampAnchors = true,
+        });
+        return (html.Descendants(Xhtml.p).First(p => p.Descendants(Xhtml.a).Any(a => (string?)a.Attribute("href") == target)), target);
+    }
+
+    /// <summary>The paragraph as the editor reads it: its text, and each element with stamps or no text in place in it,
+    /// the link's pieces and the anchors it was split around left out. Layout attributes that the anchor's own width
+    /// moves are left out too.</summary>
+    private static string Flatten(XElement paragraph, string target)
+    {
+        static bool Generated(XElement a) => HasClass(a, "footnote-ref") || HasClass(a, "endnote-ref") || HasClass(a, "comment-marker");
+        var ignored = new[] { "style", "class", "dir", "data-comment-id", "data-docx-tab-width" };
+        var sb = new System.Text.StringBuilder();
+        foreach (var node in paragraph.DescendantNodes())
+        {
+            if (node.Ancestors(Xhtml.a).Any(Generated) || node is XElement { Name.LocalName: "a" })
+                continue;
+            if (node is XText text)
+                sb.Append(text.Value);
+            else if (node is XElement e)
+            {
+                var stamps = e.Attributes().Where(at => !at.IsNamespaceDeclaration && !ignored.Contains(at.Name.LocalName)
+                    && at.Name != XNamespace.Xml + "space").Select(at => $"{at.Name.LocalName}={at.Value}").ToList();
+                if (stamps.Count > 0 || e.Value.Length == 0)
+                    sb.Append('<').Append(e.Name.LocalName).Append(string.Concat(stamps.Select(st => " " + st))).Append('>');
+            }
+        }
+        return sb.ToString();
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitShapes))]
+    public void NoPieceOfASplitLinkDrawsNothing(string shape, string form, PaginationMode mode)
+    {
+        var (paragraph, target) = RenderSplit(shape, form, mode, anchor: true);
+        var pieces = paragraph.Descendants(Xhtml.a).Where(a => (string?)a.Attribute("href") == target).ToList();
+        Assert.NotEmpty(pieces);
+        // A piece with no text still draws when it holds the box of the leader tab its entry is laid out at.
+        Assert.All(pieces, piece => Assert.True(piece.Value.Length > 0
+            || piece.Descendants().Any(e => e.Attribute("data-docx-tab") != null), piece.ToString()));
+        Assert.Equal(Flatten(RenderSplit(shape, form, mode, anchor: false).Paragraph, target), Flatten(paragraph, target));
+        // The empty spans stay in the link: each leaf outside the anchors it was split around is in one of its pieces.
+        var leaves = paragraph.Descendants().Where(e => !e.HasElements && !e.AncestorsAndSelf(Xhtml.a).Any(a => a.Attribute("href")?.Value != target));
+        Assert.All(leaves, leaf => Assert.Equal(target, (string?)NearestLink(leaf)?.Attribute("href")));
+    }
+
+    // Its content never crosses text the editor counts: after a nested link, with no piece beyond it to take it, it
+    // stays where it is, out of any link.
+    [Fact]
+    public void AnEmptyPieceAfterANestedLinkStaysAfterIt()
+    {
+        var html = Render($"<w:p><w:hyperlink r:id=\"rIdLink\">{Run("Outer ")}<w:hyperlink w:anchor=\"_Toc1\">{Run("Inner")}</w:hyperlink>"
+                + $"{Complex("PAGEREF _Toc1 \\h", "")}</w:hyperlink></w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, StampReferenceFields = true });
+        Assert.True(Stamped(html, "PAGEREF").IsAfter(TextSpan(html, "Inner")));
+        Assert.DoesNotContain(html.Descendants(Xhtml.a), a => (string?)a.Attribute("href") == Url && a.Value.Length == 0);
+    }
+
+    // Control: a piece that draws with no text, here a line break before a note, stays a link.
+    [Theory]
+    [InlineData("element")]
+    [InlineData("complex")]
+    [InlineData("simple")]
+    public void APieceOfASplitLinkHoldingALineBreakStaysALink(string form)
+    {
+        var html = Render($"<w:p>{LinkIn(form, Url, "<w:r><w:br/></w:r>" + FootnoteReference + Run("After"))}</w:p>",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, RenderFootnotesAndEndnotes = true });
+        var lineBreak = Assert.Single(html.Descendants(Xhtml.br), br => br.Ancestors(Xhtml.p).Any());
+        Assert.Equal(Url, (string?)NearestLink(lineBreak)?.Attribute("href"));
+        Assert.Equal(Url, (string?)NearestLink(TextSpan(html, "After"))?.Attribute("href"));
+    }
 }
