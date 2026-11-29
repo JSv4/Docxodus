@@ -611,4 +611,54 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Equal(Url, (string?)NearestLink(TextSpan(html, " Tail"))?.Attribute("href"));
         Assert.Equal("Outer Inner Tail", TextSpan(html, "Inner").Ancestors(Xhtml.p).First().Value);
     }
+
+    // A picture with its own click link inside a link: the converter writes the picture's anchor in no namespace, and
+    // the link splits around it as around a note reference, so the picture keeps its target and the text after it keeps
+    // the link's. (An HTML parser would otherwise end the link at the picture.)
+
+    private const string PictureUrl = "https://example.test/picture";
+
+    private const string PictureRun = """
+        <w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+          <wp:inline><wp:extent cx="91440" cy="91440"/><wp:docPr id="9" name="Picture 9"><a:hlinkClick r:id="rIdPicture"/></wp:docPr>
+            <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>
+              <pic:nvPicPr><pic:cNvPr id="9" name="Picture 9"/><pic:cNvPicPr/></pic:nvPicPr>
+              <pic:blipFill><a:blip r:embed="rIdPng"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+              <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="91440" cy="91440"/></a:xfrm><a:prstGeom prst="rect"/></pic:spPr>
+            </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+        """;
+
+    /// <summary><see cref="Docx"/>, with the picture's image and its click link's target.</summary>
+    private static byte[] WithPicture(byte[] docx)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(docx);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+        {
+            var main = doc.MainDocumentPart!;
+            main.AddHyperlinkRelationship(new Uri(PictureUrl), true, "rIdPicture");
+            var image = main.AddImagePart(ImagePartType.Png, "rIdPng");
+            using var png = new MemoryStream(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="));
+            image.FeedData(png);
+        }
+        return stream.ToArray();
+    }
+
+    [Theory]
+    [InlineData("element")]
+    [InlineData("complex")]
+    [InlineData("simple")]
+    public void APictureWithItsOwnLinkInsideALinkKeepsBothTargets(string form)
+    {
+        var html = WmlToHtmlConverter.ConvertToHtml(
+            new WmlDocument("picture.docx", WithPicture(Docx($"<w:p>{LinkIn(form, Url, Run("Before ") + PictureRun + Run(" After"))}</w:p>"))),
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false, ImageHandler = _ => new XElement("img") });
+        static bool Anchor(XElement e) => e.Name.LocalName == "a";
+        Assert.DoesNotContain(html.Descendants().Where(Anchor), a => a.Ancestors().Any(Anchor));
+        var image = Assert.Single(html.Descendants(), e => e.Name.LocalName == "img");
+        Assert.Equal(PictureUrl, (string?)image.Ancestors().First(Anchor).Attribute("href"));
+        Assert.Equal(Url, (string?)NearestLink(TextSpan(html, "Before "))?.Attribute("href"));
+        Assert.Equal(Url, (string?)NearestLink(TextSpan(html, " After"))?.Attribute("href"));
+    }
 }

@@ -4124,7 +4124,7 @@ namespace Docxodus
             if (a.Attribute("href") is { } href && Internal.LinkTarget.IsScript(href.Value))
                 href.Remove();
             List<XElement>? pieces = null;
-            if (!a.Descendants(Xhtml.a).Any())
+            if (!a.Descendants().Any(IsAnchor))
                 return Piece(a);
             var attributes = a.Attributes().ToList();
             pieces = new List<XElement>();
@@ -4141,7 +4141,7 @@ namespace Docxodus
 
             XNode Split(XNode node)
             {
-                if (node is not XElement e || e.Name == Xhtml.a)
+                if (node is not XElement e || IsAnchor(e))
                     return node;
                 var children = TakeNodes(e);
                 // A flex box's items, such as the box a tab's leader fills, keep their place: the piece goes inside each.
@@ -4158,7 +4158,7 @@ namespace Docxodus
                 return e;
             }
 
-            static bool HoldsAnchor(XNode node) => node is XElement e && e.DescendantsAndSelf(Xhtml.a).Any();
+            static bool HoldsAnchor(XNode node) => node is XElement e && e.DescendantsAndSelf().Any(IsAnchor);
 
             static bool IsFlexBox(XElement e) =>
                 e.Annotation<Dictionary<string, string>>()?.TryGetValue("display", out var display) == true && display.Contains("flex");
@@ -4212,10 +4212,14 @@ namespace Docxodus
 
             // An anchor the link was split around is not counted; a link nested in this one is.
             static bool Counted(XNode node) =>
-                !(node as XElement ?? node.Parent)!.AncestorsAndSelf(Xhtml.a).Any(a => a.Annotation<WordHyperlinkAnchor>() == null)
+                !(node as XElement ?? node.Parent)!.AncestorsAndSelf().Any(a => IsAnchor(a) && a.Annotation<WordHyperlinkAnchor>() == null)
                 && (node is XText { Value.Length: > 0 }
                     || node is XElement e && (e.Attribute("data-field-cached") != null || e.Attribute("data-docx-tab") != null));
         }
+
+        /// <summary>Whether <paramref name="element"/> is an anchor the converter writes: in the XHTML namespace, or in
+        /// none, as a picture's own click link is (<see cref="ProcessDrawing"/>). A link splits around either.</summary>
+        private static bool IsAnchor(XElement element) => element.Name == Xhtml.a || element.Name == XhtmlNoNamespace.a;
 
         /// <summary>Marks the <c>&lt;a&gt;</c> a <c>w:hyperlink</c> renders as, as opposed to the
         /// anchors the converter generates for note references, comment markers and bookmarks.</summary>
