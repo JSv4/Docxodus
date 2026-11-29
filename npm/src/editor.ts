@@ -1029,9 +1029,12 @@ const stopLink = (ev: Event): void => ev.preventDefault();
  *  is never inserted (issue #1875). */
 function pasteFieldsAsShown(ev: InputEvent): void {
   const data = ev.inputType === "insertFromPaste" ? ev.dataTransfer : null;
-  if (ev.defaultPrevented || !data?.getData("text/html").includes("data-field")) return;
+  const html = data?.getData("text/html") ?? "";
+  if (ev.defaultPrevented || !html.includes("data-field")) return;
   ev.preventDefault();
-  document.execCommand("insertText", false, data.getData("text/plain"));
+  // With no plain text, the text the HTML shows, read from an inert parse (nothing in it loads or runs).
+  document.execCommand("insertText", false, data!.getData("text/plain")
+    || (new DOMParser().parseFromString(html, "text/html").body.textContent ?? ""));
 }
 
 /** Record `el`'s text as committed, with where each field atom's counted text lies in it (`offset:length`). */
@@ -3703,22 +3706,44 @@ export class DocxEditor {
     let len = old.length - p - s;
     let middle = next.slice(p, next.length - s);
 
-    // A replacement that starts at a field atom or covers one goes in as two edits in one undo step: the text first, a
-    // plain insertion beside the field while it stands, then the deletion. Replaced as one, the text would go where the
-    // span starts: in the field's code, or in the result of a field that shows nothing (issue #1875).
+    // Field atoms, where the committed text has them (issue #1875). The caret is never inside one, so an edit the diff
+    // puts partly inside one is the diff's artifact (text typed beside a field whose counted text begins with the same
+    // character): it moves to the field's edge where it gives the same text.
     const fields = (el.dataset.committedFields ?? "").split(" ").filter(Boolean).map((field) => field.split(":").map(Number));
-    if (len > 0 && middle && fields.some(([at, n]) => at === start || (at >= start && at + n <= start + len))) {
-      const bridge = this.exports.DocxSessionBridge;
-      const tx = bridge.BeginTransaction?.(this.handle) ?? 0;
+    for (const [at, n] of fields) {
+      const partly = len === 0 ? start > at && start < at + n
+        : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
+      for (const edge of partly ? [at - len, at + n] : []) {
+        const moved = next.slice(edge, edge + middle.length);
+        if (edge >= 0 && old.slice(0, edge) + moved + old.slice(edge + len) === next) {
+          start = edge;
+          middle = moved;
+          break;
+        }
+      }
+    }
+
+    // A replacement that starts at a field atom or covers one goes in as two edits in one undo step: the text first, a
+    // plain insertion beside the field while it stands, then the deletion of the field's text wherever the insertion
+    // left it (before the text, or after it when the engine put the text after the field). Replaced as one, the text
+    // would go where the span starts: in the field's code, or in the result of a field that shows nothing.
+    const bridge = this.exports.DocxSessionBridge;
+    if (len > 0 && middle && bridge.BeginTransaction
+      && fields.some(([at, n]) => at === start || (at >= start && at + n <= start + len))) {
+      const tx = bridge.BeginTransaction(this.handle);
       const inserted = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, fullId, start, 0, middle,
         deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
-      const result = inserted.success ? this.parseEdit(bridge.ReplaceTextAtSpan(this.handle,
-        inserted.modified?.[0]?.id ?? fullId, start + middle.length, len, "")) : null;
-      if (tx) {
-        if (result?.success) bridge.CommitTransaction!(tx);
-        else bridge.RollbackTransaction?.(tx);
+      const id = inserted.modified?.[0]?.id ?? fullId;
+      const text = inserted.success ? this.sessionTextOf(id) : null;
+      const before = old.slice(0, start), cut = old.slice(start, start + len), after = old.slice(start + len);
+      const at = text === before + middle + cut + after ? start + middle.length : text === before + cut + middle + after ? start : -1;
+      const result = at < 0 ? null
+        : this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, id, at, len, ""), { expectRejection: true });
+      if (result?.success) {
+        bridge.CommitTransaction!(tx);
+        return result;
       }
-      if (result) return result;
+      bridge.RollbackTransaction?.(tx); // and the edit goes in as one replacement, as before
     }
 
     if (len === 0) {
