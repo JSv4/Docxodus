@@ -10126,6 +10126,8 @@ stop, so the browser's glyph widths go to the tab. A box inside the link cannot 
 link, so it ends before the stop by that text's width, as the converter measures it; the text then
 follows the box. Positions are glyph right edges in points from the left margin (Letter, one-inch
 margins, Liberation Serif 11pt), the stop at 467.5pt, or 490pt past a 432pt line end where noted.
+LibreOffice updates each `PAGEREF` to the page its bookmark lands on, so it shows `1` where the cached
+result, which Docxodus shows, is `12`.
 "Fonts measured" is the converter with the document's fonts available; "estimated" is the converter
 without them, where it estimates every character's width, as the browser build does.
 
@@ -10136,7 +10138,8 @@ without them, where it estimates every character's width, as the browser build d
 | ` followed by a long run of text` after the link | — | 467.5 | 397.0 |
 | Stop past the line end: `Entry⇥` in the link, `12` after it | `12` ends 490.1 | 490.0 | 487.8 |
 | Stop past the line end: `Entry⇥12` in the link, ` more` after it | ` more` ends 490.1 | 490.1 | 480.1 |
-| Title wrapping to three lines, `12` in the link, ` more text` after it | title lines at full width; `1` ends 423.0 and ` more text` 467.6, both on the last line | `12` ends 422.9 on the last line, but every title line wraps short and ` more text` (422.9–467.5) is drawn beside the first line | laid out with the fixed-width tab, not the box |
+| Title wrapping to three lines, `12` in the link, ` more text` after it | title lines at full width; `1` ends 423.0 and ` more text` 467.6, both on the last line | `12` ends 422.9 on the last line, but every title line wraps short and ` more text` (422.9–467.5) is drawn beside the first line | no box, as before this change: in flow HTML the title runs as wide as the window (one 946pt line in a 1280px window), with `12 more text` at the start of the next line (0–55.6) |
+| Title wrapping, stop past the line end, `12` in the link, ` more` after it | title wraps at the line end (432); `1` ends 464.8 and ` more` 467.5–490.1 on the last line | `12` ends 464.7 on the last line; ` more` (406.7–432.0) beside the first line | `12` ends 457.0 on the last line; ` more` (399.0–424.3) beside the first line |
 
 Without fonts the box is short by the estimate's error for the text after the link, which grows with
 that text: the fixed-width tab it replaces was short by about as much. Hidden text (`w:vanish`), web-hidden
@@ -10147,7 +10150,9 @@ shows is taken off the box.
 Where the stop lies past the line end, a box that reaches the stop hands the overhang back to the line
 with a negative right margin so the line does not break before it. A box ending short of the stop
 cannot hand it back too, or the text after the link would start the overhang early and run over the
-leader, so such a tab keeps the fixed-width tab.
+leader, so such a tab keeps the fixed-width tab. A wrapping title keeps its box even then: without it
+nothing wraps the title at the line end in flow HTML, and the text after the link, beside the title's
+first line, is clear of the leader on its last.
 
 Known limit: a wrapping title's box narrows by the text after the link on every line, not only the
 last, and that text, outside the box, sits on the line where the box begins, beside the title's first

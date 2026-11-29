@@ -8230,9 +8230,12 @@ namespace Docxodus
             // A segment reaching a stop past the line end hands the overhang back to the line (see below). One that ends
             // short of the stop, leaving room for shown text past this content, cannot: that text would start the
             // overhang early and run over the leader. Such a tab keeps the run-aware path, where that text follows a
-            // box as wide as the text and tab before it.
+            // box as wide as the text and tab before it. A wrapping title keeps its segment: without that box nothing
+            // wraps the title at the line end in flow HTML, and the text after it sits beside the title's first line,
+            // clear of the leader on its last.
             bool OverhangsTextPastContent() =>
                 tabRuns[^1].Element(W.tab)!.Attribute(TabOverhangAttribute) != null &&
+                tabRuns[^1].Element(W.tab)!.Attribute(TabWrappedSegmentWidthAttribute) == null &&
                 (string?)tabRuns[^1].Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) == "right" &&
                 WidthOfShownTextPast(settings, paragraph, content[^1], tabRuns[^1]) > 0m;
             if (tabRuns.Count == 0 || content.Any(Unsupported) || tabRuns.Any(r => CutsAWrappedField(settings, r, outerField)) ||
