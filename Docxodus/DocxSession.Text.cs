@@ -774,6 +774,43 @@ public sealed partial class DocxSession
         return run;
     }
 
+    /// <summary>The <c>begin</c> run of the field whose code (between its begin and separate characters) holds
+    /// <paramref name="run"/>, the outermost such field, when it begins in <paramref name="paragraph"/>. Text there is
+    /// code, such as a nested field's cached result, which Word does not show; text typed over it belongs before
+    /// the field (issue #1875).</summary>
+    private static XElement? CodeFieldBeginRun(XElement paragraph, XElement run)
+    {
+        var root = run.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent
+            || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
+            ?? run.Ancestors().Last();
+        var open = new List<(XElement Begin, bool InCode)>();
+        foreach (var element in root.DescendantsTrimmed(e =>
+            e.Name == W.txbxContent || e.Name == W.del || e.Name == W.moveFrom))
+        {
+            if (ReferenceEquals(element, run)) break;
+            if (element.Name != W.fldChar) continue;
+            switch ((string?)element.Attribute(W.fldCharType))
+            {
+                case "begin": open.Add((element, true)); break;
+                case "separate" when open.Count > 0: open[^1] = (open[^1].Begin, false); break;
+                case "end" when open.Count > 0: open.RemoveAt(open.Count - 1); break;
+            }
+        }
+        var field = open.FindIndex(f => f.InCode);
+        return field >= 0 && open[field].Begin.Parent is { } begin && begin.Name == W.r
+            && ReferenceEquals(begin.Ancestors(W.p).FirstOrDefault(), paragraph) ? begin : null;
+    }
+
+    /// <summary>Where new text goes to stand just before the field whose <c>begin</c> run is
+    /// <paramref name="begin"/>: out of every container the begin is the first content of, and out of a tracked
+    /// insertion <paramref name="mayJoin"/> rejects.</summary>
+    private (XElement Anchor, bool After) BeforeField(XElement paragraph, XElement begin, Func<XElement, bool> mayJoin)
+    {
+        var at = StepOutOfContainersAtStart(begin, paragraph);
+        return NeedsToLeaveInsertion(paragraph, at, mayJoin) == true
+            && OutsideForeignInsertion(paragraph, at, false, mayJoin) is { } placed ? placed : (at, false);
+    }
+
     /// <summary>
     /// Enumerate the template placeholders in the document. A thin classifier over
     /// <see cref="Grep"/> that distinguishes <c>[___]</c> value blanks, <c>[bracketed
@@ -1082,6 +1119,20 @@ public sealed partial class DocxSession
             var len = fragment.SpanInElement.Length;
             if (start < 0 || start + len > concat.Length) continue;
 
+            // Text replacing a span that starts in a field's code (a nested field's cached result, which
+            // Word does not show) would be code too: it goes in its own run before the field (issue #1875).
+            if (i == 0 && replace.Length > 0 && CodeFieldBeginRun(blockElement, run) is { } codeBegin)
+            {
+                var rPr = run.Element(W.rPr) is { } source ? new XElement(source) : null;
+                rPr?.Elements(W.rPrChange).Remove();
+                var inserted = new XElement(W.r, rPr is { HasElements: true } ? rPr : null, TextContent(replace, W.t));
+                UnidHelper.AssignToSelfAndDescendants(inserted);
+                var (anchor, after) = BeforeField(blockElement, codeBegin, _ => false);
+                if (after) anchor.AddAfterSelf(inserted);
+                else anchor.AddBeforeSelf(inserted);
+                ReplaceRunTextRange(run, start, len, string.Empty);
+                continue;
+            }
             // Untracked text joins no tracked insertion (issue #1319): a replacement that would
             // land in one's run goes in its own run, outside the insertion, at the same place.
             if (i == 0 && replace.Length > 0
@@ -1248,6 +1299,8 @@ public sealed partial class DocxSession
 
         var deletedRuns = new List<XElement>(match.Fragments.Count);
         XElement? insertedRun = null;
+        // A span that starts in a field's code puts its replacement before the field (see ApplyFragmentReplacement).
+        XElement? codeBegin = null;
 
         for (int i = 0; i < match.Fragments.Count; i++)
         {
@@ -1263,12 +1316,18 @@ public sealed partial class DocxSession
                 throw new InvalidOperationException(
                     $"tracked replacement slice {start}+{len} is outside run text length {concat.Length}");
 
+            if (i == 0 && replace.Length > 0 && CodeFieldBeginRun(blockElement, run) is { } begin)
+            {
+                codeBegin = begin;
+                insertedRun = CloneRunWithRevisionText(run, W.t, replace);
+            }
+
             // The session author's own pending insertion is a draft, as in Word: text removed
             // from it is cut out with no trace, and a replacement that starts in it joins it
             // (issue #1316). A run it empties goes, with any envelope that leaves empty.
             if (OwnPendingInsertion(run, author) is { } ownInsertion)
             {
-                var inserted = i == 0 ? replace : string.Empty;
+                var inserted = i == 0 && codeBegin is null ? replace : string.Empty;
                 if (concat.Length - len + inserted.Length == 0 && !HasNonTextRunContent(run))
                     RemoveFromInsertion(run, ownInsertion);
                 else
@@ -1277,7 +1336,7 @@ public sealed partial class DocxSession
             }
 
             // Snapshot the original formatting before changing/reusing the live run.
-            if (i == 0 && replace.Length > 0)
+            if (i == 0 && replace.Length > 0 && codeBegin is null)
                 insertedRun = CloneRunWithRevisionText(run, W.t, replace);
 
             var replacementNodes = new List<XElement>();
@@ -1345,6 +1404,21 @@ public sealed partial class DocxSession
             deletionEnvelopes.Add(currentEnvelope);
         }
 
+        if (codeBegin is not null && insertedRun is not null)
+        {
+            var (anchor, after) = BeforeField(blockElement, codeBegin, e => IsOwnInsertion(e, author));
+            // Inside the author's own pending insertion the text joins it, as typing there does.
+            var node = insertedRun;
+            if (!anchor.AncestorsAndSelf().TakeWhile(a => !ReferenceEquals(a, blockElement))
+                .Any(a => a.Name == W.ins && IsOwnInsertion(a, author)))
+            {
+                node = CreateRevisionEnvelope(W.ins, author, date);
+                node.Add(insertedRun);
+            }
+            if (after) anchor.AddAfterSelf(node);
+            else anchor.AddBeforeSelf(node);
+            return;
+        }
         if (insertedRun is null || deletionEnvelopes.Count == 0) return;
 
         // A marker between deletion slices stays outside their envelopes. Put replacement
