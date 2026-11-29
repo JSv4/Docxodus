@@ -10103,3 +10103,55 @@ Known limits:
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.
+
+## Text after a link that ends after its right tab (#1877)
+
+A right tab aligns the text up to the paragraph's next tab or break. When the tab sits inside a link
+(a `w:hyperlink`, or a HYPERLINK field's result) and the paragraph's text goes on after the link, part
+of that text is outside the link:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>             <!-- right dot-leader stop at 9350 -->
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> HYPERLINK \l "_Toc1" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>Entry</w:t></w:r><w:r><w:tab/></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:t>12</w:t></w:r>                                  <!-- after the link -->
+</w:p>
+```
+
+The converter draws a right tab as a box that holds the text before and after the tab and ends on the
+stop, so the browser's glyph widths go to the tab. A box inside the link cannot hold the text after the
+link, so it ends before the stop by that text's width, as the converter measures it; the text then
+follows the box. Positions are glyph right edges in points from the left margin (Letter, one-inch
+margins, Liberation Serif 11pt), the stop at 467.5pt, or 490pt past a 432pt line end where noted.
+"Fonts measured" is the converter with the document's fonts available; "estimated" is the converter
+without them, where it estimates every character's width, as the browser build does.
+
+| Case | LibreOffice 25.8.7.3 | Docxodus, fonts measured | Docxodus, estimated |
+|---|---|---|---|
+| `Entry⇥` in the link, `12` after it | `12` ends 467.6 | 467.5 | 465.3 |
+| `Name⇥Value` in the link, ` more` after it | ` more` ends 467.6 | 467.5 | 459.8 |
+| ` followed by a long run of text` after the link | — | 467.5 | 397.0 |
+| Stop past the line end: `Entry⇥` in the link, `12` after it | `12` ends 490.1 | 490.0 | 487.8 |
+| Stop past the line end: `Entry⇥12` in the link, ` more` after it | ` more` ends 490.1 | 490.1 | 480.1 |
+| Title wrapping to three lines, `12` in the link, ` more text` after it | title lines at full width; `1` ends 423.0 and ` more text` 467.6, both on the last line | `12` ends 422.9 on the last line, but every title line wraps short and ` more text` (422.9–467.5) is drawn beside the first line | laid out with the fixed-width tab, not the box |
+
+Without fonts the box is short by the estimate's error for the text after the link, which grows with
+that text: the fixed-width tab it replaces was short by about as much. Hidden text (`w:vanish`), web-hidden
+text outside paginated HTML, deleted text that is not shown and spaces that end the line take no
+room, because the browser does not draw them there; the tab widths count them, so only the text that
+shows is taken off the box.
+
+Where the stop lies past the line end, a box that reaches the stop hands the overhang back to the line
+with a negative right margin so the line does not break before it. A box ending short of the stop
+cannot hand it back too, or the text after the link would start the overhang early and run over the
+leader, so such a tab keeps the fixed-width tab.
+
+Known limit: a wrapping title's box narrows by the text after the link on every line, not only the
+last, and that text, outside the box, sits on the line where the box begins, beside the title's first
+line.
+
+Code: `ConvertAlignedTabRuns` and `WidthOfShownTextPast` in `Docxodus/WmlToHtmlConverter.cs`. Tests:
+`Docxodus.Tests/WmlToHtmlConverterFieldLinkTabTests.cs`.

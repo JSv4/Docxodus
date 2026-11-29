@@ -8227,9 +8227,18 @@ namespace Docxodus
                 r.Element(W.tab)!.Attribute(TabFollowingTextWrapsAttribute) != null ||
                 r.Element(W.tab)!.Attribute(PtOpenXml.TabAfterWrappedText) != null &&
                     (r != tabRuns[^1] || r.Element(W.tab)!.Attribute(TabWrappedSegmentWidthAttribute) == null);
+            // A segment reaching a stop past the line end hands the overhang back to the line (see below). One that ends
+            // short of the stop, leaving room for shown text past this content, cannot: that text would start the
+            // overhang early and run over the leader. Such a tab keeps the run-aware path, where that text follows a
+            // box as wide as the text and tab before it.
+            bool OverhangsTextPastContent() =>
+                tabRuns[^1].Element(W.tab)!.Attribute(TabOverhangAttribute) != null &&
+                (string?)tabRuns[^1].Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) == "right" &&
+                WidthOfShownTextPast(settings, paragraph, content[^1], tabRuns[^1]) > 0m;
             if (tabRuns.Count == 0 || content.Any(Unsupported) || tabRuns.Any(r => CutsAWrappedField(settings, r, outerField)) ||
                 tabRuns.Any(r => r.Elements().Count(e => e.Name != W.rPr) != 1 || AfterUnsupportedWrap(r) ||
-                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")))
+                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")) ||
+                OverhangsTextPastContent())
                 return null;
 
             var result = new List<object?>();
@@ -11955,17 +11964,17 @@ namespace Docxodus
         private static string PageGeometryValue(decimal points) =>
             Math.Round(points, 4).ToString("0.0###", NumberFormatInfo.InvariantInfo);
 
-        /// <summary>
-        /// The <c>pt:TabWidth</c> value for an advance of <paramref name="twips"/>, in inches. Six decimals keep
-        /// the advance twip-exact once it is written as points; three made a 1417-twip stop 0.002pt short
-        /// (issue #1153).
-        /// </summary>
         /// <summary>The width of text a right tab aligns, in its run's font and size, or in
         /// <paramref name="fallbackFont"/> when the run names none.</summary>
         private static int AlignedTextWidthInTwips(XElement run, string text, XAttribute? fallbackFont) =>
             CalcWidthOfRunInTwips(new XElement(W.r, run.Attribute(PtOpenXml.FontName) ?? fallbackFont,
                 run.Attribute(PtOpenXml.LanguageType), run.Elements(W.rPr), new XElement(W.t, text)));
 
+        /// <summary>
+        /// The <c>pt:TabWidth</c> value for an advance of <paramref name="twips"/>, in inches. Six decimals keep
+        /// the advance twip-exact once it is written as points; three made a 1417-twip stop 0.002pt short
+        /// (issue #1153).
+        /// </summary>
         private static string TabWidthValue(decimal twips) =>
             string.Format(NumberFormatInfo.InvariantInfo, "{0:0.000000}", twips / 1440m);
 

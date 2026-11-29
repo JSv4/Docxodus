@@ -356,7 +356,10 @@ public class WmlToHtmlConverterFieldLinkTabTests
         Assert.EndsWith("12", box.Value);
     }
 
-    // The same for an entry whose text wraps, whose box reaches from the indent to the stop.
+    // An entry whose text wraps has a box that reaches from the indent to the stop; with text after the link it narrows
+    // by that text's width too. This pins only that narrowing. It is not the whole answer: every line of the title then
+    // wraps within the narrower box, not just the last, and the text after the link is drawn beside the title's first
+    // line rather than after the page number (a known limit, see ooxml_corner_cases.md).
     [Fact]
     public void AWrappingLinkEntryEndsItsBoxBeforeTheTextAfterTheLink()
     {
@@ -404,5 +407,36 @@ public class WmlToHtmlConverterFieldLinkTabTests
                 + Run("", Text("See ")) + Field("REF _Ref9 \\h", Run("", Text("x")) + Run("", "<w:tab/>") + Run("", Text("y")))) + Heading,
             new WmlToHtmlConverterSettings { StampReferenceFields = true }));
         Assert.Equal("x\ty", (string?)Marker(entry, "REF").Attribute("data-field-cached"));
+    }
+
+    // A right stop past the line end (here 490pt, the line ending at 432pt): the segment that reaches the stop hands the
+    // overhang back to the line, so the line does not break before it. A box that ends short of the stop, to leave room
+    // for text after the link, cannot hand it back too, or that text would start the overhang early and run over the
+    // leader. So such a tab falls back as it does for any text after it: the box ends where that text starts.
+    [Theory]
+    [InlineData("field", false, PaginationMode.None)]
+    [InlineData("element", false, PaginationMode.None)]
+    [InlineData("field", true, PaginationMode.None)]
+    [InlineData("element", true, PaginationMode.None)]
+    [InlineData("field", false, PaginationMode.Paginated)]
+    [InlineData("element", false, PaginationMode.Paginated)]
+    [InlineData("field", true, PaginationMode.Paginated)]
+    [InlineData("element", true, PaginationMode.Paginated)]
+    public void TextPastALinkWhoseStopIsPastTheLineEndDoesNotRunOverTheLeader(string form, bool numberInLink, PaginationMode mode)
+    {
+        string Overhanging(string content) =>
+            "<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9800\"/></w:tabs><w:ind w:right=\"720\"/></w:pPr>"
+            + content + "</w:p>";
+        var label = Run(Hyperlink, Text("Entry")) + Run(Hyperlink, "<w:tab/>");
+        var number = Field("PAGEREF _Toc1 \\h", Run("", Text("12")));
+        var entries = Render(Overhanging(In(form, label + number))
+                + Overhanging(numberInLink ? In(form, label + number) + Run("", Text(" more")) : In(form, label) + Run("", Text("12")))
+                + Heading,
+            new WmlToHtmlConverterSettings { RenderPagination = mode });
+        var reaching = TabBox(entries[0]);
+        Assert.StartsWith("-", Declaration(reaching, "margin-right"));
+        var box = TabBox(entries[1]);
+        Assert.True(WidthOf(box) < WidthOf(reaching));
+        Assert.Null(Declaration(box, "margin-right"));
     }
 }
