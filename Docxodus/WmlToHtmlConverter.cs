@@ -3950,7 +3950,9 @@ namespace Docxodus
             if (element.Name == W.fldSimple && !IsInsideLink(element) && !InFieldInstruction(element)
                 && (string?)element.Attribute(W.instr) is { } simpleInstr && IsHyperlinkField(simpleInstr))
             {
-                return HyperlinkFieldLink(HyperlinkInstruction.Target(simpleInstr), CreateBorderDivs(wordDoc, settings, element.Elements()));
+                // Its content converts as a w:hyperlink's does, so a field in it that the converter wraps whole, such
+                // as an editor's atom, stays whole whether or not a tab cuts the content (issue #1877).
+                return HyperlinkFieldLink(HyperlinkInstruction.Target(simpleInstr), ConvertHyperlinkRuns(wordDoc, settings, element));
             }
 
             // Transform smart tags and simple fields.
@@ -4129,46 +4131,60 @@ namespace Docxodus
             public static readonly WordHyperlinkAnchor Instance = new();
         }
 
+        /// <summary>The content of a link element, a <c>w:hyperlink</c> or a simple HYPERLINK field: laid out at its tabs
+        /// (<see cref="ConvertLinkTabs"/>), or else converted as inline content.</summary>
         private static IEnumerable<object?> ConvertHyperlinkRuns(
             WordprocessingDocument wordDoc,
             WmlToHtmlConverterSettings settings,
             XElement hyperlink)
         {
             var runs = hyperlink.Elements().ToList();
-            var alignedTabContent = ConvertAlignedTabRuns(wordDoc, settings, runs);
+            return ConvertLinkTabs(wordDoc, settings, runs, null) ?? ConvertInline(wordDoc, settings, runs);
+        }
+
+        /// <summary>A link's content laid out at its tabs, or null when none of its runs holds a tab. A cached TOC keeps
+        /// each entry's label, leader tab and page-number field inside one link, which Word writes as a w:hyperlink or as
+        /// a HYPERLINK field, complex or simple; whichever it is, run the same tab grouping used for direct paragraph
+        /// children, so the aligned segment retains the link instead of treating the tab as an unrelated inline glyph
+        /// inside it, and the page number ends on the stop in every form (issue #1877).</summary>
+        /// <param name="outerField">The HYPERLINK field whose result <paramref name="runs"/> are: the fields nested in
+        /// it convert, the link's own field does not again.</param>
+        private static List<object?>? ConvertLinkTabs(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
+            List<XElement> runs, int? outerField)
+        {
+            var alignedTabContent = ConvertAlignedTabRuns(wordDoc, settings, runs, outerField);
             if (alignedTabContent != null) return alignedTabContent;
             var firstTabRun = runs.FirstOrDefault(HasShownTab);
             if (firstTabRun == null)
-                return ConvertInline(wordDoc, settings, runs);
-
-            // A cached TOC keeps its label, leader tab, and page-number field inside one
-            // w:hyperlink. Run the same tab grouping used for direct paragraph children so the
-            // aligned segment retains the OOXML target instead of treating the tab as an
-            // unrelated inline glyph inside the link.
+                return null;
             var runsPrecedingTab = runs.TakeWhile(run => run != firstTabRun).ToList();
-            var content = TransformElementsPrecedingTab(
-                wordDoc,
-                settings,
-                runsPrecedingTab,
-                firstTabRun);
-            content.AddRange(ConvertInline(wordDoc, settings, runs.SkipWhile(run => run != firstTabRun).Skip(1)));
+            // Cut at the first tab only where that is harmless: not across a field the converter keeps whole, whose
+            // marker or link would be made twice, nor after a line break, whose two lines the tab's box would hold
+            // with the tab beside the first. The runs then convert as they do without a tab.
+            if (CutsAWrappedField(settings, firstTabRun, outerField) ||
+                runsPrecedingTab.Any(run => run.DescendantsAndSelf().Any(e => e.Name == W.br || e.Name == W.cr)))
+                return null;
+            var content = TransformElementsPrecedingTab(wordDoc, settings, runsPrecedingTab, firstTabRun, outerField);
+            content.AddRange(ConvertInline(wordDoc, settings, runs.SkipWhile(run => run != firstTabRun).Skip(1), outerField));
             return content;
         }
 
         /// <summary>Convert siblings one by one; with <see cref="WmlToHtmlConverterSettings.StampReferenceFields"/>,
         /// with the references among them marked, and in HTML an editor addresses, with a field whose code holds hidden
-        /// text made one atom (<see cref="FieldAtom"/>). A link's content starts below the fields that hold the link.</summary>
+        /// text made one atom (<see cref="FieldAtom"/>). A link's content starts below the fields that hold the link. The
+        /// result of the field <paramref name="outerField"/> converts the fields nested in it, as it does outside a
+        /// tab's segment.</summary>
         private static IEnumerable<object?> ConvertInline(WordprocessingDocument wordDoc,
-            WmlToHtmlConverterSettings settings, IEnumerable<XElement> siblings)
+            WmlToHtmlConverterSettings settings, IEnumerable<XElement> siblings, int? outerField = null)
         {
-            if (!settings.StampReferenceFields && !settings.StampAnchors)
+            if (!settings.StampReferenceFields && !settings.StampAnchors && outerField == null)
                 return siblings.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var elements = siblings.ToList();
-            if (!settings.StampReferenceFields && !HidesCodeText(elements, _ => true))
+            if (!settings.StampReferenceFields && outerField == null && !HidesCodeText(elements, _ => true))
                 return elements.Select(e => ConvertToHtmlTransform(wordDoc, settings, e, false, 0m));
             var link = elements.FirstOrDefault()?.Parent is { } parent && parent.Name == W.hyperlink ? parent : null;
             return Flat(ConvertContentThatCanContainFields(wordDoc, settings, elements,
-                link?.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Select(field => (int?)field.Id).Max()));
+                outerField ?? link?.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.Select(field => (int?)field.Id).Max()));
 
             static IEnumerable<object?> Flat(object? content) =>
                 content is IEnumerable<object?> parts ? parts.SelectMany(Flat) : new[] { content };
@@ -7814,10 +7830,12 @@ namespace Docxodus
             // Keep a HYPERLINK before or across the tab whole: converting its preceding runs
             // individually would leave its text and bookmark targets outside the link. Reuse the field annotations
             // rather than looking for instructions under the already-flattened run list.
-            // A marked cross-reference that holds the tab stays whole too: in two parts, an edit could take one.
+            // A marked cross-reference that holds the tab stays whole too: in two parts, an edit could take one. So does
+            // any other field the converter wraps whole, such as an editor's atom (CutsAWrappedField).
             var hyperlinkPrecedesTab = elementsPrecedingTab.Any(e => FieldRetriever.IsFieldResult(e, "HYPERLINK")) ||
                 firstTabRun != null && (FieldRetriever.IsFieldResult(firstTabRun, "HYPERLINK") ||
-                    settings.StampReferenceFields && FieldRetriever.IsFieldResult(firstTabRun, "REF"));
+                    settings.StampReferenceFields && FieldRetriever.IsFieldResult(firstTabRun, "REF") ||
+                    CutsAWrappedField(settings, firstTabRun, null));
             if (hyperlinkPrecedesTab)
             {
                 var paraElement1 = new XElement(elementName,
@@ -8096,8 +8114,7 @@ namespace Docxodus
         {
             var rPr = run.Element(W.rPr);
             return rPr != null && run.Elements().Count(e => e.Name != W.rPr) == 1 && run.Element(W.tab) != null &&
-                !(GetBoolProp(rPr, W.vanish) && !GetBoolProp(rPr, W.specVanish)) &&
-                !(rPr.Element(W.webHidden) != null && settings.RenderPagination != PaginationMode.Paginated) &&
+                RunShows(settings, rPr) &&
                 rPr.Element(W.rPrChange) == null && rPr.Element(W.bdr) == null &&
                 rPr.Element(W.position) == null && rPr.Element(W.vertAlign) == null &&
                 !GetBoolProp(rPr, W.rtl) && !GetBoolProp(rPr, W.cs);
@@ -8128,12 +8145,78 @@ namespace Docxodus
             return wrapper;
         }
 
+        /// <summary>Each stretch between tabs converts its fields on its own, so a field open across a tab is cut in
+        /// two. That is harmless for a field drawn as its result's runs, but not for one the converter wraps whole: a
+        /// HYPERLINK's link, a page-number marker, with <see cref="WmlToHtmlConverterSettings.StampReferenceFields"/> a
+        /// cross-reference's marker, or with <see cref="WmlToHtmlConverterSettings.StampAnchors"/> the atom a field whose
+        /// code hides text becomes (<see cref="FieldAtom"/>). Every field open across the tab is cut, a nested one too.
+        /// <paramref name="outerField"/>, the field whose result the stretches are, stays whole: its caller wraps it
+        /// around all of them.</summary>
+        private static bool CutsAWrappedField(WmlToHtmlConverterSettings settings, XElement tabRun, int? outerField)
+        {
+            var root = tabRun.Ancestors().Last();
+            var paragraph = tabRun.Ancestors(W.p).FirstOrDefault();
+            return tabRun.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
+                .Where(info => info.Id > (outerField ?? 0)).Select(info => info.Id).Distinct()
+                .Any(id =>
+                {
+                    var instrText = FieldRetriever.InstrText(root, id).TrimStart('{').TrimEnd('}');
+                    return IsHyperlinkField(instrText) && !tabRun.Ancestors(W.hyperlink).Any() ||
+                        Internal.PageNumberFieldInstr.TryParse(instrText) != null ||
+                        settings.StampReferenceFields && Internal.ReferenceFieldInstr.TryParse(instrText) != null ||
+                        settings.StampAnchors && IsFieldAtom(root, paragraph, id);
+                }) == true;
+        }
+
+        /// <summary>Whether field <paramref name="id"/> renders as one atom in <paramref name="paragraph"/> in HTML an
+        /// editor addresses: its code there holds hidden text (<see cref="FieldAtom"/>). Only the field's own code is read,
+        /// from the instruction elements the field annotations keep for it.</summary>
+        private static bool IsFieldAtom(XElement root, XElement? paragraph, int id) =>
+            root.Annotation<Dictionary<int, List<XElement>>>() is { } code && code.TryGetValue(id, out var elements) &&
+            HidesCodeText(elements.Where(e => e.Ancestors(W.p).FirstOrDefault() == paragraph), field => field == id);
+
+        /// <summary>The width, in inches, of the text a right tab aligns that lies past <paramref name="last"/>, the end
+        /// of the content a segment holds: up to the paragraph's next tab or break, measured as the tab widths measure
+        /// it, counting only the text this rendering shows and not the spaces that end it, which hang past the line as
+        /// they do inside a segment. The tab widths also count hidden text, so subtracting this from the measured width
+        /// leaves the segment ending where the shown text after it must start.</summary>
+        private static decimal WidthOfShownTextPast(WmlToHtmlConverterSettings settings, XElement? paragraph,
+            XElement last, XElement tabRun)
+        {
+            if (paragraph == null ||
+                !last.AncestorsAndSelf().TakeWhile(e => e != paragraph).Any(e => e.ElementsAfterSelf().Any()))
+                return 0m;
+            var end = last.DescendantsAndSelf().Last();
+            var shown = paragraph.Descendants().SkipWhile(e => e != end).Skip(1)
+                .Where(e => !e.AncestorsAndSelf().TakeWhile(a => a != paragraph).Any(a =>
+                    a.Name == W.txbxContent || a.Attribute(HiddenFieldInstructionAttribute) != null ||
+                    !settings.ShowDeletedRevisionContent && (a.Name == W.del || a.Name == W.moveFrom)))
+                .TakeWhile(e => e.Name != W.tab && e.Name != W.br && e.Name != W.cr)
+                .Where(e => (e.Name == W.t || e.Name == W.delText) && RunShows(settings, e.Parent!.Element(W.rPr)))
+                .Select(e => (Run: e.Parent!, Text: e.Value))
+                .ToList();
+            while (shown.Count > 0 && shown[^1].Text.TrimEnd(' ').Length == 0)
+                shown.RemoveAt(shown.Count - 1);
+            if (shown.Count > 0)
+                shown[^1] = (shown[^1].Run, shown[^1].Text.TrimEnd(' '));
+            var font = tabRun.Attribute(PtOpenXml.FontName) ?? paragraph.Attribute(PtOpenXml.FontName);
+            return shown.Sum(t => (decimal)AlignedTextWidthInTwips(t.Run, t.Text, font)) / 1440m;
+        }
+
+        /// <summary>Whether a run with these properties shows in this rendering: it is not hidden (<c>w:vanish</c>
+        /// without <c>w:specVanish</c>), nor web-hidden outside paginated HTML.</summary>
+        private static bool RunShows(WmlToHtmlConverterSettings settings, XElement? rPr) =>
+            rPr == null || !(GetBoolProp(rPr, W.vanish) && !GetBoolProp(rPr, W.specVanish)) &&
+                !(rPr.Element(W.webHidden) != null && settings.RenderPagination != PaginationMode.Paginated);
+
         /// <summary>Keep each plain left/right tab segment pinned to its stop, including
         /// the following text in a right-aligned segment so real browser glyph widths are absorbed
         /// by the tab. Complex fields, breaks, and other inline containers retain their field-aware
         /// rendering path.</summary>
+        /// <param name="outerField">The field whose result <paramref name="content"/> is, if it is one: the fields
+        /// nested in it convert, that field does not again.</param>
         private static List<object?>? ConvertAlignedTabRuns(WordprocessingDocument wordDoc,
-            WmlToHtmlConverterSettings settings, List<XElement> content)
+            WmlToHtmlConverterSettings settings, List<XElement> content, int? outerField = null)
         {
             var paragraph = content.FirstOrDefault()?.Ancestors(W.p).FirstOrDefault();
             if (paragraph != null && IsBidi(paragraph)) return null;
@@ -8156,27 +8239,27 @@ namespace Docxodus
                 : e.Name != W.r || e.Elements().Any(c =>
                     c.Name != W.rPr && c.Name != W.t && c.Name != W.delText && c.Name != W.tab && c.Name != W.noBreakHyphen &&
                     c.Name != W.instrText && !(c.Name == W.fldChar && !c.HasElements));
-            // Each stretch between tabs converts its fields on its own, so a field open across a tab
-            // is cut in two. That is harmless for a field drawn as its result's runs, but not for one
-            // the converter wraps whole: a HYPERLINK's link or a page-number marker.
-            bool CutsAWrappedField(XElement tabRun)
-            {
-                var stack = tabRun.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>();
-                if (stack is not { Count: > 0 }) return false;
-                var instrText = FieldRetriever.InstrText(tabRun.Ancestors().Last(), stack.Min(info => info.Id))
-                    .TrimStart('{').TrimEnd('}');
-                return FieldRetriever.ParseField(instrText).FieldType == "HYPERLINK" ||
-                    Internal.PageNumberFieldInstr.TryParse(instrText) != null;
-            }
             // Text that wraps before a tab keeps the run-aware path, unless it is the last tab and a
             // right one whose wrapped text can wrap inside its segment (see below).
             bool AfterUnsupportedWrap(XElement r) =>
                 r.Element(W.tab)!.Attribute(TabFollowingTextWrapsAttribute) != null ||
                 r.Element(W.tab)!.Attribute(PtOpenXml.TabAfterWrappedText) != null &&
                     (r != tabRuns[^1] || r.Element(W.tab)!.Attribute(TabWrappedSegmentWidthAttribute) == null);
-            if (tabRuns.Count == 0 || content.Any(Unsupported) || tabRuns.Any(CutsAWrappedField) ||
+            // A segment reaching a stop past the line end hands the overhang back to the line (see below). One that ends
+            // short of the stop, leaving room for shown text past this content, cannot: that text would start the
+            // overhang early and run over the leader. Such a tab keeps the run-aware path, where that text follows a
+            // box as wide as the text and tab before it. A wrapping title keeps its segment: without that box nothing
+            // wraps the title at the line end in flow HTML, and the text after it sits beside the title's first line,
+            // clear of the leader on its last.
+            bool OverhangsTextPastContent() =>
+                tabRuns[^1].Element(W.tab)!.Attribute(TabOverhangAttribute) != null &&
+                tabRuns[^1].Element(W.tab)!.Attribute(TabWrappedSegmentWidthAttribute) == null &&
+                (string?)tabRuns[^1].Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) == "right" &&
+                WidthOfShownTextPast(settings, paragraph, content[^1], tabRuns[^1]) > 0m;
+            if (tabRuns.Count == 0 || content.Any(Unsupported) || tabRuns.Any(r => CutsAWrappedField(settings, r, outerField)) ||
                 tabRuns.Any(r => r.Elements().Count(e => e.Name != W.rPr) != 1 || AfterUnsupportedWrap(r) ||
-                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")))
+                    ((string?)r.Element(W.tab)!.Attribute(PtOpenXml.TabAlignment) ?? "left") is not ("left" or "right")) ||
+                OverhangsTextPastContent())
                 return null;
 
             var result = new List<object?>();
@@ -8192,7 +8275,7 @@ namespace Docxodus
                 var tabIndex = content.FindIndex(start, HasShownTab);
                 if (tabIndex < 0)
                 {
-                    Emit(ConvertContentThatCanContainFields(wordDoc, settings, content.Skip(start)));
+                    Emit(ConvertContentThatCanContainFields(wordDoc, settings, content.Skip(start), outerField));
                     break;
                 }
                 var preceding = content.Skip(start).Take(tabIndex - start).ToList();
@@ -8200,7 +8283,7 @@ namespace Docxodus
                 var tab = tabRun.Element(W.tab)!;
                 if ((string?)tab.Attribute(PtOpenXml.TabAlignment) != "right")
                 {
-                    Emit(TransformElementsPrecedingTab(wordDoc, settings, preceding, tabRun));
+                    Emit(TransformElementsPrecedingTab(wordDoc, settings, preceding, tabRun, outerField));
                     start = tabIndex + 1;
                     continue;
                 }
@@ -8210,12 +8293,16 @@ namespace Docxodus
                 var following = content.Skip(tabIndex + 1).Take(nextTab - tabIndex - 1).ToList();
                 var precedingWidth = preceding.Elements().Attributes(PtOpenXml.TabWidth)
                     .Sum(a => (decimal)a);
-                var width = precedingWidth + ((decimal?)tab.Attribute(PtOpenXml.TabWidth) ?? 0m) +
-                    ((decimal?)tab.Attribute(TabFollowingWidthAttribute) ?? 0m);
+                // The tab aligns the text up to the paragraph's next tab or break, which can lie past this content:
+                // a link that ends after its tab while the paragraph's text goes on. That text follows the segment, so
+                // the segment ends its width before the stop (issue #1877).
+                var past = nextTab == content.Count ? WidthOfShownTextPast(settings, paragraph, content[^1], tabRun) : 0m;
+                var width = Math.Max(precedingWidth, precedingWidth + ((decimal?)tab.Attribute(PtOpenXml.TabWidth) ?? 0m) +
+                    ((decimal?)tab.Attribute(TabFollowingWidthAttribute) ?? 0m) - past);
                 XElement TextSpan(List<XElement> runs)
                 {
                     var span = new XElement(Xhtml.span,
-                        ConvertContentThatCanContainFields(wordDoc, settings, runs));
+                        ConvertContentThatCanContainFields(wordDoc, settings, runs, outerField));
                     if (!span.Nodes().Any()) span.Add(new XText(""));
                     span.AddAnnotation(new Dictionary<string, string>
                     {
@@ -8232,9 +8319,9 @@ namespace Docxodus
                 followingStyle["min-width"] = "0";
                 followingStyle["white-space"] = "normal";
                 var overhang = (decimal?)tab.Attribute(TabOverhangAttribute);
-                var wrappedWidth = (decimal?)tab.Attribute(TabWrappedSegmentWidthAttribute);
+                var wrappedWidth = (decimal?)tab.Attribute(TabWrappedSegmentWidthAttribute) - past;
                 var segment = wrappedWidth is { } wrapped
-                    ? WrappedSegment(wordDoc, settings, preceding, tabSpan, followingSpan, wrapped, overhang ?? 0m)
+                    ? WrappedSegment(wordDoc, settings, preceding, tabSpan, followingSpan, wrapped, overhang ?? 0m, outerField)
                     : new XElement(Xhtml.span, TextSpan(preceding), tabSpan, followingSpan);
                 var segmentStyle = segment.Annotation<Dictionary<string, string>>() ?? new Dictionary<string, string>
                 {
@@ -8282,7 +8369,7 @@ namespace Docxodus
         /// text's last line, clipped where the following text begins (issue #1285).
         /// </summary>
         private static XElement WrappedSegment(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
-            List<XElement> preceding, XElement tabRun, XElement followingSpan, decimal width, decimal overhang)
+            List<XElement> preceding, XElement tabRun, XElement followingSpan, decimal width, decimal overhang, int? outerField)
         {
             var tabStyle = tabRun.Annotation<Dictionary<string, string>>()!;
             foreach (var flex in new[] { "flex-grow", "flex-shrink", "flex-basis", "min-width" })
@@ -8292,7 +8379,7 @@ namespace Docxodus
             tabRun.DescendantsAndSelf().First(e => e.Attribute("data-docx-tab") != null)
                 .Annotation<Dictionary<string, string>>()!["width"] = InchesCss(width);
 
-            var text = new XElement(Xhtml.span, ConvertContentThatCanContainFields(wordDoc, settings, preceding), tabRun);
+            var text = new XElement(Xhtml.span, ConvertContentThatCanContainFields(wordDoc, settings, preceding, outerField), tabRun);
             text.AddAnnotation(new Dictionary<string, string>
             {
                 { "display", "block" }, { "max-width", InchesCss(width - overhang) },
@@ -8316,7 +8403,7 @@ namespace Docxodus
         }
 
         private static List<object?> TransformElementsPrecedingTab(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings,
-            List<XElement> elementsPrecedingTab, XElement? firstTabRun)
+            List<XElement> elementsPrecedingTab, XElement? firstTabRun, int? outerField = null)
         {
             var tabElement = firstTabRun?.Elements(W.tab).FirstOrDefault();
             var tabWidth = tabElement != null
@@ -8337,7 +8424,7 @@ namespace Docxodus
                 .Sum();
             var totalWidth = precedingElementsWidth + tabWidth;
 
-            var txElementsPrecedingTab = ConvertInline(wordDoc, settings, elementsPrecedingTab).ToList();
+            var txElementsPrecedingTab = ConvertInline(wordDoc, settings, elementsPrecedingTab, outerField).ToList();
 
             // Process the tab element to get leader characters
             object? tabSpan = null;
@@ -10457,10 +10544,7 @@ namespace Docxodus
                         // Following text can have a different size or font from the tab run.
                         var widthOfTextAfterTab = textElementsToMeasure
                             .Where(t => t.Name == W.t || t.Name == W.delText)
-                            .Sum(t => CalcWidthOfRunInTwips(new XElement(W.r,
-                                t.Parent!.Attribute(PtOpenXml.FontName) ?? fontNameAtt,
-                                t.Parent.Attribute(PtOpenXml.LanguageType), t.Parent.Elements(W.rPr),
-                                new XElement(W.t, t.Value))));
+                            .Sum(t => AlignedTextWidthInTwips(t.Parent!, t.Value, fontNameAtt));
                         var delta2 = WordprocessingMLUtil.StringToTwips((string)tabAfterText.Attribute(W.pos)!) - widthOfTextAfterTab - twipCounter;
                         if (delta2 < 0)
                             delta2 = 0;
@@ -11902,6 +11986,12 @@ namespace Docxodus
         private static string PageGeometryValue(decimal points) =>
             Math.Round(points, 4).ToString("0.0###", NumberFormatInfo.InvariantInfo);
 
+        /// <summary>The width of text a right tab aligns, in its run's font and size, or in
+        /// <paramref name="fallbackFont"/> when the run names none.</summary>
+        private static int AlignedTextWidthInTwips(XElement run, string text, XAttribute? fallbackFont) =>
+            CalcWidthOfRunInTwips(new XElement(W.r, run.Attribute(PtOpenXml.FontName) ?? fallbackFont,
+                run.Attribute(PtOpenXml.LanguageType), run.Elements(W.rPr), new XElement(W.t, text)));
+
         /// <summary>
         /// The <c>pt:TabWidth</c> value for an advance of <paramref name="twips"/>, in inches. Six decimals keep
         /// the advance twip-exact once it is written as points; three made a 1417-twip stop 0.002pt short
@@ -12868,9 +12958,13 @@ namespace Docxodus
                     // nested in the instruction only feeds it: its content is hidden (NormalizeFieldResults,
                     // HiddenFieldCode), and it is no link, page-number or reference marker, which the paginator
                     // would fill in (issue #1875). The instruction converts element by element, so its bookmarks
-                    // and revision marks stay.
-                    object Nested() => g.GroupAdjacent(e => IsResultOf(e, (int)key))
-                        .Select(part => part.Key
+                    // and revision marks stay. A link's result lays out its tabs as a w:hyperlink's runs do
+                    // (issue #1877).
+                    object Nested(bool link = false) => g.GroupAdjacent(e => IsResultOf(e, (int)key))
+                        .Select(part => link && part.Key
+                            ? ConvertLinkTabs(wordDoc, settings, part.ToList(), key)
+                                ?? ConvertContentThatCanContainFields(wordDoc, settings, part, key)
+                            : part.Key
                             ? ConvertContentThatCanContainFields(wordDoc, settings, part, key)
                             : part.Select(n => ConvertToHtmlTransform(wordDoc, settings, n, false, 0m)))
                         .ToList();
@@ -12880,12 +12974,12 @@ namespace Docxodus
                         return FieldAtom(settings, g, () => instrText, id => id == key, Nested());
 
                     // Convert the field's own children, as a w:hyperlink does, so a tracked change,
-                    // bookmark or comment range inside the link keeps its rendering. The link goes where
-                    // Word's does: to the address a field nested in the code gives (issue #1875).
+                    // bookmark or comment range inside the link keeps its rendering, and its tabs too. The link
+                    // goes where Word's does: to the address a field nested in the code gives (issue #1875).
                     // The atom goes inside the link: a link in an editable block stays inert to a click, one
                     // inside the atom's non-editable island would be followed.
                     return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()),
-                        FieldAtom(settings, g, () => instrText, id => id == key, Nested()));
+                        FieldAtom(settings, g, () => instrText, id => id == key, Nested(link: true)));
                 })
                 .ToList();
 
