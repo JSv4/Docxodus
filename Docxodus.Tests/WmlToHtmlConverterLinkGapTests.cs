@@ -183,8 +183,8 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Contains("color: #00B050", Declarations(html, TextSpan(html, "OutsideAccent")));
     }
 
-    // The converter records a run's own colour only in a part that holds a contents field, which it finds as Word reads
-    // the field's code: in any case, and across the runs it is split over.
+    // The converter records a run's own colour only in a part that holds a contents field, which it finds as its own
+    // field reader reads the field's code: in any case, and across the runs it is split over.
     [Theory]
     [InlineData("<w:r><w:instrText xml:space=\"preserve\"> toc \\o \"1-3\" \\h </w:instrText></w:r>")]
     [InlineData("<w:r><w:instrText xml:space=\"preserve\"> T</w:instrText></w:r><w:r><w:instrText xml:space=\"preserve\">OC \\h </w:instrText></w:r>")]
