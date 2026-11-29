@@ -1025,14 +1025,22 @@ function adoptFields(block: HTMLElement): void {
 const stopLink = (ev: Event): void => ev.preventDefault();
 
 /** A field copied in the editor keeps its marker, whose cached text (a field's hidden code text included) the editor
- *  counts, and would commit as typed text. Pasted, a field is the text it shows (issue #1875). */
+ *  counts, and would commit as typed text. Such a paste is the clipboard's plain text, what the field shows; its HTML
+ *  is never inserted (issue #1875). */
 function pasteFieldsAsShown(ev: InputEvent): void {
-  const html = ev.inputType === "insertFromPaste" ? ev.dataTransfer?.getData("text/html") : "";
-  if (ev.defaultPrevented || !html?.includes("data-field")) return;
-  const pasted = new DOMParser().parseFromString(html, "text/html");
-  pasted.querySelectorAll("[data-field]").forEach((field) => field.replaceWith(field.textContent ?? ""));
+  const data = ev.inputType === "insertFromPaste" ? ev.dataTransfer : null;
+  if (ev.defaultPrevented || !data?.getData("text/html").includes("data-field")) return;
   ev.preventDefault();
-  document.execCommand("insertHTML", false, pasted.body.innerHTML);
+  document.execCommand("insertText", false, data.getData("text/plain"));
+}
+
+/** Record `el`'s text as committed, with where each field atom's counted text lies in it (`offset:length`). */
+function markCommitted(el: HTMLElement): void {
+  el.dataset.committedText = blockContentText(el);
+  el.dataset.committedFields = Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
+    .filter((field) => !field.parentElement!.closest("[data-field]"))
+    .map((field) => `${contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field))}:${fieldText(field).length}`)
+    .join(" ");
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -1155,10 +1163,11 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
 
 /** Visible content text of `block`, excluding generated list-marker text (the same content
  *  caretOffsetIn/contentOffsetOf count). */
-function blockContentText(block: HTMLElement): string {
+function blockContentText(block: Node, shown = false): string {
   let out = "";
   const walk = (node: Node): void => {
-    const atom = atomText(node);
+    // `shown`: a field is the text it shows (its children), as a copy gives it, not the text it counts (issue #1875).
+    const atom = shown && isField(node) ? null : atomText(node);
     if (atom !== null && !isInMarker(node)) {
       out += stripBidi(atom);
     } else if (node.nodeType === 3 /* TEXT_NODE */) {
@@ -3205,7 +3214,7 @@ export class DocxEditor {
     adoptFields(el);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
-    el.dataset.committedText = blockContentText(el);
+    markCommitted(el);
     el.addEventListener("focus", () => {
       this.activeBlock = el;
       // Follow the caret's section so a cover-page-plus-body document shows the stories that
@@ -3288,7 +3297,7 @@ export class DocxEditor {
     // another bullet; numbering also needs whole-document context a single-block render lacks. The
     // DOM already shows what the user typed with the correct marker — sync the baseline only.
     if (el.querySelector(":scope > [data-list-marker]")) {
-      el.dataset.committedText = blockContentText(el);
+      markCommitted(el);
       this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
       return;
     }
@@ -3694,6 +3703,24 @@ export class DocxEditor {
     let len = old.length - p - s;
     let middle = next.slice(p, next.length - s);
 
+    // A replacement that starts at a field atom or covers one goes in as two edits in one undo step: the text first, a
+    // plain insertion beside the field while it stands, then the deletion. Replaced as one, the text would go where the
+    // span starts: in the field's code, or in the result of a field that shows nothing (issue #1875).
+    const fields = (el.dataset.committedFields ?? "").split(" ").filter(Boolean).map((field) => field.split(":").map(Number));
+    if (len > 0 && middle && fields.some(([at, n]) => at === start || (at >= start && at + n <= start + len))) {
+      const bridge = this.exports.DocxSessionBridge;
+      const tx = bridge.BeginTransaction?.(this.handle) ?? 0;
+      const inserted = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, fullId, start, 0, middle,
+        deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
+      const result = inserted.success ? this.parseEdit(bridge.ReplaceTextAtSpan(this.handle,
+        inserted.modified?.[0]?.id ?? fullId, start + middle.length, len, "")) : null;
+      if (tx) {
+        if (result?.success) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+      if (result) return result;
+    }
+
     if (len === 0) {
       // A pure insertion. The engine inserts a NEW run at a run boundary (and steps outside a
       // field's chrome, so typing after "Page X of Y" never lands inside the NUMPAGES result) or
@@ -3734,7 +3761,7 @@ export class DocxEditor {
       this.restoreBlock(el, fullId);
       return undefined;
     }
-    el.dataset.committedText = blockContentText(el);
+    markCommitted(el);
     return result.modified?.[0]?.id ?? fullId;
   }
 
@@ -4222,11 +4249,15 @@ export class DocxEditor {
     }
   }
 
-  /** The selected text of a selection spanning blocks, a line for each block. */
+  /** The selected text of a selection spanning blocks, a line for each block, each field the text it shows. */
   private crossBlockText(blocks: HTMLElement[]): string {
-    return this.multiBlockTargets(blocks).map((t) => {
-      const text = blockContentText(t.block);
-      return t.span ? text.slice(t.span.start, t.span.start + t.span.length) : text;
+    const range = window.getSelection()!.getRangeAt(0);
+    return blocks.map((block) => {
+      const part = document.createRange();
+      part.selectNodeContents(block);
+      if (block.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      return blockContentText(part.cloneContents(), true);
     }).join("\n");
   }
 
