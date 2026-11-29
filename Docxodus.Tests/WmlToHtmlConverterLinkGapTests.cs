@@ -199,6 +199,20 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.DoesNotContain("color:", Declarations(html, TextSpan(html, "EntryStyled")));
     }
 
+    // Split over runs formatted differently, which stay apart when the converter looks for the field.
+    [Fact]
+    public void AContentsFieldWhoseCodeIsSplitOverUnlikeRunsKeepsTheEntrysOwnColour()
+    {
+        var entry = Run("EntryRed", Props(DirectRed)) + Run("EntryStyled", Props(HyperlinkStyle));
+        var html = Render("<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+                + "<w:r><w:rPr><w:b/></w:rPr><w:instrText xml:space=\"preserve\"> T</w:instrText></w:r>"
+                + "<w:r><w:rPr><w:i/></w:rPr><w:instrText xml:space=\"preserve\">OC \\h </w:instrText></w:r>"
+                + $"<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{LinkIn("element", "#_Toc1", entry)}{EndOfField}</w:p>{Heading}",
+            new WmlToHtmlConverterSettings { FabricateCssClasses = false });
+        Assert.Contains("color: #FF0000", Declarations(html, TextSpan(html, "EntryRed")));
+        Assert.DoesNotContain("color:", Declarations(html, TextSpan(html, "EntryStyled")));
+    }
+
     // Item 2. A simple field's content converts with the field grouping a paragraph's does, so a complex field in it is
     // a field: a HYPERLINK there is a link, and with StampReferenceFields a PAGEREF there is marked once.
 
