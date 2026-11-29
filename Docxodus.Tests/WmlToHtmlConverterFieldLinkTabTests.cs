@@ -581,4 +581,25 @@ public class WmlToHtmlConverterFieldLinkTabTests
         Assert.Empty(FieldMarkers(entry, "atom"));
         Assert.Contains("width: 100%", TabLayout(entry));
     }
+
+    // Word reads a field's name in any case. A HYPERLINK field named in lower or mixed case holding a paragraph's later
+    // tab, after an ordinary first tab, stays whole as an upper-case one does: one link holds the whole field.
+    [Theory]
+    [InlineData("HYPERLINK", PaginationMode.None)] // control
+    [InlineData("hyperlink", PaginationMode.None)]
+    [InlineData("HyperLink", PaginationMode.None)]
+    [InlineData("hyperlink", PaginationMode.Paginated)]
+    public void AHyperlinkFieldNamedInAnyCaseHoldingALaterTabIsOneLink(string name, PaginationMode mode)
+    {
+        var entry = Assert.Single(Render("<w:p><w:pPr><w:tabs><w:tab w:val=\"left\" w:pos=\"1296\"/>"
+                + "<w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9360\"/></w:tabs></w:pPr>"
+                + Run("", Text("2.1.")) + Run("", "<w:tab/>")
+                + Field($"{name} \\l \"_Toc1\"", Run(Hyperlink, Text("Spillway")) + Run(Hyperlink, "<w:tab/>") + Run("", Text("12")))
+                + "</w:p>" + Heading,
+            new WmlToHtmlConverterSettings { RenderPagination = mode }));
+        var link = Assert.Single(entry.Descendants(Xhtml.a), a => a.Attribute("href") != null);
+        Assert.Equal("#_Toc1", (string?)link.Attribute("href"));
+        Assert.Equal("Spillway12", link.Value);
+        Assert.Contains(link.Descendants(), IsTab);
+    }
 }
