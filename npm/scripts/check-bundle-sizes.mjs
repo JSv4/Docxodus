@@ -153,7 +153,7 @@ const budgetsKiB = {
   // clipboard's plain text, typing over one commits as an insertion and then a deletion that follows the
   // insertion, typing beside one stays beside it, an atom an edit took out goes whole (the editor keeps each
   // atom's element to tell), and a cut across blocks writes each field's shown text without the caret's
-  // placeholder break. On top of #1868 that measures 164.787/164.823/143.659 KiB for embed/IIFE/editor; raise
+  // placeholder break. On top of #1868 that measures 164.794/164.830/143.672 KiB for embed/IIFE/editor; raise
   // the gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   'embed.bundle.js': 164.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
