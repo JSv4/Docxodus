@@ -10069,7 +10069,11 @@ it; the session puts the new text before the field (`OutsideFieldCode` in `DocxS
 tracked insertion, where it shows, and still deletes the span. Put in the span's first run, the nested result,
 it would be code. For a field begun in an earlier paragraph the text goes at the start of the field's result in
 this one, else after its end. A span wholly inside one field's code, which only an agent addresses (part of a
-merged address), is edited in place. A field pasted in the editor is the text it shows, not its counted text.
+merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
+agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
+two edits in one undo step: the text, inserted beside the field while it stands, then the deletion. A field
+pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
+or cut across paragraphs writes each field as the text it shows too.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
@@ -10103,6 +10107,8 @@ Known limits:
   `my file.pdf`) as one address is not established; Docxodus reads it as one.
 - Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
   comments part.
+- A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
+  shows nothing, and an edit there stays in the code, where it does not show either.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
   link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
   selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's

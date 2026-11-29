@@ -181,4 +181,45 @@ public class DocxSessionFieldCodeReplacementTests
         var text = Assert.Single(paragraph.Descendants(W.t), t => t.Value == "R");
         Assert.True(paragraph.Descendants(W.fldChar).First(c => (string?)c.Attribute(W.fldCharType) == "begin").IsBefore(text));
     }
+
+    // An IF comparing two merged values: two nested results in one code, then the IF's Yes.
+    private static readonly string TwoMerged = Field(Code(" IF ") + Field(Code(" MERGEFIELD A "), Run("x")) + Code(" = ")
+        + Field(Code(" MERGEFIELD B "), Run("y")) + Code(" \"Yes\" \"No\" "), Run("Yes"));
+
+    // Spans an agent addresses: one from a nested result into the next in the same code, and a whole merged address up
+    // to the code's end, are edited in place; one crossing from the code into the result, by a Grep match or by
+    // ReplaceTextRange, puts its text before the field, where it shows.
+    [Fact]
+    public void AnAgentsSpansOnEitherSideOfTheCodesEnd()
+    {
+        foreach (var tracked in new[] { false, true })
+        {
+            using (var session = Open(Docx(TwoMerged), tracked))
+            {
+                Replace(session, "span", "xy", "Q");
+                Assert.Equal("Lead QYes tail", session.GetAnchorInfo(session.ListBlocks().Body.First().Id)!.VisibleText);
+                Assert.Equal("Lead Yes tail", Shown(session).Value);
+            }
+            using (var session = Open(Docx(MergedLink), tracked))
+            {
+                Replace(session, "span", "https://example.test/merged", "https://example.org/new");
+                var shown = Shown(session);
+                Assert.Equal("Lead Visit tail", shown.Value);
+                Assert.Equal("https://example.org/new", (string?)shown.Descendants(Xhtml.a).Single().Attribute("href"));
+            }
+            using (var session = Open(Docx(MergedLink.Replace("https://example.test/merged", "https://example.test")), tracked))
+            {
+                var anchor = session.ListBlocks().Body.First().Id;
+                Assert.True(session.ReplaceMatch(session.Grep(@"test\w*Vis")[0], "Z").Success);
+                Assert.Equal("Lead Zit tail", Shown(session).Value);
+                Assert.StartsWith("Lead Z", session.GetAnchorInfo(anchor)!.VisibleText);
+            }
+            using (var session = Open(Docx(IfOnPage), tracked))
+            {
+                Replace(session, "range", "1Fi", "R");
+                Assert.Equal("Lead Rrst tail", session.GetAnchorInfo(session.ListBlocks().Body.First().Id)!.VisibleText);
+                Assert.Equal("Lead Rrst tail", Shown(session).Value);
+            }
+        }
+    }
 }
