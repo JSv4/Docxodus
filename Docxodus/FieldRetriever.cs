@@ -110,29 +110,42 @@ namespace Docxodus
             var deletedField = IsDeletedField(root, id);
             foreach (var element in elements)
             {
-                bool nested = false, shown = true;
+                // A field nested in the code starts a result there, though it may hold no text (a merge field that
+                // merged nothing): an empty result is still an operand, so the code's next one is not read in its
+                // place. One nested in a nested field's code starts nothing, as its text shows nothing.
+                var opens = element.Name == W.fldSimple
+                    || (element.Name == W.fldChar && (string?)element.Attribute(W.fldCharType) == "begin");
+                bool nested = false, shown = true, own = opens && element.Name == W.fldChar;
                 foreach (var info in element.Annotation<Stack<FieldElementTypeInfo>>()!)
                 {
                     if (info.Id == id)
                         break;
                     nested = true;
-                    shown &= info.FieldElementType == FieldElementTypeEnum.Result;
+                    // (A begin character's own field is the one it starts.)
+                    shown &= own || info.FieldElementType == FieldElementTypeEnum.Result;
+                    own = false;
                 }
                 // A simple field's cached text, live or deleted, is its result; which shows is decided below.
                 var result = nested || ((element.Name == W.t || element.Name == W.delText)
                     && element.Ancestors(W.fldSimple).Any(simple =>
                         simple.Annotation<Stack<FieldElementTypeInfo>>()?.Any(info => info.Id == id) == true));
-                var text = !result ? element.Name == W.instrText || (deletedField && element.Name == W.delInstrText)
-                    : shown && (element.Name == W.t || (deletedField && element.Name == W.delText))
-                        && (deletedField || !element.Ancestors().Any(a => a.Name == W.del || a.Name == W.moveFrom));
+                result |= opens;
+                var text = opens ? shown && Kept(element, deletedField)
+                    : !result ? element.Name == W.instrText || (deletedField && element.Name == W.delInstrText)
+                    : shown && (element.Name == W.t || (deletedField && element.Name == W.delText)) && Kept(element, deletedField);
                 if (!text)
                     continue;
+                var value = opens ? "" : element.Value;
                 if (pieces.Count > 0 && pieces[^1].Result == result)
-                    pieces[^1] = (pieces[^1].Text + element.Value, result);
+                    pieces[^1] = (pieces[^1].Text + value, result);
                 else
-                    pieces.Add((element.Value, result));
+                    pieces.Add((value, result));
             }
             return pieces;
+
+            // A live field's nested result tracked as removed is no part of its code.
+            static bool Kept(XElement element, bool deletedField) =>
+                deletedField || !element.Ancestors().Any(a => a.Name == W.del || a.Name == W.moveFrom);
         }
 
         /// <summary>
