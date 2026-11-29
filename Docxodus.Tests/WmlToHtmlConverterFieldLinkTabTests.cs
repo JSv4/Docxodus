@@ -289,17 +289,154 @@ public class WmlToHtmlConverterFieldLinkTabTests
             box => box.Descendants().Any(IsTab));
     }
 
-    // The same for a tracked insertion that ends after its tab: the tab is not given a segment as wide as the text after
-    // the insertion, which the segment does not hold.
+    // The same for a tracked insertion that ends after its tab: the tab's box does not take the width of the text after
+    // the insertion, which it does not hold. It is narrower than where that text is inside the insertion, and the text
+    // follows it.
     [Fact]
     public void ATrackedInsertionEndingAfterItsTabDoesNotPushTheTextAfterItPastTheStop()
     {
-        var entry = Assert.Single(Render(Paragraph(Run("", Text("Name"))
-                + "<w:ins w:id=\"5\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">" + Run("", "<w:tab/>") + "</w:ins>"
-                + Run("", Text("12"))) + Heading,
-            new WmlToHtmlConverterSettings { RenderTrackedChanges = true }));
-        var tab = Assert.Single(entry.Descendants(), IsTab);
+        string Entry(string inserted, string after) => Paragraph(Run("", Text("Name"))
+            + "<w:ins w:id=\"5\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">" + Run("", "<w:tab/>") + inserted + "</w:ins>"
+            + after);
+        var entries = Render(Entry(Run("", Text("12")), "") + Entry("", Run("", Text("12"))) + Heading,
+            new WmlToHtmlConverterSettings { RenderTrackedChanges = true });
+        var tab = Assert.Single(entries[1].Descendants(), IsTab);
         Assert.NotEmpty(tab.Ancestors(Xhtml.ins));
-        Assert.DoesNotContain(tab.Ancestors().TakeWhile(e => e.Name != Xhtml.p), e => Declaration(e, "display") == "inline-flex");
+        Assert.True(WidthOf(TabBox(entries[1])) < WidthOf(TabBox(entries[0])),
+            $"{WidthOf(TabBox(entries[1]))}pt, the stop at {WidthOf(TabBox(entries[0]))}pt");
+        Assert.DoesNotContain("12", TabBox(entries[1]).Value);
+    }
+
+    // Text past the content a right tab's box holds (issue #1877, second review): the box ends where the text past it
+    // that this rendering shows must start, so that text ends on the stop; text it does not show takes no room.
+
+    private static XElement TabBox(XElement entry) =>
+        Assert.Single(entry.Descendants(), IsTab).Ancestors().First(e => Declaration(e, "display") == "inline-flex");
+
+    private static decimal WidthOf(XElement box) =>
+        decimal.Parse(Declaration(box, "width")!.Replace("pt", ""), CultureInfo.InvariantCulture);
+
+    private const string Revision = "w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\"";
+
+    private static readonly string NumberedEntry =
+        Run(Hyperlink, Text("Entry")) + Run(Hyperlink, "<w:tab/>") + Field("PAGEREF _Toc1 \\h", Run("", Text("12")));
+
+    private static string Past(string after) => after switch
+    {
+        "vanish" => Run("<w:rPr><w:vanish/></w:rPr>", Text("hidden")),
+        "webHidden" => Run("<w:rPr><w:webHidden/></w:rPr>", Text("web")),
+        "deleted" => $"<w:del w:id=\"7\" {Revision}>" + Run("", "<w:delText>old</w:delText>") + "</w:del>",
+        "space" => Run("", Text(" ")),
+        _ => throw new ArgumentOutOfRangeException(nameof(after)),
+    };
+
+    [Theory]
+    [InlineData("field", "vanish")]
+    [InlineData("element", "vanish")]
+    [InlineData("field", "webHidden")] // flow HTML hides it
+    [InlineData("field", "deleted")]   // deleted text not shown
+    [InlineData("field", "space")]     // a space that ends the line hangs past it
+    public void TextPastALinkThatDoesNotShowLeavesItsTabsBoxEndingOnTheStop(string form, string after)
+    {
+        var entries = Render(Paragraph(In(form, NumberedEntry)) + Paragraph(In(form, NumberedEntry) + Past(after)) + Heading,
+            new WmlToHtmlConverterSettings { RenderTrackedChanges = true, ShowDeletedContent = false });
+        Assert.Equal(WidthOf(TabBox(entries[0])), WidthOf(TabBox(entries[1])));
+    }
+
+    [Theory]
+    [InlineData("webHidden", PaginationMode.Paginated, false)] // paginated HTML shows it
+    [InlineData("deleted", PaginationMode.None, true)]        // deleted text shown
+    public void ShownTextPastALinkEndsItsTabsBoxThatMuchBeforeTheStop(string after, PaginationMode mode, bool showDeleted)
+    {
+        var entries = Render(Paragraph(AsField(NumberedEntry)) + Paragraph(AsField(NumberedEntry) + Past(after)) + Heading,
+            new WmlToHtmlConverterSettings { RenderPagination = mode, RenderTrackedChanges = true, ShowDeletedContent = showDeleted });
+        var box = TabBox(entries[1]);
+        Assert.True(WidthOf(box) < WidthOf(TabBox(entries[0])), $"{WidthOf(box)}pt, the stop at {WidthOf(TabBox(entries[0]))}pt");
+        // (still the segment: the page number is in the box with the tab, the browser's glyph widths absorbed by the tab)
+        Assert.EndsWith("12", box.Value);
+    }
+
+    // An entry whose text wraps has a box that reaches from the indent to the stop; with text after the link it narrows
+    // by that text's width too. This pins only that narrowing. It is not the whole answer: every line of the title then
+    // wraps within the narrower box, not just the last, and the text after the link is drawn beside the title's first
+    // line rather than after the page number (a known limit, see ooxml_corner_cases.md).
+    [Fact]
+    public void AWrappingLinkEntryEndsItsBoxBeforeTheTextAfterTheLink()
+    {
+        var wrapping = Run(Hyperlink, Text(string.Join(" ", Enumerable.Repeat("A long contents heading that wraps", 6))))
+            + Run(Hyperlink, "<w:tab/>") + Field("PAGEREF _Toc1 \\h", Run("", Text("12")));
+        var entries = Render(Paragraph(AsField(wrapping)) + Paragraph(AsField(wrapping) + Run("", Text(" more"))) + Heading,
+            new WmlToHtmlConverterSettings());
+        Assert.Equal("wrap", Declaration(TabBox(entries[0]), "flex-wrap"));
+        Assert.True(WidthOf(TabBox(entries[1])) < WidthOf(TabBox(entries[0])));
+    }
+
+    // A tracked insertion holding a tab and the text after it, the paragraph's text going on after the insertion: the
+    // insertion's box ends before the stop by the width of that text, which then ends on the stop.
+    [Fact]
+    public void ATrackedInsertionHoldingItsTabAndTextEndsItsBoxBeforeTheTextAfterIt()
+    {
+        string Signed(string inserted, string after) => Paragraph(Run("", Text("Name"))
+            + $"<w:ins w:id=\"8\" {Revision}>" + Run("", "<w:tab/>") + Run("", Text(inserted)) + "</w:ins>"
+            + (after.Length > 0 ? Run("", Text(after)) : ""));
+        var entries = Render(Signed("Date signed", "") + Signed("Date", " signed") + Heading,
+            new WmlToHtmlConverterSettings { RenderTrackedChanges = true });
+        var box = TabBox(entries[1]);
+        Assert.Equal("Date", box.Value);
+        Assert.True(WidthOf(box) < WidthOf(TabBox(entries[0])), $"{WidthOf(box)}pt, the stop at {WidthOf(TabBox(entries[0]))}pt");
+    }
+
+    // A HYPERLINK field inside a w:hyperlink is no link of its own (an anchor cannot hold another), so a tab inside it
+    // does not cut anything the converter wraps: the right tab is still the segment that ends on the stop.
+    [Fact]
+    public void AHyperlinkFieldInsideAWordHyperlinkKeepsTheRightTabSegment()
+    {
+        var entry = Assert.Single(Render(Paragraph(AsElement(Run(Hyperlink, Text("Entry"))
+                + Field("HYPERLINK \\l \"_Ref9\"", Run("", Text("inner")) + Run("", "<w:tab/>") + Run("", Text("5"))))) + Heading,
+            new WmlToHtmlConverterSettings()));
+        Assert.Contains("width: 100%", TabLayout(entry));
+        Assert.EndsWith("5", TabBox(entry).Value);
+    }
+
+    // A cross-reference marked for an editor that holds a paragraph's later tab is one marker too, as one holding its
+    // first tab already was. Such a paragraph's tabs take the widths measured for them rather than the segment.
+    [Fact]
+    public void AMarkedReferenceHoldingAParagraphsLaterTabIsMarkedOnce()
+    {
+        var entry = Assert.Single(Render(Paragraph(Run("", Text("1.")) + Run("", "<w:tab/>")
+                + Run("", Text("See ")) + Field("REF _Ref9 \\h", Run("", Text("x")) + Run("", "<w:tab/>") + Run("", Text("y")))) + Heading,
+            new WmlToHtmlConverterSettings { StampReferenceFields = true }));
+        Assert.Equal("x\ty", (string?)Marker(entry, "REF").Attribute("data-field-cached"));
+    }
+
+    // A right stop past the line end (here 490pt, the line ending at 432pt): the segment that reaches the stop hands the
+    // overhang back to the line, so the line does not break before it. A box that ends short of the stop, to leave room
+    // for text after the link, cannot hand it back too, or that text would start the overhang early and run over the
+    // leader. So such a tab falls back as it does for any text after it: the box ends where that text starts.
+    [Theory]
+    [InlineData("field", false, PaginationMode.None)]
+    [InlineData("element", false, PaginationMode.None)]
+    [InlineData("field", true, PaginationMode.None)]
+    [InlineData("element", true, PaginationMode.None)]
+    [InlineData("field", false, PaginationMode.Paginated)]
+    [InlineData("element", false, PaginationMode.Paginated)]
+    [InlineData("field", true, PaginationMode.Paginated)]
+    [InlineData("element", true, PaginationMode.Paginated)]
+    public void TextPastALinkWhoseStopIsPastTheLineEndDoesNotRunOverTheLeader(string form, bool numberInLink, PaginationMode mode)
+    {
+        string Overhanging(string content) =>
+            "<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9800\"/></w:tabs><w:ind w:right=\"720\"/></w:pPr>"
+            + content + "</w:p>";
+        var label = Run(Hyperlink, Text("Entry")) + Run(Hyperlink, "<w:tab/>");
+        var number = Field("PAGEREF _Toc1 \\h", Run("", Text("12")));
+        var entries = Render(Overhanging(In(form, label + number))
+                + Overhanging(numberInLink ? In(form, label + number) + Run("", Text(" more")) : In(form, label) + Run("", Text("12")))
+                + Heading,
+            new WmlToHtmlConverterSettings { RenderPagination = mode });
+        var reaching = TabBox(entries[0]);
+        Assert.StartsWith("-", Declaration(reaching, "margin-right"));
+        var box = TabBox(entries[1]);
+        Assert.True(WidthOf(box) < WidthOf(reaching));
+        Assert.Null(Declaration(box, "margin-right"));
     }
 }

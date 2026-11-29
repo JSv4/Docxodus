@@ -12,8 +12,9 @@ namespace Docxodus.Tests;
 
 /// <summary>What a field nested in another field's code holds does not show in HTML (issue #1875), but the session counts
 /// its text as the paragraph's. The browser editor diffs a block's text against the session's and sends its offsets to the
-/// session, so the block must count what the session counts: the hidden text renders as an empty field marker holding it
-/// in <c>data-field-cached</c>, which the editor counts as it counts any field's cached text.</summary>
+/// session, so the block must count what the session counts: in HTML an editor addresses, such a field renders as one atom,
+/// a field marker holding its result whose <c>data-field-cached</c> is the session's text for the whole field, as a stamped
+/// reference does. The editor counts that text, keeps the caret out of the marker and deletes it whole.</summary>
 public class WmlToHtmlConverterFieldCodeEditorTests
 {
     private static string Run(string text) => $"<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>";
@@ -24,19 +25,40 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" + instruction + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
         + result + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
 
-    // Each shape: what the paragraph shows, then its content. The DOCPROPERTY one sits in a part the converter already
-    // evaluated fields in before issue #1875.
-    public static TheoryData<string, string, string> Shapes() => new()
+    private const string Tab = "<w:r><w:tab/></w:r>";
+
+    private static string Ins(string content) =>
+        $"<w:ins w:id=\"71\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">{content}</w:ins>";
+
+    // An IF whose code compares a merged value holding a tab.
+    private static string TabbedIf(string tab) => Field(Code(" IF ") + Field(Code(" MERGEFIELD A "), Run("x") + tab + Run("y"))
+        + Code(" = \"\" \"No\" \"Yes\" "), Run("Yes"));
+
+    // An IF on PAGE whose result is a link, a HYPERLINK field's or a w:hyperlink's.
+    private static string LinkInResult(string link) =>
+        Field(Code(" IF ") + Field(Code(" PAGE "), Run("1")) + Code(" &gt; 1 \"Later\" \"Linked\" "), link);
+
+    // Each shape: what the paragraph shows, the field's type, then its content. The DOCPROPERTY one sits in a part the
+    // converter already evaluated fields in before issue #1875; the PAGE one is a page-number marker in page view; the
+    // next two hold a tab in a code (it lays out nothing), the next a symbol (it shows nothing either); the last two
+    // hold a link in the atom's result, which keeps no target there (a link in a non-editable island is live).
+    public static TheoryData<string, string, string, string> Shapes() => new()
     {
-        { "If", "If: First tail", Field(Code(" IF ") + Field(Code(" PAGE "), Run("1")) + Code(" &gt; 1 \"Later\" \"First\" "), Run("First")) },
-        { "Merge", "Merge: Visit tail", Field(Code(" HYPERLINK \"") + Field(Code(" MERGEFIELD Url "), Run("https://example.test/merged"))
+        { "If", "If: First tail", "IF", Field(Code(" IF ") + Field(Code(" PAGE "), Run("1")) + Code(" &gt; 1 \"Later\" \"First\" "), Run("First")) },
+        { "Merge", "Merge: Visit tail", "HYPERLINK", Field(Code(" HYPERLINK \"") + Field(Code(" MERGEFIELD Url "), Run("https://example.test/merged"))
             + Code("\" "), Run("Visit")) },
-        { "Ref", "Ref: Yes tail", Field(Code(" IF ") + Field(Code(" REF Mark1 \\h "), Run("target")) + Code(" = \"target\" \"Yes\" \"No\" "),
+        { "Ref", "Ref: Yes tail", "IF", Field(Code(" IF ") + Field(Code(" REF Mark1 \\h "), Run("target")) + Code(" = \"target\" \"Yes\" \"No\" "),
             Run("Yes")) },
-        { "Property", "Property: Yes tail", Field(Code(" IF ") + Field(Code(" DOCPROPERTY Company "), Run("Acme"))
+        { "Property", "Property: Yes tail", "IF", Field(Code(" IF ") + Field(Code(" DOCPROPERTY Company "), Run("Acme"))
             + Code(" = \"Acme\" \"Yes\" \"No\" "), Run("Yes")) },
-        { "Simple", "Simple: First tail", Field(Code(" IF ") + $"<w:fldSimple w:instr=\" PAGE \">{Run("1")}</w:fldSimple>"
+        { "Simple", "Simple: First tail", "IF", Field(Code(" IF ") + $"<w:fldSimple w:instr=\" PAGE \">{Run("1")}</w:fldSimple>"
             + Code(" &gt; 1 \"Later\" \"First\" "), Run("First")) },
+        { "Page", "Page: 3 tail", "PAGE", Field(Code(" PAGE \\* ") + Field(Code(" QUOTE \"Arabic\" "), Run("Arabic")) + Code(" "), Run("3")) },
+        { "Tab", "Tab: Yes tail", "IF", TabbedIf(Tab) },
+        { "Inserted", "Inserted: Yes tail", "IF", TabbedIf(Ins(Tab)) },
+        { "Symbol", "Symbol: Yes tail", "IF", TabbedIf("<w:r><w:sym w:font=\"Wingdings\" w:char=\"F0FC\"/></w:r>") },
+        { "Linked", "Linked: Inner tail", "IF", LinkInResult(Field(Code(" HYPERLINK \"https://example.test/inner\" "), Run("Inner"))) },
+        { "Anchored", "Anchored: Marked tail", "IF", LinkInResult($"<w:hyperlink w:anchor=\"Mark1\">{Run("Marked")}</w:hyperlink>") },
     };
 
     private const string Notes = "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"
@@ -47,9 +69,9 @@ public class WmlToHtmlConverterFieldCodeEditorTests
 
     private static void Put(OpenXmlPart part, string xml) => part.PutXDocument(XDocument.Parse(xml));
 
-    private static byte[] Docx(string label, string field)
+    private static byte[] Docx(string label, string field, string pPr = "")
     {
-        string Paragraph(string story) => $"<w:p>{Run($"{story}{label}: ")}{field}{Run(" tail")}</w:p>";
+        string Paragraph(string story) => $"<w:p>{pPr}{Run($"{story}{label}: ")}{field}{Run(" tail")}</w:p>";
         using var stream = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
         {
@@ -116,9 +138,28 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                 act(Profile(paginated, referenceFields, stampAnchors: true));
     }
 
+    /// <summary>The block's one field atom: the outermost field marker, which holds the field's result.</summary>
+    /// <summary>The block's one field atom: the outermost field marker, which holds the field's result. Its kind is one
+    /// nothing fills in (a page-number marker, in page view, is its own atom), the field's type beside it.</summary>
+    private static XElement Atom(XElement block, string kind)
+    {
+        Assert.DoesNotContain(block.Descendants(), e => (string?)e.Attribute("data-field") == "code");
+        var atom = Assert.Single(block.Descendants(), e => e.Attribute("data-field") != null && !e.Ancestors().Any(a => a.Attribute("data-field") != null));
+        if ((string?)atom.Attribute("data-field") != "PAGE" || kind != "PAGE")
+        {
+            Assert.Equal("atom", (string?)atom.Attribute("data-field"));
+            Assert.Equal(kind, (string?)atom.Attribute("data-field-type"));
+        }
+        // A link is outside its atom, in the editable flow, where a click does not follow it.
+        Assert.DoesNotContain(atom.Descendants(Xhtml.a), a => a.Attribute("href") != null);
+        return atom;
+    }
+
+    private static string Result(string label, string shown) => shown.Substring(label.Length + 2, shown.Length - label.Length - 2 - " tail".Length);
+
     [Theory]
     [MemberData(nameof(Shapes))]
-    public void TheEditorsRendersCountWhatTheSessionCounts(string label, string shown, string field)
+    public void TheEditorsRendersCountWhatTheSessionCounts(string label, string shown, string kind, string field)
     {
         int handle = DocxSessionOps.OpenSession(Docx(label, field), null);
         try
@@ -128,15 +169,26 @@ public class WmlToHtmlConverterFieldCodeEditorTests
             {
                 var anchor = AnchorOf(session, story, label);
                 var counted = session.GetAnchorInfo(anchor)!.VisibleText;
+                var fieldText = counted.Substring(story.Length + label.Length + 2, counted.Length - story.Length - label.Length - 2 - " tail".Length);
                 ForEachProfile(profile =>
                 {
                     var block = Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, profile), anchor);
                     Assert.Equal(story + shown, block.Value);
                     Assert.Equal(counted, EditorText(block));
+                    var atom = Atom(block, kind);
+                    Assert.Equal(Result(label, shown), atom.Value);
+                    Assert.Equal(fieldText, (string?)atom.Attribute("data-field-cached"));
+                    // A link built from a nested field holds its atom: the link stays in the editable flow.
+                    if (kind == "HYPERLINK")
+                        Assert.Equal("https://example.test/merged", (string?)atom.Ancestors(Xhtml.a).Single().Attribute("href"));
                     // The full render stamps the body's and the notes' paragraphs; a running story is edited through
                     // its block render.
                     if (story != "Header ")
-                        Assert.Equal(counted, EditorText(Block(DocxSessionOps.RenderEditorHtml(handle, profile), anchor)));
+                    {
+                        var full = Block(DocxSessionOps.RenderEditorHtml(handle, profile), anchor);
+                        Assert.Equal(counted, EditorText(full));
+                        Atom(full, kind);
+                    }
                 });
             }
         }
@@ -146,18 +198,27 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         }
     }
 
-    // What the editor sends when the user types, measured in the block's own text, is where the session puts the
-    // text: at the end of the block, before the field, or at the start of the field's result (the hidden code text
-    // before it is behind the caret there, and the session puts text typed at a boundary inside a field after the
-    // field). The typed text shows, and the field keeps its code and result.
+    private static string Edited(DocxSession session, string story, string label)
+    {
+        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("edited.docx", session.Save()), new WmlToHtmlConverterSettings
+        {
+            FabricateCssClasses = false,
+            RenderHeadersAndFooters = true,
+            RenderFootnotesAndEndnotes = true,
+        });
+        return Assert.Single(html.Descendants(Xhtml.p), p => p.Value.StartsWith($"{story}{label}: ", StringComparison.Ordinal)).Value;
+    }
+
+    // The caret is on either side of the atom, never inside it: typing there, measured in the block's own text, goes
+    // before or after the field, as typing at the end of the block goes after "tail"; nothing else changes.
     [Theory]
     [MemberData(nameof(Shapes))]
-    public void TypingAtTheEditorsOffsetLosesNothing(string label, string shown, string field)
+    public void TypingBesideTheAtomGoesBeforeOrAfterTheField(string label, string shown, string kind, string field)
     {
-        var result = shown.Substring(label.Length + 2, shown.Length - label.Length - 2 - " tail".Length);
+        var result = Result(label, shown);
         foreach (var story in Stories)
             foreach (var referenceFields in new[] { false, true })
-                foreach (var place in new[] { "end", "field", "result" })
+                foreach (var place in new[] { "before", "after", "end" })
                 {
                     int handle = DocxSessionOps.OpenSession(Docx(label, field), null);
                     try
@@ -165,27 +226,23 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                         var session = SessionRegistry.Get(handle);
                         var anchor = AnchorOf(session, story, label);
                         var counted = session.GetAnchorInfo(anchor)!.VisibleText;
-                        var block = Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, Profile(story == "Header ", referenceFields, false)), anchor);
+                        var block = Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, Profile(story == "Header ", referenceFields, true)), anchor);
+                        Atom(block, kind);
                         var text = EditorText(block);
                         var at = place switch
                         {
-                            "end" => text.Length,
-                            "field" => story.Length + label.Length + 2,
-                            _ => text.LastIndexOf(result + " tail", StringComparison.Ordinal),
+                            "before" => story.Length + label.Length + 2,
+                            "after" => text.Length - " tail".Length,
+                            _ => text.Length,
                         };
                         Assert.True(session.ReplaceTextAtSpan(anchor, at, 0, "X").Success);
-                        Assert.Equal(counted, session.GetAnchorInfo(anchor)!.VisibleText.Replace("X", ""));
-                        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("edited.docx", session.Save()), new WmlToHtmlConverterSettings
+                        Assert.Equal(counted.Insert(at, "X"), session.GetAnchorInfo(anchor)!.VisibleText);
+                        Assert.Equal(place switch
                         {
-                            FabricateCssClasses = false,
-                            RenderHeadersAndFooters = true,
-                            RenderFootnotesAndEndnotes = true,
-                        });
-                        var edited = Assert.Single(html.Descendants(Xhtml.p), p => p.Value.StartsWith($"{story}{label}: ", StringComparison.Ordinal)).Value;
-                        Assert.Equal(story + shown, edited.Replace("X", ""));
-                        Assert.Single(edited, c => c == 'X');
-                        if (place == "end") Assert.EndsWith("X", edited);
-                        if (place == "field") Assert.StartsWith($"{story}{label}: X", edited);
+                            "before" => $"{story}{label}: X{result} tail",
+                            "after" => $"{story}{label}: {result}X tail",
+                            _ => $"{story}{label}: {result} tailX",
+                        }, Edited(session, story, label));
                     }
                     finally
                     {
@@ -194,10 +251,154 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                 }
     }
 
-    // HTML no editor addresses (no anchors stamped) leaves hidden code content out entirely: no marker carries it.
+    // Backspace or Delete beside the atom removes it whole, as the editor removes a stamped reference: its text, hidden
+    // code text and result together, goes from the session; the rest of the paragraph and the document stay sound.
     [Theory]
     [MemberData(nameof(Shapes))]
-    public void HtmlWithoutAnchorsCarriesNoHiddenCodeMarker(string label, string shown, string field)
+    public void DeletingTheAtomRemovesTheFieldsTextWhole(string label, string shown, string kind, string field)
+    {
+        foreach (var story in Stories)
+        {
+            int handle = DocxSessionOps.OpenSession(Docx(label, field), null);
+            try
+            {
+                var session = SessionRegistry.Get(handle);
+                var anchor = AnchorOf(session, story, label);
+                var block = Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, Profile(story == "Header ", false, true)), anchor);
+                Assert.Equal(story + shown, block.Value);
+                var cached = (string)Atom(block, kind).Attribute("data-field-cached")!;
+                Assert.True(session.ReplaceTextAtSpan(anchor, story.Length + label.Length + 2, cached.Length, "").Success);
+                Assert.Equal($"{story}{label}:  tail", session.GetAnchorInfo(anchor)!.VisibleText);
+                Assert.Equal($"{story}{label}:  tail", Edited(session, story, label));
+                using var stream = new MemoryStream(session.Save());
+                using var saved = WordprocessingDocument.Open(stream, false);
+                Assert.Empty(new DocumentFormat.OpenXml.Validation.OpenXmlValidator().Validate(saved));
+            }
+            finally
+            {
+                DocxSessionOps.CloseSession(handle);
+            }
+        }
+    }
+
+    // Under tracked changes, an insertion that holds a field's start, code and result is where the field's atom is; the
+    // field's end, after the insertion, adds no text.
+    [Fact]
+    public void AFieldStartedInAnInsertionIsOneAtomThere()
+    {
+        var field = Ins("<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" + Code(" IF ") + Field(Code(" PAGE "), Run("1"))
+            + Code(" &gt; 1 \"Later\" \"Started\" ") + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>" + Run("Started"))
+            + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        int handle = DocxSessionOps.OpenSession(Docx("Started", field), null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            foreach (var story in Stories)
+            {
+                var anchor = AnchorOf(session, story, "Started");
+                foreach (var paginated in new[] { false, true })
+                {
+                    var block = Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor,
+                        $"{{\"paginated\":{(paginated ? "true" : "false")},\"renderTrackedChanges\":true,\"stampAnchors\":true}}"), anchor);
+                    Assert.Equal(session.GetAnchorInfo(anchor)!.VisibleText, EditorText(block));
+                    var atom = Atom(block, "IF");
+                    Assert.Equal("1Started", (string?)atom.Attribute("data-field-cached"));
+                    Assert.NotEmpty(atom.AncestorsAndSelf(Xhtml.ins).Concat(atom.Descendants(Xhtml.ins)));
+                }
+            }
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    // A tab in a field's code is hidden with the rest of the code: it is no tab stop's tab, beside a shown tab too and
+    // under a right-aligned stop, in every render; a shown tab still lays out as one.
+    [Theory]
+    [InlineData("Hidden", "", false)]
+    [InlineData("Inserted", "", false)]
+    [InlineData("Shown", "", true)]
+    [InlineData("Before", "", true)]
+    [InlineData("Right", "<w:pPr><w:tabs><w:tab w:val=\"right\" w:pos=\"9000\"/></w:tabs></w:pPr>", true)]
+    public void ATabInAFieldsCodeLaysOutNothing(string label, string pPr, bool shownTab)
+    {
+        var field = label == "Before" ? TabbedIf(Tab) + Tab : (shownTab ? Tab : "") + TabbedIf(label == "Inserted" ? Ins(Tab) : Tab);
+        var bytes = Docx(label, field, pPr);
+        void Check(XElement paragraph, string story)
+        {
+            Assert.Equal($"{story}{label}: Yes tail", paragraph.Value.Replace("\u00a0", ""));
+            Assert.Equal(shownTab ? 1 : 0, paragraph.Descendants().Count(e => e.Attribute("data-docx-tab") != null));
+        }
+        foreach (var paginated in new[] { false, true })
+            foreach (var stampAnchors in new[] { false, true })
+            {
+                var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("tab.docx", bytes), new WmlToHtmlConverterSettings
+                {
+                    RenderPagination = paginated ? PaginationMode.Paginated : PaginationMode.None,
+                    StampAnchors = stampAnchors,
+                    RenderHeadersAndFooters = true,
+                    RenderFootnotesAndEndnotes = true,
+                    RenderTrackedChanges = label == "Inserted",
+                });
+                foreach (var story in Stories.Where(story => paginated || story != "Header "))
+                    Check(html.Descendants(Xhtml.p).First(p => p.Value.StartsWith($"{story}{label}: ", StringComparison.Ordinal)), story);
+            }
+        int handle = DocxSessionOps.OpenSession(bytes, null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            foreach (var story in Stories)
+            {
+                var anchor = AnchorOf(session, story, label);
+                ForEachProfile(profile =>
+                {
+                    var block = Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, profile), anchor);
+                    Assert.Equal(session.GetAnchorInfo(anchor)!.VisibleText, EditorText(block));
+                    Assert.Equal(shownTab ? 1 : 0, block.Descendants().Count(e => e.Attribute("data-docx-tab") != null));
+                    Atom(block, "IF");
+                });
+            }
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    // A link in an atom's result keeps its text and look in editor HTML, but no target, so a click on it is not
+    // followed; HTML no editor addresses links as before.
+    [Theory]
+    [InlineData("Linked", "Inner", "https://example.test/inner")]
+    [InlineData("Anchored", "Marked", "#Mark1")]
+    public void ALinkInAnAtomsResultHasNoTargetOnlyInEditorHtml(string label, string text, string href)
+    {
+        var field = label == "Linked" ? LinkInResult(Field(Code($" HYPERLINK \"{href}\" "), Run(text)))
+            : LinkInResult($"<w:hyperlink w:anchor=\"Mark1\">{Run(text)}</w:hyperlink>");
+        var bytes = Docx(label, field);
+        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("link.docx", bytes), new WmlToHtmlConverterSettings());
+        Assert.Equal(href, (string?)Assert.Single(html.Descendants(Xhtml.a), a => a.Value == text).Attribute("href"));
+        int handle = DocxSessionOps.OpenSession(bytes, null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            var anchor = AnchorOf(session, "", label);
+            var link = Assert.Single(Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, Profile(false, false, true)), anchor)
+                .Descendants(Xhtml.a), a => a.Value == text);
+            Assert.Null(link.Attribute("href"));
+            Assert.Contains(link.Ancestors(), a => (string?)a.Attribute("data-field") == "atom");
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    // HTML no editor addresses (no anchors stamped) leaves hidden code content out entirely: no marker carries it, and
+    // no atom wraps the field.
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void HtmlWithoutAnchorsCarriesNoHiddenCodeMarker(string label, string shown, string kind, string field)
     {
         foreach (var paginated in new[] { false, true })
         {
@@ -208,6 +409,7 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                 RenderFootnotesAndEndnotes = true,
             });
             Assert.DoesNotContain(html.Descendants(), e => (string?)e.Attribute("data-field") == "code");
+            Assert.DoesNotContain(html.Descendants(), e => (string?)e.Attribute("data-field-type") == kind);
             Assert.Contains(shown, html.Value);
         }
     }

@@ -10087,11 +10087,26 @@ reference field's included, so a PAGE or REF field there gets no page-number or 
 paginator would fill in; with `StampReferenceFields` it used to group the instruction's fields.
 
 The session still counts the hidden text as the paragraph's text (a nested result is ordinary run text to
-it), and the browser editor diffs a block's text against the session's and sends its offsets there. So the
-hidden text renders as an empty `<span data-field="code" data-field-cached="…">`, the field marker whose
-cached text the editor counts, as it counts a reference marker's (`HiddenFieldCode`). Without it, typing at
-the end of `If: First tail` landed inside `tail`, and an edit after a merged link rewrote the hidden
-address. The `code` kind is one the paginator never fills in.
+it), and the browser editor diffs a block's text against the session's and sends its offsets there. So in
+HTML an editor addresses (anchors stamped), a field whose code holds hidden text renders as one atom, as a
+stamped reference does: `<span data-field="atom" data-field-type="IF" data-field-cached="1First">First</span>`,
+holding its result, its cached text the session's text for the whole field in that paragraph (`FieldAtom`).
+Its kind, `atom`, is one the paginator never fills in, even for a PAGE field (a page-number marker in page view
+carries the text itself). A link holds its atom (`<a href="…"><span data-field="atom" …>Visit</span></a>`): a
+link in an editable block stays inert to a click, while one inside the atom's non-editable island would be
+followed. So a link in an atom's result (an IF whose result holds a HYPERLINK field or a `w:hyperlink`) keeps
+its text and look there but no `href` (`EditorAtom`); the editor follows no link, and other HTML keeps it.
+The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
+after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
+the hidden part.
+Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
+rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
+groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
+grouping would still be counted, by an empty `<span data-field="code" data-field-cached="…">`
+(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker.
+Anchor-stamped HTML therefore carries a field's hidden code text, such as a merged address or a nested PAGE
+result, in `data-field-cached`. A tab in a field's code is hidden with
+the rest of it and takes no part in tab layout (`HasShownTab`); a symbol there is hidden too.
 
 A HYPERLINK field's target comes from `FieldRetriever.EvaluatedInstrText`, the code with each nested field's
 cached result (a simple field's content included) in place of its code; a field nested in that field's own
@@ -10117,6 +10132,61 @@ Known limits:
   `my file.pdf`) as one address is not established; Docxodus reads it as one.
 - Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
   comments part.
+- In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
+  link's text is replaced or deleted whole. Deleting an atom removes the field's text and leaves the field's
+  code with empty results, which is valid and which Word fills in again on an update.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
-`Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`.
+`Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.
+
+## Text after a link that ends after its right tab (#1877)
+
+A right tab aligns the text up to the paragraph's next tab or break. When the tab sits inside a link
+(a `w:hyperlink`, or a HYPERLINK field's result) and the paragraph's text goes on after the link, part
+of that text is outside the link:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>             <!-- right dot-leader stop at 9350 -->
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText xml:space="preserve"> HYPERLINK \l "_Toc1" </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>Entry</w:t></w:r><w:r><w:tab/></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:t>12</w:t></w:r>                                  <!-- after the link -->
+</w:p>
+```
+
+The converter draws a right tab as a box that holds the text before and after the tab and ends on the
+stop, so the browser's glyph widths go to the tab. A box inside the link cannot hold the text after the
+link, so it ends before the stop by that text's width, as the converter measures it; the text then
+follows the box. Positions are glyph right edges in points from the left margin (Letter, one-inch
+margins, Liberation Serif 11pt), the stop at 467.5pt, or 490pt past a 432pt line end where noted.
+"Fonts measured" is the converter with the document's fonts available; "estimated" is the converter
+without them, where it estimates every character's width, as the browser build does.
+
+| Case | LibreOffice 25.8.7.3 | Docxodus, fonts measured | Docxodus, estimated |
+|---|---|---|---|
+| `Entry⇥` in the link, `12` after it | `12` ends 467.6 | 467.5 | 465.3 |
+| `Name⇥Value` in the link, ` more` after it | ` more` ends 467.6 | 467.5 | 459.8 |
+| ` followed by a long run of text` after the link | — | 467.5 | 397.0 |
+| Stop past the line end: `Entry⇥` in the link, `12` after it | `12` ends 490.1 | 490.0 | 487.8 |
+| Stop past the line end: `Entry⇥12` in the link, ` more` after it | ` more` ends 490.1 | 490.1 | 480.1 |
+| Title wrapping to three lines, `12` in the link, ` more text` after it | title lines at full width; `1` ends 423.0 and ` more text` 467.6, both on the last line | `12` ends 422.9 on the last line, but every title line wraps short and ` more text` (422.9–467.5) is drawn beside the first line | laid out with the fixed-width tab, not the box |
+
+Without fonts the box is short by the estimate's error for the text after the link, which grows with
+that text: the fixed-width tab it replaces was short by about as much. Hidden text (`w:vanish`), web-hidden
+text outside paginated HTML, deleted text that is not shown and spaces that end the line take no
+room, because the browser does not draw them there; the tab widths count them, so only the text that
+shows is taken off the box.
+
+Where the stop lies past the line end, a box that reaches the stop hands the overhang back to the line
+with a negative right margin so the line does not break before it. A box ending short of the stop
+cannot hand it back too, or the text after the link would start the overhang early and run over the
+leader, so such a tab keeps the fixed-width tab.
+
+Known limit: a wrapping title's box narrows by the text after the link on every line, not only the
+last, and that text, outside the box, sits on the line where the box begins, beside the title's first
+line.
+
+Code: `ConvertAlignedTabRuns` and `WidthOfShownTextPast` in `Docxodus/WmlToHtmlConverter.cs`. Tests:
+`Docxodus.Tests/WmlToHtmlConverterFieldLinkTabTests.cs`.
