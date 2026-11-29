@@ -298,4 +298,52 @@ public class WmlToHtmlConverterFieldInstructionTests
         var reference = Assert.Single(html.Descendants(), e => (string?)e.Attribute("data-field") == "REF");
         Assert.Equal("Mark1", (string?)reference.Attribute("data-field-target"));
     }
+
+    private static string Deleted(int id, string content) =>
+        $"<w:del w:id=\"{id}\" w:author=\"Reviewer\" w:date=\"2026-01-01T00:00:00Z\">{content
+            .Replace("w:instrText", "w:delInstrText").Replace("<w:t ", "<w:delText ").Replace("</w:t>", "</w:delText>")}</w:del>";
+
+    // A deleted link whose address is a simple field: the field's deleted cached text is its result, the address.
+    [Fact]
+    public void ADeletedLinkReadsItsSimpleFieldsDeletedResult()
+    {
+        var html = RenderBody(Labelled("Body", "Gone", Deleted(71, Begin + Code(" HYPERLINK \""))
+            + $"<w:fldSimple w:instr=\" MERGEFIELD Url \">{Deleted(72, Run("https://example.test/simple"))}</w:fldSimple>"
+            + Deleted(73, Code("\" ") + Separate + Run("Gone") + End)), trackedChanges: true);
+        Assert.Equal("https://example.test/simple", Href(html, "Gone"));
+    }
+
+    // A nested result of empty text is an empty operand: as a location it names nothing, so the address has no trailing
+    // "#", and a link with only that location goes nowhere.
+    [Fact]
+    public void AnEmptyNestedResultAsALocationNamesNothing()
+    {
+        string Location(string address) => Field(Code($" HYPERLINK {address}\\l \"") + Field(Code(" MERGEFIELD Anchor "), "<w:r><w:t></w:t></w:r>")
+            + Code("\" "), Run(address.Length == 0 ? "Nowhere" : "Page"));
+        var html = RenderBody(Labelled("Body", "Page", Location("\"https://example.test/page\" "))
+            + Labelled("Body", "Nowhere", Location("")));
+        Assert.Equal("https://example.test/page", Href(html, "Page"));
+        Assert.Null(Href(html, "Nowhere"));
+    }
+
+    // The code's own text is never read as a nested result's place, whatever characters it holds.
+    [Fact]
+    public void ALinksOwnCodeIsNotReadAsANestedResult()
+    {
+        var html = RenderBody(Labelled("Body", "Odd", Field(Code(" HYPERLINK \"")
+            + Field(Code(" MERGEFIELD Base "), Run("https://example.test/")) + Code("\uE0000\uE001x\" "), Run("Odd"))));
+        Assert.Equal("https://example.test/\uE0000\uE001x", Href(html, "Odd"));
+    }
+
+    // A break in a field's code does not show, in a paragraph with an exact line height as anywhere else.
+    [Fact]
+    public void ABreakInAFieldsCodeDoesNotShowUnderAnExactLineHeight()
+    {
+        var html = RenderBody("<w:p><w:pPr><w:spacing w:line=\"240\" w:lineRule=\"exact\"/></w:pPr>" + Run("Body Exact: ")
+            + Field(Code(" IF ") + Field(Code(" QUOTE \"a\" "), "<w:r><w:br/></w:r>") + Code(" = \"a\" \"Yes\" \"No\" "), Run("Yes"))
+            + "<w:r><w:br/></w:r>" + Run("Next") + "</w:p>");
+        var paragraph = Assert.Single(html.Descendants(Xhtml.p), p => p.Value.StartsWith("Body Exact: ", StringComparison.Ordinal));
+        Assert.Equal("Body Exact: YesNext", paragraph.Value);
+        Assert.Single(paragraph.Descendants(Xhtml.br));
+    }
 }

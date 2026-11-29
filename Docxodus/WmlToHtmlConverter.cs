@@ -9013,8 +9013,9 @@ namespace Docxodus
             // makes Chromium enlarge every 10pt line even though CSS line-height is exact.
             // A bare break matches Word/LibreOffice and leaves ordinary (auto-spaced)
             // paragraphs untouched.
+            // (A break in a field's code is hidden, issue #1875: it takes the ordinary path, which hides it.)
             var isBreakOnlyRun = contentElements.Count > 0 &&
-                contentElements.All(e => e.Name == W.br || e.Name == W.cr);
+                contentElements.All(e => (e.Name == W.br || e.Name == W.cr) && e.Attribute(HiddenFieldInstructionAttribute) == null);
             var paragraphHasExactLineHeight = run.Ancestors(W.p)
                 .Select(p => p.Element(W.pPr)?.Element(W.spacing))
                 .Any(spacing => spacing != null &&
