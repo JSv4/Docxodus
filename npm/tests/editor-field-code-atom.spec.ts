@@ -669,3 +669,45 @@ test('typing after a page-number field that ends a right-to-left paragraph', asy
   await page.keyboard.type('x');
   expect(await saved(page)).toEqual({ text: 'שלום 1x', failures: [] });
 });
+
+// A field inside a rendered tracked deletion is chrome: the committed text leaves it out, so its counted text must
+// not be recorded as a field span either, or typing in the live text beside it reads as an edit inside the field.
+test('typing beside a field inside a rendered tracked deletion', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const del = (inner: string) => `<w:r>${inner}</w:r>`;
+  await page.evaluate((content) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, {
+      paginated: true, trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer',
+      onEditFailed: (e: unknown) => w.failures.push(e),
+    });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, '<w:del w:id="9" w:author="Author" w:date="2026-01-01T00:00:00Z">'
+    + del('<w:fldChar w:fldCharType="begin"/>') + del('<w:delInstrText xml:space="preserve"> PAGE </w:delInstrText>')
+    + del('<w:fldChar w:fldCharType="separate"/>') + del('<w:delText>123456789</w:delText>')
+    + del('<w:fldChar w:fldCharType="end"/>') + '</w:del>' + run('Hi'));
+  // The shape under test: a field marker the editor renders inside a tracked deletion.
+  expect(await page.evaluate(() => !!(window as any).block().querySelector('del[class*="-del"] [data-field]'))).toBe(true);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.textContent === 'Hi' && !n.parentElement!.closest('del')) return window.getSelection()!.collapse(n, 1);
+    }
+    throw new Error('no live Hi');
+  });
+  await page.keyboard.type('X');
+  expect(await saved(page)).toEqual({ text: 'HXi', failures: [] });
+});
