@@ -475,4 +475,110 @@ public class WmlToHtmlConverterFieldLinkTabTests
         Assert.True(WidthOf(box) < WidthOf(reaching));
         Assert.Null(Declaration(box, "margin-right"));
     }
+
+    // A field whose code holds a nested field's result renders, in HTML an editor addresses, as one atom holding its
+    // whole result, so an edit cannot land inside the field or take half of it (issue #1875). A tab in that result does
+    // not cut the atom in two, in a link or in the paragraph's own runs (issue #1877).
+
+    private static string Begin(string instruction) => Run("", "<w:fldChar w:fldCharType=\"begin\"/>")
+        + Run("", $"<w:instrText xml:space=\"preserve\"> {instruction} </w:instrText>");
+
+    private static string Code(string instruction) => Run("", $"<w:instrText xml:space=\"preserve\"> {instruction} </w:instrText>");
+
+    private static string Separate() => Run("", "<w:fldChar w:fldCharType=\"separate\"/>");
+
+    private static string End() => Run("", "<w:fldChar w:fldCharType=\"end\"/>");
+
+    private static readonly string TabbedResult = Run("", Text("Title")) + Run("", "<w:tab/>") + Run("", Text("one"));
+
+    /// <summary><c>{ IF { PAGE } = 1 "one" "other" }</c>, its result holding a tab.</summary>
+    private static readonly string IfOnPage =
+        Begin("IF") + Field("PAGE", Run("", Text("1"))) + Code("= 1 \"one\" \"other\"") + Separate() + TabbedResult + End();
+
+    /// <summary>The same IF with nothing nested in its code (a control).</summary>
+    private static readonly string PlainIf = Field("IF 1 = 1 \"one\" \"other\"", TabbedResult);
+
+    private static string TabbedParagraph(string content) =>
+        $"<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9350\"/></w:tabs></w:pPr>{content}</w:p>";
+
+    private static List<XElement> FieldMarkers(XElement entry, string kind) =>
+        entry.Descendants().Where(e => (string?)e.Attribute("data-field") == kind).ToList();
+
+    [Theory]
+    [InlineData("field", false, PaginationMode.None)]
+    [InlineData("simple", false, PaginationMode.None)]
+    [InlineData("element", false, PaginationMode.None)]
+    [InlineData("plain", false, PaginationMode.None)]
+    [InlineData("field", true, PaginationMode.None)]
+    [InlineData("simple", true, PaginationMode.None)]
+    [InlineData("element", true, PaginationMode.None)]
+    [InlineData("plain", true, PaginationMode.None)]
+    [InlineData("field", false, PaginationMode.Paginated)]
+    [InlineData("simple", false, PaginationMode.Paginated)]
+    [InlineData("element", false, PaginationMode.Paginated)]
+    [InlineData("plain", false, PaginationMode.Paginated)]
+    [InlineData("field", true, PaginationMode.Paginated)]
+    [InlineData("simple", true, PaginationMode.Paginated)]
+    [InlineData("element", true, PaginationMode.Paginated)]
+    [InlineData("plain", true, PaginationMode.Paginated)]
+    public void AnAtomHoldingATabStaysOneAtom(string form, bool stampReferenceFields, PaginationMode mode)
+    {
+        var entry = Assert.Single(Render(TabbedParagraph(In(form, IfOnPage)) + Heading, new WmlToHtmlConverterSettings
+        {
+            StampAnchors = true, StampReferenceFields = stampReferenceFields, RenderPagination = mode,
+        }));
+        var atom = Assert.Single(FieldMarkers(entry, "atom"));
+        Assert.Equal("1Title\tone", (string?)atom.Attribute("data-field-cached"));
+        Assert.Contains(atom.Descendants(), IsTab);
+        Assert.EndsWith("one", atom.Value);
+    }
+
+    // The same in a w:hyperlink inside a table of contents, where the atom is not the outermost field the tab is in.
+    [Theory]
+    [InlineData(PaginationMode.None)]
+    [InlineData(PaginationMode.Paginated)]
+    public void AnAtomHoldingATabInAContentsEntryStaysOneAtom(PaginationMode mode)
+    {
+        var entry = Assert.Single(Render(TabbedParagraph(TocBegin + AsElement(IfOnPage) + TocEnd) + Heading,
+            new WmlToHtmlConverterSettings { StampAnchors = true, RenderPagination = mode }));
+        var atom = Assert.Single(FieldMarkers(entry, "atom"));
+        Assert.Equal("1Title\tone", (string?)atom.Attribute("data-field-cached"));
+        Assert.Contains(atom.Descendants(), IsTab);
+    }
+
+    // A cross-reference whose bookmark name comes from a field nested in its code, its result holding a link's tab: one
+    // atom, or with StampReferenceFields one reference marker, holding the whole result.
+    [Theory]
+    [InlineData(false, PaginationMode.None)]
+    [InlineData(true, PaginationMode.None)]
+    [InlineData(false, PaginationMode.Paginated)]
+    [InlineData(true, PaginationMode.Paginated)]
+    public void AReferenceNamedByANestedFieldHoldingALinksTabStaysOneMarker(bool stampReferenceFields, PaginationMode mode)
+    {
+        var reference = Begin("REF") + Field("MERGEFIELD Mark", Run("", Text("_Ref9"))) + Code("\\h") + Separate()
+            + Run("", Text("x")) + Run("", "<w:tab/>") + Run("", Text("y")) + End();
+        var entry = Assert.Single(Render(TabbedParagraph(AsField(reference)) + Heading, new WmlToHtmlConverterSettings
+        {
+            StampAnchors = true, StampReferenceFields = stampReferenceFields, RenderPagination = mode,
+        }));
+        var marker = Assert.Single(FieldMarkers(entry, stampReferenceFields ? "REF" : "atom"));
+        Assert.EndsWith("x\ty", (string?)marker.Attribute("data-field-cached"));
+        Assert.Contains(marker.Descendants(), IsTab);
+        Assert.EndsWith("y", marker.Value);
+    }
+
+    // Controls: without StampAnchors there is no atom, and a field with nothing in its code is no atom either; a link's
+    // right tab keeps the segment that ends on the stop.
+    [Theory]
+    [InlineData("field", false)]
+    [InlineData("element", false)]
+    [InlineData("field", true)]
+    [InlineData("element", true)]
+    public void AFieldThatIsNoAtomKeepsItsLinksRightTabSegment(string form, bool nestedCode)
+    {
+        var entry = Assert.Single(Render(TabbedParagraph(In(form, nestedCode ? IfOnPage : PlainIf)) + Heading,
+            new WmlToHtmlConverterSettings { StampAnchors = !nestedCode }));
+        Assert.Empty(FieldMarkers(entry, "atom"));
+        Assert.Contains("width: 100%", TabLayout(entry));
+    }
 }
