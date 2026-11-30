@@ -1038,7 +1038,8 @@ function adoptFields(block: HTMLElement): void {
 
 /** A link in a field, now a non-editable island, would follow a click, which a link in the editable flow does not
  *  (issue #1875). Listening on the block rather than on each link keeps this true of a field the browser replaces with a
- *  copy of itself (issue #1887), and a keyboard activation of the link is a click too. */
+ *  copy of itself, and listening while the event goes down to the link, not on its way back up, keeps it true of a page
+ *  handler that stops the event at the link (issue #1887). A keyboard activation of the link is a click too. */
 const stopFieldLink = (ev: Event): void => {
   if ((ev.target as Element | null)?.closest?.("[data-field] a[href]")) ev.preventDefault();
 };
@@ -3272,7 +3273,7 @@ export class DocxEditor {
     // Page-number fields are atomic, and remember their cached result so per-page substitution
     // in the page view never shifts the offset space (see `fieldText`).
     adoptFields(el);
-    for (const type of ["click", "auxclick"]) el.addEventListener(type, stopFieldLink);
+    for (const type of ["click", "auxclick"]) el.addEventListener(type, stopFieldLink, true);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
     markCommitted(el);
@@ -3776,10 +3777,13 @@ export class DocxEditor {
     let middle = next.slice(p, next.length - s);
 
     // A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
-    // (issue #1887). Text typed after the placeholder replaces it as far as the diff goes: the session has no character
-    // there to replace, and the placeholder is not typed text. The session's own text says whether it is there.
+    // (issue #1887). The session's own text says whether it is there. Text typed after the placeholder replaces it as far
+    // as the diff goes: the session has no character there to replace, and the placeholder is not typed text. `held` is
+    // the text the session holds, so a replacement that goes in as two edits checks the session against what it holds.
     const end = old.length - 1;
-    if (fields.length && start + len > end && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1)) {
+    const padded = fields.length > 0 && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1);
+    const held = padded ? old.slice(0, end) : old;
+    if (padded && start + len > end) {
       if (start === end && len === 1) middle = middle.replace(/^[\u00a0 ]/, "");
       start = Math.min(start, end);
       len = end - start;
@@ -3811,7 +3815,7 @@ export class DocxEditor {
         deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
       const id = inserted.modified?.[0]?.id ?? fullId;
       const text = inserted.success ? this.sessionTextOf(id) : null;
-      const before = old.slice(0, start), cut = old.slice(start, start + len), after = old.slice(start + len);
+      const before = held.slice(0, start), cut = held.slice(start, start + len), after = held.slice(start + len);
       const at = text === before + middle + cut + after ? start + middle.length : text === before + cut + middle + after ? start : -1;
       const result = at < 0 ? null
         : this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, id, at, len, ""), { expectRejection: true });

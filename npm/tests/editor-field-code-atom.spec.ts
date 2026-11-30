@@ -1020,3 +1020,61 @@ test('a click on a link outside any field is left alone by the field link guard'
   });
   expect(cancelled).toBe(false);
 });
+
+// A page handler that stops the event at the link must not defeat the guard: the editor listens as the event goes down.
+test('a page handler that stops a click at a link in an atom does not defeat the field link guard', async ({ page }) => {
+  await open(page, innerLink);
+  const cancelled = await page.evaluate(() => {
+    const link = (window as any).block().querySelector('[data-field="atom"] a[href="#inner"]') as HTMLElement;
+    for (const type of ['click', 'auxclick']) link.addEventListener(type, (ev) => ev.stopPropagation());
+    const fire = (type: string, button: number) =>
+      !link.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
+    return { click: fire('click', 0), auxclick: fire('auxclick', 1) };
+  });
+  expect(cancelled).toEqual({ click: true, auxclick: true });
+  // And a real click on it goes nowhere.
+  await page.evaluate(() => {
+    const link = (window as any).block().querySelector('[data-field="atom"] a[href="#inner"]') as HTMLElement;
+    link.addEventListener('click', (ev) => ev.stopPropagation());
+  });
+  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"] a[href="#inner"]').click();
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => location.hash)).toBe('');
+});
+
+// Typing over the atom of a paragraph that shows nothing but fields: the placeholder space such a paragraph renders is not
+// text the session holds, so the two edits that replace the atom (the text beside the field, then the field's text) must
+// check the session against the text it holds, or the text goes in as one replacement over the field's code, where it does
+// not show. The atom alone, or the atom and the placeholder, selected.
+for (const tracked of [false, true]) {
+  for (const how of ['Shift+ArrowRight', 'Shift+ArrowLeft', 'selectNode', 'select all'] as const) {
+    test(`typing over the atom of a paragraph that shows only an atom whose result is empty (${how}${tracked ? ', tracked' : ''})`,
+      async ({ page }) => {
+        await openParagraph(page, showsNothing, tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {});
+        await page.evaluate((how) => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const atom = block.querySelector('[data-field="atom"]')!;
+          const at = Array.prototype.indexOf.call(block.childNodes, atom) as number;
+          const selection = window.getSelection()!;
+          if (how === 'Shift+ArrowRight') selection.collapse(block, at);
+          else if (how === 'Shift+ArrowLeft') selection.collapse(block, at + 1);
+          else if (how === 'selectNode') {
+            const range = document.createRange();
+            range.selectNode(atom);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          } else selection.selectAllChildren(block);
+        }, how);
+        if (how.startsWith('Shift+')) await page.keyboard.press(how);
+        await page.keyboard.type('Z');
+        expect(await saved(page)).toEqual({ text: 'Z', failures: [] });
+        expect(await shownText(page)).toBe('Z');
+        // The typed text is outside the field, not in its hidden result.
+        expect(await outsideFields(page)).toEqual({ text: 'Z', inserted: tracked });
+        await page.evaluate(() => (window as any).block().focus());
+        await page.keyboard.press('Control+Z');
+        expect(await saved(page)).toEqual({ text: 'Dr', failures: [] });
+      });
+  }
+}

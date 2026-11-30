@@ -10109,7 +10109,7 @@ HYPERLINK field or a `w:hyperlink`), and the pieces of a link split around a not
 in its text (#1878), which sit inside the atom the marker is in
 (`<span data-field="atom" …><a href="…">Title</a><a href="#fn-1" class="footnote-ref" …>1</a><a href="…"> More</a></span>`).
 They keep their targets in the HTML, which an export of anchor-stamped HTML needs, and stay safe in the editor:
-the editor stops a click or a middle click on any `a[href]` inside a field marker with one handler on each block (`stopFieldLink`), not one per link, so a field Chromium replaces with a copy of itself (#1887) stays guarded.
+the editor stops a click or a middle click on any `a[href]` inside a field marker with one handler on each block (`stopFieldLink`, in the capture phase, so a page handler that stops the event at the link does not defeat it), not one per link, so a field Chromium replaces with a copy of itself (#1887) stays guarded.
 The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
 after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
 the hidden part. Typing over a selected atom replaces a span that starts in the field's code and reaches past
@@ -10136,7 +10136,7 @@ pasted in the editor is the clipboard's plain text, what the field shows; its HT
 or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
 fields; typing after it is an insertion at the end of the session's text, and the editor reads the session's own text
-to know the placeholder is there (#1887). A field inside a rendered tracked deletion is not part of the paragraph's text.
+to know the placeholder is there (#1887), and a replacement of the atom checks the session against the text the session holds, without the placeholder, so the text goes beside the field and not into its hidden result. A field inside a rendered tracked deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
