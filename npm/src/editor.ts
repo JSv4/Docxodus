@@ -1072,8 +1072,25 @@ function fieldOffset(el: HTMLElement, field: HTMLElement): number {
 
 /** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
 function markCommitted(el: HTMLElement): void {
+  removeKeptPlaceholder(el);
   el.dataset.committedText = blockContentText(el);
   committedFields.set(el, liveFields(el).map((field) => [field, fieldOffset(el, field), stripBidi(fieldText(field)).length]));
+}
+
+/** Blocks whose text still holds, at that content offset, the placeholder space a commit left out of the session's text
+ *  (issue #1887). Recording the block's text as committed takes it out, so the block's text is the session's again. */
+const placeholderKept = new WeakMap<HTMLElement, number>();
+
+/** Take the placeholder space `commitTextChange` left in `el`'s text out of the block, as the session has no such space:
+ *  else an offset measured in the block's text, past the space, is one more than the session's. */
+function removeKeptPlaceholder(el: HTMLElement): void {
+  const at = placeholderKept.get(el);
+  if (at === undefined) return;
+  placeholderKept.delete(el);
+  const { node, offset } = contentPositionIn(el, at + 1);
+  if (node.nodeType === 3 /* TEXT_NODE */ && offset > 0 && /[\u00a0 ]/.test((node as Text).data[offset - 1])) {
+    (node as Text).deleteData(offset - 1, 1);
+  }
 }
 
 /** What a field is apart from its element: its kind, type and counted text. */
@@ -3594,15 +3611,15 @@ export class DocxEditor {
     if (rawOffset == null || !unid) return;
     let fullId = this.anchorIdOf(el);
     if (!fullId) return;
-    // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
-    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost).
-    const offset = trimmedSplitOffset(el, rawOffset);
-
     const idx = this.blockIndex(el); // capture before the op (for list remount focus)
     // Whether this paragraph is rendered inside a border <div> — captured before the DOM mutates.
     const wrappedInBorder = inBorderWrapper(el);
     fullId = this.syncBlock(el, fullId); // flush any uncommitted typing first
     if (!fullId) return;
+    // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
+    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost). The sync can take
+    // a placeholder space out of the block, which moves the caret offset with it (issue #1887).
+    const offset = trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset);
     const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset));
     if (!res.success) return;
     const first = res.modified?.[0];
@@ -3784,7 +3801,11 @@ export class DocxEditor {
     const padded = fields.length > 0 && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1);
     const held = padded ? old.slice(0, end) : old;
     if (padded && start + len > end) {
-      if (start === end && len === 1) middle = middle.replace(/^[\u00a0 ]/, "");
+      // The placeholder is still in the block's text; recording the text as committed takes it out.
+      if (start === end && len === 1 && /^[\u00a0 ]/.test(middle)) {
+        middle = middle.slice(1);
+        placeholderKept.set(el, end);
+      }
       start = Math.min(start, end);
       len = end - start;
     }

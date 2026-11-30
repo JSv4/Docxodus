@@ -1078,3 +1078,64 @@ for (const tracked of [false, true]) {
       });
   }
 }
+
+// Enter in a paragraph that shows only fields, after typing past the placeholder space: the commit leaves the space out of
+// the session's text, so the caret offset the split uses must be the session's, or the split is refused and Enter does nothing.
+/** The text of each paragraph of the saved document, and any edit the editor reported failed. */
+async function paragraphTexts(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return {
+        texts: Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:')).map((id) => s.getAnchorInfo(id).visibleText as string),
+        failures: w.failures as unknown[],
+      };
+    } finally { s.close(); }
+  });
+}
+
+for (const tracked of [false, true]) {
+  const options = tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {};
+  const suffix = tracked ? ' (tracked)' : '';
+  test(`Enter after typing at the end of a paragraph that shows only an atom whose result is empty${suffix}`, async ({ page }) => {
+    await openParagraph(page, showsNothing, options);
+    await typeAtEnd(page, 'x');
+    await page.keyboard.press('Enter');
+    expect(await page.evaluate(() => document.querySelectorAll('p[data-anchor][contenteditable="true"]').length)).toBe(2);
+    expect(await paragraphTexts(page)).toEqual({ texts: ['Drx', ''], failures: [] });
+  });
+
+  test(`Enter inside text typed after the placeholder of a paragraph that shows only an atom whose result is empty${suffix}`,
+    async ({ page }) => {
+      await openParagraph(page, showsNothing, options);
+      await typeAtEnd(page, 'xy');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Enter');
+      expect(await paragraphTexts(page)).toEqual({ texts: ['Drx', 'y'], failures: [] });
+    });
+
+  test(`Enter after typing at the end of a paragraph that shows only a page field with an empty result${suffix}`, async ({ page }) => {
+    await openParagraph(page, field(code(' PAGE '), ''), { paginated: true, ...options });
+    await typeAtEnd(page, 'x');
+    await page.keyboard.press('Enter');
+    expect(await paragraphTexts(page)).toEqual({ texts: ['x', ''], failures: [] });
+  });
+}
+
+// The first paragraph the split leaves is the session's text, with no placeholder in it: typing at its end goes after it.
+test('typing in the first paragraph after Enter, in a paragraph that shows only an atom whose result is empty',
+  async ({ page }) => {
+    await openParagraph(page, showsNothing, {});
+    await typeAtEnd(page, 'x');
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => {
+      const first: HTMLElement = (window as any).block();
+      first.focus();
+      window.getSelection()!.selectAllChildren(first);
+      window.getSelection()!.collapseToEnd();
+    });
+    await page.keyboard.type('y');
+    expect(await paragraphTexts(page)).toEqual({ texts: ['Drxy', ''], failures: [] });
+  });
