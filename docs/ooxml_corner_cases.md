@@ -10124,13 +10124,19 @@ agent replacing that field's nested result (the span is the same), so the editor
 two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
 field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
 when the field's begin character shares a run with the text before it). The editor keeps each atom's
-element with its place in the committed text (its length without the converter's direction marks). An atom an edit
-took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
+element with its place in the committed text (its length without the converter's direction marks). An atom is still
+there when its element is, or when an element nothing accounts for has its kind, type and counted text and the text
+before it or after it is as it was: Chromium swaps the element of the atom after a link built from a merged address
+for a copy during some key presses that change nothing (ArrowRight, then Delete), and an edit must not read that as a
+removed field (#1887). An atom an edit took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
 same character beside it or typed in its place. An edit the diff puts partly inside an atom still there (text typed
 beside a field whose counted text begins with the typed character) moves to the atom's edge, still covering every
 atom taken out and touching no other, else widens to cover it. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
-or cut across paragraphs writes each field as the text it shows too.
+or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
+atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
+fields; typing after it is an insertion at the end of the session's text, and the editor reads the session's own text
+to know the placeholder is there (#1887). A field inside a rendered tracked deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
