@@ -10136,7 +10136,7 @@ pasted in the editor is the clipboard's plain text, what the field shows; its HT
 or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
 fields; typing after it is an insertion at the end of the session's text, and the editor reads the session's own text
-to know the placeholder is there (#1887), and the editor takes that space out of the block's text as soon as text is typed after it (`dropPlaceholderBehindTyping`; the commit leaves it out of the edit, and takes it out of the block, for text that reaches the block another way), so a selection to format, a tab or a split is measured in the session's text, and a replacement of the atom checks the session against the text the session holds, without the placeholder, so the text goes beside the field and not into its hidden result. A field inside a rendered tracked deletion is not part of the paragraph's text.
+to know the placeholder is there (#1887), and a replacement of the atom checks the session against the text the session holds, without the placeholder, so the text goes beside the field and not into its hidden result. A field inside a rendered tracked deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
