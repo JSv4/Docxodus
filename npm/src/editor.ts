@@ -1028,19 +1028,21 @@ function fieldText(field: HTMLElement): string {
   return field.dataset.fieldCached ?? field.textContent ?? "";
 }
 
-/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. A link in the field,
- *  now a non-editable island, would follow a click, which a link in the editable flow does not (issue #1875). */
+/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. */
 function adoptFields(block: HTMLElement): void {
   for (const field of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
     if (field.dataset.fieldCached === undefined) field.dataset.fieldCached = field.textContent ?? "";
     field.setAttribute("contenteditable", "false");
-    field.querySelectorAll("a[href]").forEach((link) => {
-      for (const type of ["click", "auxclick"]) link.addEventListener(type, stopLink);
-    });
   }
 }
 
-const stopLink = (ev: Event): void => ev.preventDefault();
+/** A link in a field, now a non-editable island, would follow a click, which a link in the editable flow does not
+ *  (issue #1875). Listening on the block rather than on each link keeps this true of a field the browser replaces with a
+ *  copy of itself, and listening while the event goes down to the link, not on its way back up, keeps it true of a page
+ *  handler that stops the event at the link (issue #1887). A keyboard activation of the link is a click too. */
+const stopFieldLink = (ev: Event): void => {
+  if ((ev.target as Element | null)?.closest?.("[data-field] a[href]")) ev.preventDefault();
+};
 
 /** A field copied in the editor keeps its marker, whose cached text (a field's hidden code text included) the editor
  *  counts, and would commit as typed text. Such a paste is the clipboard's plain text, what the field shows; its HTML
@@ -1056,14 +1058,70 @@ function pasteFieldsAsShown(ev: InputEvent): void {
  *  length]. Kept off the DOM, so the block's markup is only the render's (an in-place image repaint compares it). */
 const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]>();
 
+/** The outermost fields of `el` that are part of its text. A field inside generated chrome, such as a rendered tracked
+ *  deletion, is not: the committed text leaves it out. */
+function liveFields(el: HTMLElement): HTMLElement[] {
+  return Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
+    .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field));
+}
+
+/** Where `field`'s counted text starts in `el`'s text, without the converter's direction marks. */
+function fieldOffset(el: HTMLElement, field: HTMLElement): number {
+  return contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field));
+}
+
 /** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
 function markCommitted(el: HTMLElement): void {
+  removeKeptPlaceholder(el);
   el.dataset.committedText = blockContentText(el);
-  committedFields.set(el, Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
-    // A field inside generated chrome, such as a rendered tracked deletion, is not in the committed text.
-    .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field))
-    .map((field) => [field, contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field)),
-      stripBidi(fieldText(field)).length]));
+  committedFields.set(el, liveFields(el).map((field) => [field, fieldOffset(el, field), stripBidi(fieldText(field)).length]));
+}
+
+/** Blocks whose text still holds, at that content offset, the placeholder space a commit left out of the session's text
+ *  (issue #1887). Recording the block's text as committed takes it out, so the block's text is the session's again. */
+const placeholderKept = new WeakMap<HTMLElement, number>();
+
+/** Take the placeholder space `commitTextChange` left in `el`'s text out of the block, as the session has no such space:
+ *  else an offset measured in the block's text, past the space, is one more than the session's. */
+function removeKeptPlaceholder(el: HTMLElement): void {
+  const at = placeholderKept.get(el);
+  if (at === undefined) return;
+  placeholderKept.delete(el);
+  const { node, offset } = contentPositionIn(el, at + 1);
+  if (node.nodeType === 3 /* TEXT_NODE */ && offset > 0 && /[\u00a0 ]/.test((node as Text).data[offset - 1])) {
+    (node as Text).deleteData(offset - 1, 1);
+  }
+}
+
+/** What a field is apart from its element: its kind, type and counted text. */
+const fieldKey = (field: HTMLElement): string =>
+  JSON.stringify([field.dataset.field, field.dataset.fieldType, stripBidi(fieldText(field))]);
+
+/**
+ * The recorded fields (`committed`, with `old` the text they were recorded in) that the edit left in `el`, whose text is
+ * now `next`. Chromium sometimes swaps an atom's element for a copy of it during a key press that changes nothing, so an
+ * atom is not told by its element alone (issue #1887). A recorded field is still there when its element is, else when an
+ * element no recorded field accounts for has its kind, type and counted text and sits where the text before it or after
+ * it is as it was: the edit is one span of the text, and a field it leaves alone is not in it. Nothing in the editor makes
+ * a field (a paste is the clipboard's text), so such an element is a copy of a recorded one. Of several recorded
+ * fields that are alike, the position picks the one the copy is, and the others are the ones the edit removed.
+ */
+function survivingFields(el: HTMLElement, committed: [HTMLElement, number, number][], old: string, next: string): Set<HTMLElement> {
+  const alive = new Set(committed.map(([field]) => field).filter((field) => el.contains(field)));
+  const copies = liveFields(el).filter((field) => !alive.has(field));
+  for (const [field, at, n] of committed) {
+    if (alive.has(field)) continue;
+    const key = fieldKey(field);
+    const asItWas = (copy: HTMLElement) => {
+      const to = fieldOffset(el, copy);
+      return old.slice(0, at) === next.slice(0, to) || old.slice(at + n) === next.slice(to + n);
+    };
+    const copy = copies.find((candidate) => fieldKey(candidate) === key && asItWas(candidate));
+    if (!copy) continue;
+    alive.add(field);
+    copies.splice(copies.indexOf(copy), 1);
+  }
+  return alive;
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -3232,6 +3290,7 @@ export class DocxEditor {
     // Page-number fields are atomic, and remember their cached result so per-page substitution
     // in the page view never shifts the offset space (see `fieldText`).
     adoptFields(el);
+    for (const type of ["click", "auxclick"]) el.addEventListener(type, stopFieldLink, true);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
     markCommitted(el);
@@ -3552,15 +3611,15 @@ export class DocxEditor {
     if (rawOffset == null || !unid) return;
     let fullId = this.anchorIdOf(el);
     if (!fullId) return;
-    // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
-    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost).
-    const offset = trimmedSplitOffset(el, rawOffset);
-
     const idx = this.blockIndex(el); // capture before the op (for list remount focus)
     // Whether this paragraph is rendered inside a border <div> — captured before the DOM mutates.
     const wrappedInBorder = inBorderWrapper(el);
     fullId = this.syncBlock(el, fullId); // flush any uncommitted typing first
     if (!fullId) return;
+    // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
+    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost). The sync can take
+    // a placeholder space out of the block, which moves the caret offset with it (issue #1887).
+    const offset = trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset);
     const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset));
     if (!res.success) return;
     const first = res.modified?.[0];
@@ -3678,15 +3737,17 @@ export class DocxEditor {
     const next = blockContentText(el).replace(/\u00a0$/, " ");
     // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
     const fields = committedFields.get(el) ?? [];
-    const gone = fields.filter(([field]) => !el.contains(field));
+    const alive = survivingFields(el, fields, old, next);
+    const gone = fields.filter(([field]) => !alive.has(field));
     if (old === next && !gone.length) return null;
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
     // field in a tool-generated footer): that is content, and the span path below keeps it
-    // while inserting the typed text beside it. An empty split head likewise needs a span
+    // while inserting the typed text beside it. A field inside a rendered tracked deletion is
+    // not the paragraph's content (issue #1887). An empty split head likewise needs a span
     // insertion so the authored break and the content on later pages survive.
-    if (trimSpaces(old).length === 0 && !el.querySelector("[data-field]")
+    if (trimSpaces(old).length === 0 && !liveFields(el).length
       && el.dataset.docxSplitParagraph !== "true") {
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
@@ -3732,12 +3793,29 @@ export class DocxEditor {
     let len = old.length - p - s;
     let middle = next.slice(p, next.length - s);
 
-    const fits = (from: number) => fields.every(([field, at, n]) => !el.contains(field) ? from <= at && from + len >= at + n
+    // A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
+    // (issue #1887). The session's own text says whether it is there. Text typed after the placeholder replaces it as far
+    // as the diff goes: the session has no character there to replace, and the placeholder is not typed text. `held` is
+    // the text the session holds, so a replacement that goes in as two edits checks the session against what it holds.
+    const end = old.length - 1;
+    const padded = fields.length > 0 && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1);
+    const held = padded ? old.slice(0, end) : old;
+    if (padded && start + len > end) {
+      // The placeholder is still in the block's text; recording the text as committed takes it out.
+      if (start === end && len === 1 && /^[\u00a0 ]/.test(middle)) {
+        middle = middle.slice(1);
+        placeholderKept.set(el, end);
+      }
+      start = Math.min(start, end);
+      len = end - start;
+    }
+
+    const fits = (from: number) => fields.every(([field, at, n]) => !alive.has(field) ? from <= at && from + len >= at + n
       : len === 0 ? !(from > at && from < at + n) : from + len <= at || from >= at + n);
     for (const [field, at, n] of fields) {
       const partly = len === 0 ? start > at && start < at + n
         : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
-      if (!el.contains(field) || !partly) continue;
+      if (!alive.has(field) || !partly) continue;
       const edge = [at - len, at + n].find((edge) => edge >= 0 && fits(edge)
         && old.slice(0, edge) + next.slice(edge, edge + middle.length) + old.slice(edge + len) === next);
       const from = edge ?? Math.min(start, at), to = edge === undefined ? Math.max(start + len, at + n) : edge + len;
@@ -3758,7 +3836,7 @@ export class DocxEditor {
         deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
       const id = inserted.modified?.[0]?.id ?? fullId;
       const text = inserted.success ? this.sessionTextOf(id) : null;
-      const before = old.slice(0, start), cut = old.slice(start, start + len), after = old.slice(start + len);
+      const before = held.slice(0, start), cut = held.slice(start, start + len), after = held.slice(start + len);
       const at = text === before + middle + cut + after ? start + middle.length : text === before + cut + middle + after ? start : -1;
       const result = at < 0 ? null
         : this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, id, at, len, ""), { expectRejection: true });
