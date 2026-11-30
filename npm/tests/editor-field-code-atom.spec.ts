@@ -972,3 +972,51 @@ test('typing after a real space that follows an atom whose result is empty', asy
   await typeAtEnd(page, 'x');
   expect(await saved(page)).toEqual({ text: 'Dr x', failures: [] });
 });
+
+// A link in an atom's result is a non-editable island the browser would follow on a click; the editor stops that from
+// the block, so an atom Chromium replaces with a copy of itself (or one made by the test) is guarded too.
+const innerLink = field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Inner" '),
+  field(code(' HYPERLINK "#inner" '), run('Inner')));
+
+test('clicking a link in an atom\'s result after Chromium re-created the atom does not follow it', async ({ page }) => {
+  await open(page, mergedLink + innerLink);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    (window as any).atoms = Array.from(block.querySelectorAll('[data-field="atom"]'));
+  });
+  await caret(page, 'before');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Delete');
+  // The shape under test: the atom with the link is now another element.
+  expect(await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const [, inner] = Array.from(block.querySelectorAll('[data-field="atom"]'));
+    return inner.isConnected && !(window as any).atoms.includes(inner);
+  })).toBe(true);
+  const before = await page.evaluate(() => location.href);
+  await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"] a[href="#inner"]').click();
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => location.href)).toBe(before);
+  expect(await page.evaluate(() => location.hash)).toBe('');
+});
+
+test('a click or a middle click on a link in an atom\'s result, in an atom replaced by a copy, is cancelled', async ({ page }) => {
+  await open(page, innerLink);
+  await editAtoms(page, { replace: [0] });
+  const cancelled = await page.evaluate(() => {
+    const link = (window as any).block().querySelector('[data-field="atom"] a[href="#inner"]') as HTMLElement;
+    const fire = (type: string, button: number) =>
+      !link.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
+    return { click: fire('click', 0), auxclick: fire('auxclick', 1) };
+  });
+  expect(cancelled).toEqual({ click: true, auxclick: true });
+});
+
+test('a click on a link outside any field is left alone by the field link guard', async ({ page }) => {
+  await open(page, field(code(' HYPERLINK "#plain" '), run('Plain')));
+  const cancelled = await page.evaluate(() => {
+    const link = (window as any).block().querySelector('a[href="#plain"]') as HTMLElement;
+    return !link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+  });
+  expect(cancelled).toBe(false);
+});

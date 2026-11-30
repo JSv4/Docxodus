@@ -159,7 +159,9 @@ const budgetsKiB = {
   // typing in a paragraph that shows only fields (a field inside a rendered deletion, the placeholder space),
   // add 251/247/225 gzip bytes over main e2450e01: embed/IIFE/editor 164.800/164.834/143.679 ->
   // 165.045/165.075/143.898 KiB. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 165.1,
+  // Guarding a link in a field from the block instead of from each link (#1887) adds 10 gzip bytes to each:
+  // 165.055/165.085/143.915 KiB. That leaves the ESM embed bundle 0.045 KiB under 165.1: raise only that gate, by 0.1 KiB.
+  'embed.bundle.js': 165.2,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).

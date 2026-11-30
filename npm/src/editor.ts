@@ -1028,19 +1028,20 @@ function fieldText(field: HTMLElement): string {
   return field.dataset.fieldCached ?? field.textContent ?? "";
 }
 
-/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. A link in the field,
- *  now a non-editable island, would follow a click, which a link in the editable flow does not (issue #1875). */
+/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. */
 function adoptFields(block: HTMLElement): void {
   for (const field of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
     if (field.dataset.fieldCached === undefined) field.dataset.fieldCached = field.textContent ?? "";
     field.setAttribute("contenteditable", "false");
-    field.querySelectorAll("a[href]").forEach((link) => {
-      for (const type of ["click", "auxclick"]) link.addEventListener(type, stopLink);
-    });
   }
 }
 
-const stopLink = (ev: Event): void => ev.preventDefault();
+/** A link in a field, now a non-editable island, would follow a click, which a link in the editable flow does not
+ *  (issue #1875). Listening on the block rather than on each link keeps this true of a field the browser replaces with a
+ *  copy of itself (issue #1887), and a keyboard activation of the link is a click too. */
+const stopFieldLink = (ev: Event): void => {
+  if ((ev.target as Element | null)?.closest?.("[data-field] a[href]")) ev.preventDefault();
+};
 
 /** A field copied in the editor keeps its marker, whose cached text (a field's hidden code text included) the editor
  *  counts, and would commit as typed text. Such a paste is the clipboard's plain text, what the field shows; its HTML
@@ -3271,6 +3272,7 @@ export class DocxEditor {
     // Page-number fields are atomic, and remember their cached result so per-page substitution
     // in the page view never shifts the offset space (see `fieldText`).
     adoptFields(el);
+    for (const type of ["click", "auxclick"]) el.addEventListener(type, stopFieldLink);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
     markCommitted(el);

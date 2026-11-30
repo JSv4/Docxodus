@@ -10109,7 +10109,7 @@ HYPERLINK field or a `w:hyperlink`), and the pieces of a link split around a not
 in its text (#1878), which sit inside the atom the marker is in
 (`<span data-field="atom" …><a href="…">Title</a><a href="#fn-1" class="footnote-ref" …>1</a><a href="…"> More</a></span>`).
 They keep their targets in the HTML, which an export of anchor-stamped HTML needs, and stay safe in the editor:
-`adoptFields` in `npm/src/editor.ts` stops a click or a middle click on any `a[href]` inside a field marker.
+the editor stops a click or a middle click on any `a[href]` inside a field marker with one handler on each block (`stopFieldLink`), not one per link, so a field Chromium replaces with a copy of itself (#1887) stays guarded.
 The editor counts the atom's text, keeps the caret out of it and deletes it whole, so typing goes before or
 after the field and Backspace beside it removes the field's text, hidden and shown together, rather than only
 the hidden part. Typing over a selected atom replaces a span that starts in the field's code and reaches past
