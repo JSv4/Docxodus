@@ -1087,6 +1087,11 @@ function removeKeptPlaceholder(el: HTMLElement): void {
   const at = placeholderKept.get(el);
   if (at === undefined) return;
   placeholderKept.delete(el);
+  deleteSpaceAt(el, at);
+}
+
+/** Delete the space at content offset `at` of `el`'s text, if there is one in a text node. */
+function deleteSpaceAt(el: HTMLElement, at: number): void {
   const { node, offset } = contentPositionIn(el, at + 1);
   if (node.nodeType === 3 /* TEXT_NODE */ && offset > 0 && /[\u00a0 ]/.test((node as Text).data[offset - 1])) {
     (node as Text).deleteData(offset - 1, 1);
@@ -3303,7 +3308,11 @@ export class DocxEditor {
       this.region?.noteFocus(el);
     });
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
-    el.addEventListener("input", (ev) => noteTypedSpace(el, ev));
+    el.addEventListener("input", (ev) => {
+      noteTypedSpace(el, ev);
+      this.dropPlaceholderBehindTyping(el, ev as InputEvent);
+    });
+    el.addEventListener("compositionend", () => this.dropPlaceholderBehindTyping(el));
     el.addEventListener("beforeinput", (ev) => {
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
@@ -3314,6 +3323,25 @@ export class DocxEditor {
     // anchor its caller already stamped) so the band chrome can still address it.
     const stamped = el.getAttribute("data-hf-anchor");
     if (stamped && this.region?.contains(el)) this.region.adoptBlock(el, stamped);
+  }
+
+  /**
+   * A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold. Text
+   * typed after it leaves the space inside the block's text, so every offset measured there before the typing is committed
+   * (a selection to format, where a tab goes, a caret to split at) is one past the session's. The space is taken out as
+   * soon as there is text after it, so the block's text is the session's plus what was typed (issue #1887). The session's
+   * own text says whether the space is the placeholder or a space the document holds. Typing that does not come through
+   * here (script changes to the block) is left to {@link commitTextChange}, which leaves the space out of the edit.
+   */
+  private dropPlaceholderBehindTyping(el: HTMLElement, ev?: InputEvent): void {
+    if (ev?.isComposing || !committedFields.get(el)?.length) return;
+    const old = stripBidi(el.dataset.committedText ?? "").replace(/\u00a0$/, " ");
+    const end = old.length - 1;
+    if (!/\s$/.test(old)) return;
+    const text = blockContentText(el);
+    if (!/[\u00a0 ]/.test(text[end] ?? "") || !/\S/.test(text.slice(end + 1)) || text.slice(0, end) !== old.slice(0, end)) return;
+    const fullId = this.anchorIdOf(el);
+    if (fullId && this.sessionTextOf(fullId) === old.slice(0, -1)) deleteSpaceAt(el, end);
   }
 
   /**
