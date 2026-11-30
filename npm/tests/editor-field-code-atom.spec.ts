@@ -711,3 +711,264 @@ test('typing beside a field inside a rendered tracked deletion', async ({ page }
   await page.keyboard.type('X');
   expect(await saved(page)).toEqual({ text: 'HXi', failures: [] });
 });
+
+// Issue #1887. Chromium re-creates the element of an atom beside the caret during some key presses that change nothing
+// (after a link built from a merged address, the atom that follows it). The editor must not read a field that survives
+// the edit as one the edit removed, or it rewrites that field as plain text, hidden code text and all.
+
+/** { IF { PAGE } > 1 "a" "b" }: counts 1b, shows b. */
+const ifB = field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "a" "b" '), run('b'));
+const mergedLink = fields[1].xml;
+
+/** How many field begin characters (a nested field's too) the saved paragraph's XML holds. The engine leaves an emptied
+ *  field's characters when its text is deleted, so this cannot tell a removed field from a kept one; it only shows that
+ *  fields nobody removed are all still there. */
+async function fieldCount(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      return ((s.raw.getXml(id) as string).match(/w:fldCharType="begin"/g) ?? []).length;
+    } finally { s.close(); }
+  });
+}
+
+// Keys that change nothing on the page, beside a merge-built link atom directly followed by another atom.
+for (const [keys, text] of [
+  [['ArrowRight', 'Delete'], 'ArrowRight, Delete'],
+  [['ArrowRight', 'ArrowRight', 'Backspace'], 'ArrowRight twice, Backspace'],
+] as const) {
+  test(`${text} beside a merge-built link atom leaves the next atom as it was`, async ({ page }) => {
+    await open(page, mergedLink + ifB);
+    await caret(page, 'before');
+    for (const key of keys) await page.keyboard.press(key);
+    expect(await saved(page)).toEqual({ text: 'Lead #mergedVisit1b tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead Visitb tail');
+    expect((await outsideFields(page)).text).toBe('Lead  tail');
+    expect(await fieldCount(page)).toBe(4);
+  });
+}
+
+// The typed character may be lost, as the caret ends inside the next atom, which takes no text: only the atom is the
+// subject here.
+test('ArrowRight, Shift+ArrowRight and a typed character beside a merge-built link atom leave the next atom as it was',
+  async ({ page }) => {
+    await open(page, mergedLink + ifB);
+    await caret(page, 'before');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.type('x');
+    const { text, failures } = await saved(page);
+    expect(failures).toEqual([]);
+    expect(text).toMatch(/^Lead #mergedVisitx?1b tail$/);
+    expect(await shownText(page)).toMatch(/^Lead Visitx?b tail$/);
+    expect((await outsideFields(page)).text).toMatch(/^Lead x? tail$/);
+    expect(await fieldCount(page)).toBe(4);
+  });
+
+test('typing beside a merge-built link atom, an atom that shows nothing and another such link keeps all three fields',
+  async ({ page }) => {
+    await open(page, mergedLink + showsNothing + mergedLink);
+    await caret(page, 'before');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.type('x');
+    expect(await saved(page)).toEqual({ text: 'Lead #mergedVisitxDr#mergedVisit tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead VisitxVisit tail');
+    expect((await outsideFields(page)).text).toBe('Lead x tail');
+    expect(await fieldCount(page)).toBe(6);
+  });
+
+// The same, with the element replacements made by the test, as Chromium makes them: an atom's element swapped for a
+// copy of itself, and an atom the user removed.
+type Edit = { replace?: readonly number[]; remove?: readonly number[] };
+async function editAtoms(page: Page, { replace = [], remove = [] }: Edit) {
+  await page.evaluate(({ replace, remove }) => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const atoms = Array.from(block.querySelectorAll<HTMLElement>('[data-field="atom"]'));
+    for (const i of replace) atoms[i].replaceWith(atoms[i].cloneNode(true));
+    for (const i of remove) atoms[i].remove();
+  }, { replace, remove });
+}
+
+const ifC = field(code(' IF ') + field(code(' PAGE '), run('2')) + code(' &gt; 1 "c" "d" '), run('d'));
+for (const [name, content, edit, expected, shown] of [
+  ['every atom re-created', mergedLink + ifB + ifC, { replace: [0, 1, 2] }, 'Lead #mergedVisit1b2d tail', 'Lead Visitbd tail'],
+  ['one atom removed and the next re-created', mergedLink + ifB + ifC, { remove: [0], replace: [1] }, 'Lead 1b2d tail', 'Lead bd tail'],
+  ['one atom re-created and the next removed', mergedLink + ifB + ifC, { replace: [0], remove: [1] }, 'Lead #mergedVisit2d tail', 'Lead Visitd tail'],
+  ['the middle atom removed, its neighbours re-created', mergedLink + ifB + ifC, { replace: [0, 2], remove: [1] }, 'Lead #mergedVisit2d tail', 'Lead Visitd tail'],
+] as const) {
+  test(`atoms matched by what they are: ${name}`, async ({ page }) => {
+    await open(page, content);
+    await editAtoms(page, edit);
+    expect(await saved(page)).toEqual({ text: expected, failures: [] });
+    expect(await shownText(page)).toBe(shown);
+    expect((await outsideFields(page)).text).toBe('Lead  tail');
+  });
+}
+
+// Two atoms alike with text between them, one removed and the other re-created: the one that is gone is the one the edit
+// removed, not the first in the block, or the survivor's text would be rewritten.
+for (const [name, edit, expected, shown, outside] of [
+  ['the first removed, the second re-created', { remove: [0], replace: [1] }, 'Lead x1b tail', 'Lead xb tail', 'Lead x tail'],
+  ['the second removed, the first re-created', { remove: [1], replace: [0] }, 'Lead 1bx tail', 'Lead bx tail', 'Lead x tail'],
+] as const) {
+  test(`two atoms alike with text between them, ${name}`, async ({ page }) => {
+    await open(page, ifB + run('x') + ifB);
+    await editAtoms(page, edit);
+    expect(await saved(page)).toEqual({ text: expected, failures: [] });
+    expect(await shownText(page)).toBe(shown);
+    expect((await outsideFields(page)).text).toBe(outside);
+  });
+}
+
+// Text typed before an atom that counts as it begins, and the atom re-created: the text stays outside the field.
+test('typing before an atom whose counted text begins with the typed character, the atom re-created', async ({ page }) => {
+  await open(page, ifB);
+  await caret(page, 'before');
+  await page.keyboard.type('1');
+  await editAtoms(page, { replace: [0] });
+  expect(await saved(page)).toEqual({ text: 'Lead 11b tail', failures: [] });
+  expect(await shownText(page)).toBe('Lead 1b tail');
+  expect((await outsideFields(page)).text).toBe('Lead 1 tail');
+});
+
+// Two atoms alike, one removed: whichever the engine takes out, the other stays a field with its text untouched.
+for (const [name, edit] of [
+  ['the first removed', { remove: [0] }],
+  ['the second removed', { remove: [1] }],
+  ['the first removed, the second re-created', { remove: [0], replace: [1] }],
+  ['the second removed, the first re-created', { remove: [1], replace: [0] }],
+] as const) {
+  test(`two atoms alike, ${name}`, async ({ page }) => {
+    await open(page, ifB + ifB);
+    await editAtoms(page, edit);
+    expect(await saved(page)).toEqual({ text: 'Lead 1b tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead b tail');
+    expect((await outsideFields(page)).text).toBe('Lead  tail');
+  });
+}
+
+// Issue #1887, second part: a paragraph that shows nothing but fields renders one placeholder space the session does not
+// hold, and a field inside a rendered tracked deletion is not part of what the paragraph holds. Typing there was refused
+// as an edit past the end of the paragraph's text.
+async function openParagraph(page: Page, content: string, options: Record<string, unknown>) {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(({ content, options }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e), ...options });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, { content, options });
+}
+
+/** Click-equivalent: the caret at the end of the paragraph, then type. */
+async function typeAtEnd(page: Page, typed: string) {
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  });
+  await page.keyboard.type(typed);
+}
+
+/** The saved paragraph's XML. */
+async function savedXml(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return s.raw.getXml(Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!) as string;
+    } finally { s.close(); }
+  });
+}
+
+test('typing in a paragraph whose only content is a tracked-deleted page field (page view)', async ({ page }) => {
+  const del = (inner: string) => `<w:r>${inner}</w:r>`;
+  await openParagraph(page, '<w:del w:id="9" w:author="Author" w:date="2026-01-01T00:00:00Z">'
+    + del('<w:fldChar w:fldCharType="begin"/>') + del('<w:delInstrText xml:space="preserve"> PAGE </w:delInstrText>')
+    + del('<w:fldChar w:fldCharType="separate"/>') + del('<w:delText>123456789</w:delText>')
+    + del('<w:fldChar w:fldCharType="end"/>') + '</w:del>',
+  { paginated: true, trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' });
+  // The shape under test: a field the editor renders inside a tracked deletion, and nothing else in the paragraph.
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field]').length)).toBe(1);
+  expect(await page.evaluate(() => !!(window as any).block().querySelector('del[class*="-del"] [data-field]'))).toBe(true);
+  await typeAtEnd(page, 'x');
+  expect(await saved(page)).toEqual({ text: 'x', failures: [] });
+  // The deleted field is still there, deleted, and the typed text is not part of it.
+  expect(await savedXml(page)).toMatch(/<w:delInstrText[^>]*> PAGE <\/w:delInstrText>/);
+  expect((await outsideFields(page)).text).toBe('x');
+});
+
+for (const [name, content, options, text, shown] of [
+  ['an atom whose result is empty', showsNothing, {}, 'Drx', 'x'],
+  ['an atom whose result is empty (page view)', showsNothing, { paginated: true }, 'Drx', 'x'],
+  ['a page field with an empty result (page view)', field(code(' PAGE '), ''), { paginated: true }, 'x', 'x'],
+] as const) {
+  test(`typing at the end of a paragraph that shows only ${name}`, async ({ page }) => {
+    await openParagraph(page, content, options);
+    expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field]').length)).toBe(1);
+    await typeAtEnd(page, 'x');
+    expect(await saved(page)).toEqual({ text, failures: [] });
+    expect(await shownText(page)).toBe(shown);
+    expect(await fieldCount(page)).toBeGreaterThan(0);
+  });
+}
+
+test('typing at the start of a paragraph that shows only an atom whose result is empty', async ({ page }) => {
+  await openParagraph(page, showsNothing, {});
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToStart();
+  });
+  await page.keyboard.type('x');
+  expect(await saved(page)).toEqual({ text: 'xDr', failures: [] });
+  expect(await shownText(page)).toBe('x');
+  expect((await outsideFields(page)).text).toBe('x');
+});
+
+test('typing at the end of a paragraph that shows an atom\'s empty result and a letter', async ({ page }) => {
+  await openParagraph(page, showsNothing + run('a'), {});
+  await typeAtEnd(page, 'x');
+  expect(await saved(page)).toEqual({ text: 'Drax', failures: [] });
+  expect(await shownText(page)).toBe('ax');
+});
+
+for (const tracked of [false, true]) {
+  test(`Backspace at the end of a paragraph that shows only an atom whose result is empty changes nothing${tracked ? ' (tracked)' : ''}`,
+    async ({ page }) => {
+      await openParagraph(page, showsNothing, tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {});
+      await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        block.focus();
+        window.getSelection()!.selectAllChildren(block);
+        window.getSelection()!.collapseToEnd();
+      });
+      await page.keyboard.press('Backspace');
+      expect(await saved(page)).toEqual({ text: 'Dr', failures: [] });
+      // The placeholder was never the document's, so taking it out is no edit, not even a tracked one.
+      expect(await savedXml(page)).not.toMatch(/<w:(ins|del) /);
+    });
+}
+
+// A space the document holds after an atom that shows nothing is text, not the placeholder: typing after it goes after it.
+test('typing after a real space that follows an atom whose result is empty', async ({ page }) => {
+  await openParagraph(page, showsNothing + run(' '), {});
+  await typeAtEnd(page, 'x');
+  expect(await saved(page)).toEqual({ text: 'Dr x', failures: [] });
+});

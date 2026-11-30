@@ -1056,14 +1056,53 @@ function pasteFieldsAsShown(ev: InputEvent): void {
  *  length]. Kept off the DOM, so the block's markup is only the render's (an in-place image repaint compares it). */
 const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]>();
 
+/** The outermost fields of `el` that are part of its text. A field inside generated chrome, such as a rendered tracked
+ *  deletion, is not: the committed text leaves it out. */
+function liveFields(el: HTMLElement): HTMLElement[] {
+  return Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
+    .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field));
+}
+
+/** Where `field`'s counted text starts in `el`'s text, without the converter's direction marks. */
+function fieldOffset(el: HTMLElement, field: HTMLElement): number {
+  return contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field));
+}
+
 /** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
 function markCommitted(el: HTMLElement): void {
   el.dataset.committedText = blockContentText(el);
-  committedFields.set(el, Array.from(el.querySelectorAll<HTMLElement>("[data-field]"))
-    // A field inside generated chrome, such as a rendered tracked deletion, is not in the committed text.
-    .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field))
-    .map((field) => [field, contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field)),
-      stripBidi(fieldText(field)).length]));
+  committedFields.set(el, liveFields(el).map((field) => [field, fieldOffset(el, field), stripBidi(fieldText(field)).length]));
+}
+
+/** What a field is apart from its element: its kind, type and counted text. */
+const fieldKey = (field: HTMLElement): string =>
+  JSON.stringify([field.dataset.field, field.dataset.fieldType, stripBidi(fieldText(field))]);
+
+/**
+ * The recorded fields (`committed`, with `old` the text they were recorded in) that the edit left in `el`, whose text is
+ * now `next`. Chromium sometimes swaps an atom's element for a copy of it during a key press that changes nothing, so an
+ * atom is not told by its element alone (issue #1887). A recorded field is still there when its element is, else when an
+ * element no recorded field accounts for has its kind, type and counted text and sits where the text before it or after
+ * it is as it was: the edit is one span of the text, and a field it leaves alone is not in it. Nothing in the editor makes
+ * a field (a paste is the clipboard's text), so such an element is a copy of a recorded one. Of several recorded
+ * fields that are alike, the position picks the one the copy is, and the others are the ones the edit removed.
+ */
+function survivingFields(el: HTMLElement, committed: [HTMLElement, number, number][], old: string, next: string): Set<HTMLElement> {
+  const alive = new Set(committed.map(([field]) => field).filter((field) => el.contains(field)));
+  const copies = liveFields(el).filter((field) => !alive.has(field));
+  for (const [field, at, n] of committed) {
+    if (alive.has(field)) continue;
+    const key = fieldKey(field);
+    const asItWas = (copy: HTMLElement) => {
+      const to = fieldOffset(el, copy);
+      return old.slice(0, at) === next.slice(0, to) || old.slice(at + n) === next.slice(to + n);
+    };
+    const copy = copies.find((candidate) => fieldKey(candidate) === key && asItWas(candidate));
+    if (!copy) continue;
+    alive.add(field);
+    copies.splice(copies.indexOf(copy), 1);
+  }
+  return alive;
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -3678,15 +3717,17 @@ export class DocxEditor {
     const next = blockContentText(el).replace(/\u00a0$/, " ");
     // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
     const fields = committedFields.get(el) ?? [];
-    const gone = fields.filter(([field]) => !el.contains(field));
+    const alive = survivingFields(el, fields, old, next);
+    const gone = fields.filter(([field]) => !alive.has(field));
     if (old === next && !gone.length) return null;
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
     // field in a tool-generated footer): that is content, and the span path below keeps it
-    // while inserting the typed text beside it. An empty split head likewise needs a span
+    // while inserting the typed text beside it. A field inside a rendered tracked deletion is
+    // not the paragraph's content (issue #1887). An empty split head likewise needs a span
     // insertion so the authored break and the content on later pages survive.
-    if (trimSpaces(old).length === 0 && !el.querySelector("[data-field]")
+    if (trimSpaces(old).length === 0 && !liveFields(el).length
       && el.dataset.docxSplitParagraph !== "true") {
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
@@ -3732,12 +3773,22 @@ export class DocxEditor {
     let len = old.length - p - s;
     let middle = next.slice(p, next.length - s);
 
-    const fits = (from: number) => fields.every(([field, at, n]) => !el.contains(field) ? from <= at && from + len >= at + n
+    // A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
+    // (issue #1887). Text typed after the placeholder replaces it as far as the diff goes: the session has no character
+    // there to replace, and the placeholder is not typed text. The session's own text says whether it is there.
+    const end = old.length - 1;
+    if (fields.length && start + len > end && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1)) {
+      if (start === end && len === 1) middle = middle.replace(/^[\u00a0 ]/, "");
+      start = Math.min(start, end);
+      len = end - start;
+    }
+
+    const fits = (from: number) => fields.every(([field, at, n]) => !alive.has(field) ? from <= at && from + len >= at + n
       : len === 0 ? !(from > at && from < at + n) : from + len <= at || from >= at + n);
     for (const [field, at, n] of fields) {
       const partly = len === 0 ? start > at && start < at + n
         : start < at + n && start + len > at && !(start <= at && start + len >= at + n);
-      if (!el.contains(field) || !partly) continue;
+      if (!alive.has(field) || !partly) continue;
       const edge = [at - len, at + n].find((edge) => edge >= 0 && fits(edge)
         && old.slice(0, edge) + next.slice(edge, edge + middle.length) + old.slice(edge + len) === next);
       const from = edge ?? Math.min(start, at), to = edge === undefined ? Math.max(start + len, at + n) : edge + len;
