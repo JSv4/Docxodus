@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [17.1.0] - 2026-11-30
+
 ### Added
 
 - Word's Update Field (F9): `UpdateFields` builds tables of contents again from the headings (`\o` levels, `\h` hyperlinks; each entry a `TOC n` paragraph with the heading's number and text, a tab and a `PAGEREF` to a hidden `_Toc` bookmark on the heading), gives `REF` fields their bookmark's current text or number (`\r`, `\n`, `\w`, `\t`, `\p`), `PAGEREF` fields the page from `UpdateFieldsOptions.Pages` (keyed by anchor id or unid; the caller's pagination) and numbers `SEQ` fields again. A field it cannot work out exactly keeps its result (a locked field, a table of figures or authorities, a switch it does not know, a result holding tracked changes or comments), and `w:updateFields` is cleared from settings only when no field is left that needs Word. `Range` limits it to the fields that start in those paragraphs; without it every field in the body is updated. `TablesOfContentsOnly` is Word's Update Table. One undo step, none when nothing changes; refused while changes are tracked. The `TOC Heading` style it adds turns Heading 1's numbering off. On the .NET API, WASM, npm (`updateFields`), Python (`update_fields`), the stdio host (`update_fields`) and MCP (`docxodus_edit` action `update_fields`).
