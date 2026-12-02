@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Undo after typing in a table cell or a note now puts the old text back on screen (`DocxEditor`). Committing a cell's paragraph re-rendered that paragraph alone, so the table's render signature still described the cell as it was before the edit; Undo gave the session that content back, the reconciler's diff matched the stale signature, and the typed text stayed on the page while the document no longer held it. A text commit now drops the signatures of the block and of every table or note around it (each piece of one split across pages), so the next repaint renders them again.
+
 ## [17.1.0] - 2026-11-30
 
 ### Added

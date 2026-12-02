@@ -108,6 +108,29 @@ test.describe('DocxEditor — incremental structural reconcile', () => {
     expect(afterReconcile).toBe(afterRemount);
   });
 
+  // Typing in a table cell commits the cell's paragraph alone: the table's content signature still
+  // describes the cell before it. Undo gives the session that content back, so the diff matched the stale signature and
+  // the typing stayed on the page.
+  test('undo of typing in a stamped table cell repaints the cell', async ({ page }) => {
+    await buildParagraphs(page, ['AAA', 'BBB']);
+    await focusBlock(page, 0);
+    await page.evaluate(() => (window as any).__rec.editor.insertTable(2, 2));
+    await page.evaluate(() => (window as any).__rec.editor['remount']()); // every unit stamped
+    expect(await page.evaluate(() => !!(window as any).__rec.container.querySelector('table[data-render-sig]'))).toBe(true);
+    await page.evaluate(() => {
+      const cell = (window as any).__rec.container.querySelector('table td p[contenteditable="true"]') as HTMLElement;
+      cell.focus();
+      cell.textContent = 'Typed in a cell';
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      cell.blur();
+    });
+    const cellText = () => page.evaluate(() =>
+      ((window as any).__rec.container.querySelector('table td p[contenteditable="true"]') as HTMLElement).textContent);
+    expect(await cellText()).toBe('Typed in a cell');
+    await page.evaluate(() => (window as any).__rec.editor.undo());
+    expect((await cellText())?.trim()).toBe(''); // (an empty cell shows its placeholder space)
+  });
+
   test('redo restores the table incrementally', async ({ page }) => {
     await buildParagraphs(page, ['AAA', 'BBB']);
     await focusBlock(page, 0);
