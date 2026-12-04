@@ -9,9 +9,10 @@ namespace Docxodus.Tests;
 
 /// <summary>Text edits at a complex field's edges (issue #1886). Text inserted at a field's edge lands on that edge even
 /// when the field's begin character shares a run with the text before it, or its end character with the text after it,
-/// as generated documents often write them. An edit whose span covers a field's whole text takes the whole field, its
-/// code and field characters included, as deleting a field's whole result does in Word; left behind, the empty field
-/// would show its result again at the next field update.</summary>
+/// as generated documents often write them. An edit that takes all of a field's text (a deletion, or a replacement whose
+/// text goes before the field) takes the whole field, its code and field characters included; left behind, the empty
+/// field would show its result again at the next field update. A replacement written into a field's result keeps the
+/// field, and a form field is never taken.</summary>
 public class DocxSessionFieldEdgeTests
 {
     private static string Run(string text) => $"<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>";
@@ -32,10 +33,15 @@ public class DocxSessionFieldEdgeTests
             "#harborDock", "Dock"),
     };
 
-    public static TheoryData<string, bool> FieldsTracked()
+    public static TheoryData<string, bool> FieldsTracked() => Tracked(Fields.Select(f => f.Name));
+
+    /// <summary>The fields whose text starts in their code: a replacement of their text goes before them.</summary>
+    public static TheoryData<string, bool> CodeFieldsTracked() => Tracked(new[] { "IF", "HYPERLINK" });
+
+    private static TheoryData<string, bool> Tracked(System.Collections.Generic.IEnumerable<string> names)
     {
         var data = new TheoryData<string, bool>();
-        foreach (var (name, _, _, _) in Fields)
+        foreach (var name in names)
         {
             data.Add(name, false);
             data.Add(name, true);
@@ -162,8 +168,8 @@ public class DocxSessionFieldEdgeTests
     }
 
     [Theory]
-    [MemberData(nameof(FieldsTracked))]
-    public void ReplacingAFieldsWholeText_PutsTheTextWhereTheFieldWas(string name, bool tracked)
+    [MemberData(nameof(CodeFieldsTracked))]
+    public void ReplacingAFieldsWholeTextFromItsCode_PutsTheTextWhereTheFieldWas(string name, bool tracked)
     {
         var (xml, counted, shown) = FieldNamed(name);
         using var session = Open(Paragraph(xml, "apart"), tracked);
@@ -186,6 +192,135 @@ public class DocxSessionFieldEdgeTests
         Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Ga".Length, "te ".Length + counted.Length + " w".Length, "").Success);
 
         Assert.Equal(("Gaide", 0), View(session.Save()));
+    }
+
+    // A replacement written into a field's result is the field's new result, and the field stays: a page number, a link's
+    // display text, a form field's value, each of several fields alike in one replacement.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacingAFieldsResult_KeepsTheField(bool tracked)
+    {
+        using var session = Open(Run("A ") + Field(Code(" PAGE "), Run("7")) + Run(" and ") + Field(Code(" PAGE "), Run("7")) + Run(" z"), tracked);
+        foreach (var at in new[] { "A 7 and ".Length, "A ".Length })
+            Assert.True(session.ReplaceTextAtSpan(Anchor(session), at, 1, "8").Success);
+        Assert.Equal(("A 8 and 8 z", 2), View(session.Save()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacingALinksDisplayText_KeepsTheLink(bool tracked)
+    {
+        var link = Field(Code(" HYPERLINK \"https://example.test/quay\" "), Run("Dock"));
+        using var session = Open(Run("See ") + link + Run(" now"), tracked);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "See ".Length, "Dock".Length, "Pier").Success);
+        var accepted = RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", session.Save()));
+        var html = WmlToHtmlConverter.ConvertToHtml(accepted, new WmlToHtmlConverterSettings());
+        Assert.Equal("Pier", Assert.Single(html.Descendants(Xhtml.a)).Value);
+    }
+
+    private const string FormText = "<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"Name\"/><w:enabled/>"
+        + "<w:textInput/></w:ffData></w:fldChar></w:r>";
+
+    [Theory]
+    [InlineData("Ann")]
+    [InlineData("")]
+    public void FillingOrClearingAFormField_KeepsTheFormField(string value)
+    {
+        var blank = "\u2002\u2002\u2002\u2002\u2002";
+        using var session = Open(Run("Name: ") + FormText + Code(" FORMTEXT ") + Char("separate") + Run(blank) + Char("end") + Run(" end"),
+            tracked: false);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Name: ".Length, blank.Length, value).Success);
+        var body = Body(session.Save());
+        Assert.Single(body.Descendants(W.ffData));
+        Assert.Equal(2, body.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) != "separate"));
+        Assert.Equal($"Name: {value} end", session.GetAnchorInfo(Anchor(session))!.VisibleText);
+    }
+
+    // What an edit leaves of a field's result other than text, a comment or note reference, stays where it was.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeletingAFieldsText_KeepsAReferenceInItsResult(bool tracked)
+    {
+        using var session = Open(Paragraph(Field(Code(" PAGE "), Run("78")), "apart"), tracked);
+        Assert.True(session.AddComment(Anchor(session), new CharSpan(5, 1), "Rev", "Check the page.").Success);
+        Assert.True(session.InsertFootnote(Anchor(session), 6, "A note.").Success);
+        var before = session.Save();
+
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), 5, 2, "").Success);
+
+        var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", session.Save())).DocumentByteArray);
+        Assert.Single(body.Descendants(W.commentReference));
+        Assert.Single(body.Descendants(W.footnoteReference));
+        Assert.Empty(body.Descendants(W.fldChar));
+        if (tracked)
+            DocxBackendReconciliationTests.NoNewValidationErrors(before, session.Save());
+    }
+
+    // A field nested in the code of a field begun in an earlier paragraph is part of that code, edited in place.
+    [Fact]
+    public void AFieldInTheCodeOfAFieldBegunEarlier_IsEditedInPlace()
+    {
+        var ns = $"xmlns:w=\"{W.w}\"";
+        var paragraphs = $"<w:p>{Run("K: ")}{Char("begin")}{Code(" IF ")}</w:p>"
+            + $"<w:p>{Field(Code(" MERGEFIELD Name "), Run("Ann"))}{Code(" = \"\" \"none\" \"some\" ")}</w:p>"
+            + $"<w:p>{Char("separate")}{Run("some")}{Char("end")}{Run(" tail")}</w:p>";
+        using var stream = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.PutXDocument(XDocument.Parse($"<w:document {ns}><w:body>{paragraphs}<w:sectPr/></w:body></w:document>"));
+            main.AddNewPart<StyleDefinitionsPart>().PutXDocument(XDocument.Parse($"<w:styles {ns}/>"));
+            main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings {ns}/>"));
+        }
+        using var session = new DocxSession(stream.ToArray(), new DocxSessionSettings());
+        var second = session.ListBlocks().Body.ElementAt(1).Id;
+
+        Assert.True(session.ReplaceTextAtSpan(second, 0, "Ann".Length, "Bo").Success);
+
+        var p = Body(session.Save()).Elements(W.p).ElementAt(1);
+        Assert.Equal(2, p.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) != "separate"));
+        Assert.Contains(p.Descendants(W.instrText), t => t.Value.Contains("MERGEFIELD"));
+        Assert.Equal("Bo", session.GetAnchorInfo(second)!.VisibleText);
+    }
+
+    // "Page X of Y" as generated documents write it: the end of PAGE, the text between and the begin of NUMPAGES in one
+    // run. Text typed at each edge lands on that edge.
+    [Theory]
+    [InlineData(5, "Page X7 of 9 total")]
+    [InlineData(6, "Page 7X of 9 total")]
+    [InlineData(10, "Page 7 of X9 total")]
+    [InlineData(11, "Page 7 of 9X total")]
+    public void TextTypedAtTheEdgesOfPageXofYInSharedRuns_GoesOnThatEdge(int at, string expected)
+    {
+        var xml = "<w:r><w:t xml:space=\"preserve\">Page </w:t><w:fldChar w:fldCharType=\"begin\"/></w:r>" + Code(" PAGE ")
+            + Char("separate") + Run("7")
+            + "<w:r><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> of </w:t><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+            + Code(" NUMPAGES ") + Char("separate") + Run("9")
+            + "<w:r><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> total</w:t></w:r>";
+        using var session = Open(xml, tracked: false);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), at, 0, "X").Success);
+        Assert.Equal((expected, 2), View(session.Save()));
+        // In a field's result the text would show the same until the next update replaced it: it must be outside both.
+        int depth = 0;
+        foreach (var e in Body(session.Save()).Descendants().Where(e => e.Name == W.fldChar || e.Name == W.t))
+        {
+            if (e.Name == W.t && e.Value.Contains('X')) Assert.Equal(0, depth);
+            else if ((string?)e.Attribute(W.fldCharType) == "begin") depth++;
+            else if ((string?)e.Attribute(W.fldCharType) == "end") depth--;
+        }
+    }
+
+    // A simple field whose text an untracked deletion takes goes whole, as a complex one does.
+    [Fact]
+    public void DeletingASimpleFieldsText_RemovesTheSimpleField()
+    {
+        using var session = Open(Run("Gate ") + "<w:fldSimple w:instr=\" PAGE \">" + Run("7") + "</w:fldSimple>" + Run(" wide"), tracked: false);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 1, "").Success);
+        Assert.Empty(Body(session.Save()).Descendants(W.fldSimple));
+        Assert.Equal("Gate  wide", session.GetAnchorInfo(Anchor(session))!.VisibleText);
     }
 
     // Controls: an edit that leaves some of a field's text keeps the field, and a span wholly inside a field's code, which

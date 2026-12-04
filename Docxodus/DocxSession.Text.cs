@@ -378,12 +378,14 @@ public sealed partial class DocxSession
             matches.Add(synthetic);
         }
 
-        // An edit over a field's whole text takes the whole field, code and field characters too, as deleting a field's
-        // whole result does in Word; left empty, the field would show its result again at the next update (issue #1886).
-        // Text replacing it goes where it was. Fields are named by position among the paragraph's field characters, which
-        // the edit does not change.
-        var wholeFields = spans.Where(s => s.Length > 0).SelectMany(s => WholeFieldsIn(element, s.Start, s.Length))
-            .Distinct().ToList();
+        // An edit that takes all of a field's text takes the whole field, code and field characters too; left empty, the
+        // field would show its result again at the next update (issue #1886). Fields are named by position among the
+        // paragraph's field characters, which the edit does not change.
+        var wholeFields = spans.Where(s => s.Length > 0)
+            .SelectMany(s => WholeFieldsIn(element, s.Start, s.Length, replace.Length > 0)).Distinct().ToList();
+        bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
+        var wholeSimpleFields = tracked ? new List<int>() : spans.Where(s => s.Length > 0)
+            .SelectMany(s => WholeSimpleFieldsIn(element, s.Start, s.Length, replace.Length > 0)).Distinct().ToList();
 
         _history.RecordPreOp(TakeSnapshot());
         try
@@ -396,15 +398,14 @@ public sealed partial class DocxSession
                         match,
                         replace,
                         _revisionAuthor ?? "docxodus",
-                        revisionDate,
-                        wholeFields)
-                    : ApplyFragmentReplacement(element, match, replace, wholeFields);
+                        revisionDate)
+                    : ApplyFragmentReplacement(element, match, replace);
                 if (moved is not null)
                     placedAt = Internal.RunTextMap.Build(element).Segments.First(s => ReferenceEquals(s.Run, moved)).StartOffsetInBlock;
             }
             if (wholeFields.Count > 0)
-                RemoveWholeFields(element, wholeFields, _trackedChanges == TrackedChangeMode.RenderInline
-                    ? new RevisionStamp(_revisionAuthor ?? "docxodus", revisionDate) : null);
+                RemoveWholeFields(element, wholeFields, tracked ? new RevisionStamp(_revisionAuthor ?? "docxodus", revisionDate) : null);
+            RemoveWholeSimpleFields(element, wholeSimpleFields);
             InvalidateProjectionCache();
             return new EditResult
             {
@@ -514,11 +515,13 @@ public sealed partial class DocxSession
                 cutAt = pastText;
             else
             {
-                after = FieldEndRunOrSelf(StepOutOfContainersAtEnd(after, element));
-                if (!ReferenceEquals(after, afterBeforeFieldStep) && after.Name == W.r
-                    && after.Element(W.fldChar)?.ElementsAfterSelf().FirstOrDefault() is { } pastEnd
-                    && OutsideEveryField(pastEnd))
-                    cutAt = pastEnd;
+                after = StepOutOfContainersAtEnd(after, element);
+                if (FieldEndAfter(after) is { } closes)
+                {
+                    after = closes.Parent!;
+                    if (closes.ElementsAfterSelf().FirstOrDefault() is { } pastEnd && OutsideEveryField(pastEnd))
+                        cutAt = pastEnd;
+                }
             }
         }
         if (before is not null)
@@ -528,10 +531,13 @@ public sealed partial class DocxSession
                 cutAt = text;
             else
             {
-                before = FieldBeginRunOrSelf(StepOutOfContainersAtStart(before, element));
-                if (!ReferenceEquals(before, beforeBeforeFieldStep) && before.Name == W.r
-                    && before.Element(W.fldChar) is { } begins && begins.ElementsBeforeSelf().Any(e => e.Name != W.rPr))
-                    cutAt = begins;
+                before = StepOutOfContainersAtStart(before, element);
+                if (FieldBeginBefore(before) is { } opens)
+                {
+                    before = opens.Parent!;
+                    if (opens.ElementsBeforeSelf().Any(e => e.Name != W.rPr))
+                        cutAt = opens;
+                }
             }
         }
         // A move destination is atomic, as in SplitParagraph: text cannot go strictly inside one
@@ -754,28 +760,33 @@ public sealed partial class DocxSession
         return depth == 0;
     }
 
-    /// <summary>If <paramref name="run"/> sits inside a complex field (between a <c>begin</c> and
-    /// its <c>end</c> <c>w:fldChar</c> among its siblings), the field's <c>end</c> run; else the run.</summary>
-    private static XElement FieldEndRunOrSelf(XElement run)
+    /// <summary>If the end of <paramref name="run"/>'s text sits inside a complex field (between a <c>begin</c> and its
+    /// <c>end</c> <c>w:fldChar</c> among its siblings), the <c>end</c> character that closes the outermost such field;
+    /// else null. Every field character of a run counts, in order: a run can hold several (issue #1886), as in a generated
+    /// "Page X of Y" whose <c>&lt;w:fldChar end/&gt;&lt;w:t&gt; of &lt;/w:t&gt;&lt;w:fldChar begin/&gt;</c> is one run.</summary>
+    private static XElement? FieldEndAfter(XElement run)
     {
+        var lastText = run.Elements().LastOrDefault(HoldsText);
         int depth = 0;
-        foreach (var sibling in run.ElementsBeforeSelf(W.r))
+        void Count(XElement mark)
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "begin") depth++;
             else if (kind == "end" && depth > 0) depth--;
         }
-        var self = (string?)run.Element(W.fldChar)?.Attribute(W.fldCharType);
-        if (self == "begin") depth++;
-        else if (self == "end" && depth > 0) depth--;
-        if (depth == 0) return run;
-        foreach (var sibling in run.ElementsAfterSelf(W.r))
+        foreach (var mark in run.ElementsBeforeSelf(W.r).SelectMany(r => r.Elements(W.fldChar)))
+            Count(mark);
+        foreach (var mark in run.Elements(W.fldChar).Where(m => lastText is null || m.IsBefore(lastText)))
+            Count(mark);
+        if (depth == 0) return null;
+        foreach (var mark in run.Elements(W.fldChar).Where(m => lastText is not null && m.IsAfter(lastText))
+            .Concat(run.ElementsAfterSelf(W.r).SelectMany(r => r.Elements(W.fldChar))))
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "begin") depth++;
-            else if (kind == "end" && --depth == 0) return sibling;
+            else if (kind == "end" && --depth == 0) return mark;
         }
-        return run;
+        return null;
     }
 
     /// <summary>Range markers and proofing marks — siblings that do not make a run anything but
@@ -809,28 +820,31 @@ public sealed partial class DocxSession
         return node;
     }
 
-    /// <summary>The mirror of <see cref="FieldEndRunOrSelf"/>: the field's <c>begin</c> run when
-    /// <paramref name="run"/> sits inside one, else the run.</summary>
-    private static XElement FieldBeginRunOrSelf(XElement run)
+    /// <summary>The mirror of <see cref="FieldEndAfter"/>: if the start of <paramref name="run"/>'s text sits inside a
+    /// complex field, the <c>begin</c> character that opens the outermost such field; else null.</summary>
+    private static XElement? FieldBeginBefore(XElement run)
     {
+        var firstText = run.Elements().FirstOrDefault(HoldsText);
         int depth = 0;
-        foreach (var sibling in run.ElementsAfterSelf(W.r))
+        void Count(XElement mark)
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "end") depth++;
             else if (kind == "begin" && depth > 0) depth--;
         }
-        var self = (string?)run.Element(W.fldChar)?.Attribute(W.fldCharType);
-        if (self == "end") depth++;
-        else if (self == "begin" && depth > 0) depth--;
-        if (depth == 0) return run;
-        foreach (var sibling in run.ElementsBeforeSelf(W.r).Reverse())
+        foreach (var mark in run.ElementsAfterSelf(W.r).SelectMany(r => r.Elements(W.fldChar)).Reverse())
+            Count(mark);
+        foreach (var mark in run.Elements(W.fldChar).Where(m => firstText is null || m.IsAfter(firstText)).Reverse())
+            Count(mark);
+        if (depth == 0) return null;
+        foreach (var mark in run.Elements(W.fldChar).Where(m => firstText is not null && m.IsBefore(firstText)).Reverse()
+            .Concat(run.ElementsBeforeSelf(W.r).Reverse().SelectMany(r => r.Elements(W.fldChar).Reverse())))
         {
-            var kind = (string?)sibling.Element(W.fldChar)?.Attribute(W.fldCharType);
+            var kind = (string?)mark.Attribute(W.fldCharType);
             if (kind == "end") depth++;
-            else if (kind == "begin" && --depth == 0) return sibling;
+            else if (kind == "begin" && --depth == 0) return mark;
         }
-        return run;
+        return null;
     }
 
     /// <summary>The field whose code (between its begin and separate characters) holds <paramref name="node"/> (a
@@ -891,26 +905,15 @@ public sealed partial class DocxSession
     /// first character to the text holding its last: a run can hold a field character between two texts, as a
     /// generated document's <c>&lt;w:fldChar separate/&gt;&lt;w:t&gt;some&lt;/w:t&gt;</c> puts a result in the run
     /// that ends the code.</summary>
-    /// <param name="wholeFields">Fields the edit takes whole (see <see cref="WholeFieldsIn"/>): a match starting in one
-    /// puts its text before the field's begin character, where the field was (issue #1886).</param>
     private static (XElement Mark, bool After)? OutsideFieldCode(XElement paragraph,
-        IReadOnlyDictionary<string, XElement> runsByUnid, TextMatch match, IReadOnlyList<(int Begin, int End)>? wholeFields)
+        IReadOnlyDictionary<string, XElement> runsByUnid, TextMatch match)
     {
         if (match.Fragments.Count == 0 || !runsByUnid.TryGetValue(match.Fragments[0].Unid, out var first)
             || !runsByUnid.TryGetValue(match.Fragments[^1].Unid, out var last))
             return null;
         var end = match.Fragments[^1].SpanInElement;
-        var firstText = TextAt(first, match.Fragments[0].SpanInElement.Start);
-        if (OutsideFieldCode(paragraph, firstText, TextAt(last, Math.Max(end.Start, end.Start + end.Length - 1))) is { } outside)
-            return outside;
-        if (wholeFields is { Count: > 0 })
-        {
-            var chars = paragraph.Descendants(W.fldChar).ToList();
-            foreach (var (begin, fieldEnd) in wholeFields)
-                if (chars[begin].IsBefore(firstText) && firstText.IsBefore(chars[fieldEnd]))
-                    return (chars[begin], false);
-        }
-        return null;
+        return OutsideFieldCode(paragraph, TextAt(first, match.Fragments[0].SpanInElement.Start),
+            TextAt(last, Math.Max(end.Start, end.Start + end.Length - 1)));
 
         // The text node holding a run's character at an offset (its last one, past them all).
         static XElement TextAt(XElement run, int offset)
@@ -947,13 +950,17 @@ public sealed partial class DocxSession
     }
 
     /// <summary>
-    /// The fields of <paramref name="paragraph"/> whose whole text lies in the span [<paramref name="start"/>,
-    /// <paramref name="start"/>+<paramref name="length"/>), outermost only, as the positions of their begin and end
-    /// characters among the paragraph's field characters. A field counts when it begins and ends in the paragraph, has
-    /// text, and is not in another field's code: a span wholly in a field's code (part of a merged address) is edited in
-    /// place (issue #1875).
+    /// The complex fields of <paramref name="paragraph"/> an edit of the span [<paramref name="start"/>,
+    /// <paramref name="start"/>+<paramref name="length"/>) takes whole, outermost only, as the positions of their begin
+    /// and end characters among the paragraph's field characters (issue #1886). An edit takes a field whole when the span
+    /// holds all of its text and the field keeps none of the edit's text: the edit is a deletion (not
+    /// <paramref name="replacing"/>), or its text goes before the field because the span starts before the field's text or
+    /// in its code (<see cref="OutsideFieldCode(XElement, XElement, XElement)"/>). A replacement written into a field's
+    /// result (a link's display text, a page number) keeps the field. The field must begin and end in the paragraph, and
+    /// not be in another field's code, so a span wholly in a field's code (part of a merged address) is edited in place
+    /// (issue #1875). A form field is never taken: its result is the form's value.
     /// </summary>
-    private static List<(int Begin, int End)> WholeFieldsIn(XElement paragraph, int start, int length)
+    private static List<(int Begin, int End)> WholeFieldsIn(XElement paragraph, int start, int length, bool replacing)
     {
         var chars = paragraph.Descendants(W.fldChar).ToList();
         var whole = new List<(int Begin, int End)>();
@@ -967,7 +974,7 @@ public sealed partial class DocxSession
                     switch ((string?)child.Attribute(W.fldCharType))
                     {
                         case "begin":
-                            open.Add(new FieldText(child, open.Exists(f => f.InCode)));
+                            open.Add(new FieldText(child, open.Exists(f => f.InCode) || CodeField(child) is not null));
                             break;
                         case "separate" when open.Count > 0:
                             open[^1].InCode = false;
@@ -975,7 +982,9 @@ public sealed partial class DocxSession
                         case "end" when open.Count > 0:
                             var field = open[^1];
                             open.RemoveAt(open.Count - 1);
-                            if (!field.InOthersCode && field.First >= start && field.First >= 0 && field.Last <= start + length)
+                            if (!field.InOthersCode && field.Begin.Element(W.ffData) is null && field.First >= 0
+                                && field.First >= start && field.Last <= start + length
+                                && (!replacing || start < field.First || field.FirstInCode))
                                 whole.Add((chars.IndexOf(field.Begin), chars.IndexOf(child)));
                             break;
                     }
@@ -985,7 +994,11 @@ public sealed partial class DocxSession
                 if (textLength == 0) continue;
                 foreach (var field in open)
                 {
-                    if (field.First < 0) field.First = offset;
+                    if (field.First < 0)
+                    {
+                        field.First = offset;
+                        field.FirstInCode = field.InCode;
+                    }
                     field.Last = offset + textLength;
                 }
                 offset += textLength;
@@ -1000,13 +1013,50 @@ public sealed partial class DocxSession
         public bool InOthersCode { get; } = inOthersCode;
         public bool InCode { get; set; } = true;
         public int First { get; set; } = -1;
+        public bool FirstInCode { get; set; }
         public int Last { get; set; } = -1;
     }
 
+    /// <summary>The simple fields (<c>w:fldSimple</c>) of <paramref name="paragraph"/> an edit of the span takes whole, by the rule of
+    /// <see cref="WholeFieldsIn"/>, as their positions among the paragraph's simple fields.</summary>
+    private static List<int> WholeSimpleFieldsIn(XElement paragraph, int start, int length, bool replacing)
+    {
+        var simple = paragraph.Descendants(W.fldSimple).ToList();
+        var span = new Dictionary<XElement, (int First, int Last)>();
+        int offset = 0;
+        foreach (var run in InlineRuns(paragraph))
+        {
+            int textLength = RunText(run).Length;
+            if (textLength > 0 && run.Ancestors(W.fldSimple).FirstOrDefault() is { } field)
+                span[field] = span.TryGetValue(field, out var seen) ? (seen.First, offset + textLength) : (offset, offset + textLength);
+            offset += textLength;
+        }
+        return span.Where(f => f.Value.First >= start && f.Value.Last <= start + length
+                && (!replacing || start < f.Value.First))
+            .Select(f => simple.IndexOf(f.Key)).ToList();
+    }
+
+    /// <summary>Remove each simple field of <paramref name="paragraph"/> named by its position among them (see
+    /// <see cref="WholeSimpleFieldsIn"/>) whose runs the edit has emptied; one still holding other content (a note
+    /// reference) stays.</summary>
+    private static void RemoveWholeSimpleFields(XElement paragraph, IReadOnlyList<int> fields)
+    {
+        var simple = paragraph.Descendants(W.fldSimple).ToList();
+        foreach (var field in fields.Select(i => simple[i]))
+            if (field.Elements().All(e => e.Name == W.r && IsFieldChrome(e)))
+                field.Remove();
+    }
+
+    /// <summary>A run holding nothing but field characters, field code and empty text: what is left of a field's runs once
+    /// an edit took its text.</summary>
+    private static bool IsFieldChrome(XElement run) => run.Elements().All(e => e.Name == W.rPr || e.Name == W.fldChar
+        || e.Name == W.instrText || e.Name == W.delInstrText || (e.Name == W.t && e.Value.Length == 0));
+
     /// <summary>Take out whole each field of <paramref name="paragraph"/> named by the positions of its begin and end
-    /// characters (see <see cref="WholeFieldsIn"/>): every run from the begin character to the end character goes, or
-    /// with <paramref name="stamp"/> is deleted as a tracked change, once a run holding text beside either character is
-    /// cut there so the text stays.</summary>
+    /// characters (see <see cref="WholeFieldsIn"/>): every run from the begin character to the end character that holds
+    /// only field characters and code (<see cref="IsFieldChrome"/>) goes, or with <paramref name="stamp"/> is deleted as a
+    /// tracked change, once a run holding text beside either character is cut there so the text stays. A run holding a
+    /// note or comment reference, a picture or other content stays where it was.</summary>
     private void RemoveWholeFields(XElement paragraph, IReadOnlyList<(int Begin, int End)> fields, RevisionStamp? stamp)
     {
         var chars = paragraph.Descendants(W.fldChar).ToList();
@@ -1018,7 +1068,8 @@ public sealed partial class DocxSession
             var story = begin.Ancestors(W.p).First();
             var runs = paragraph.Descendants(W.r).Where(r => ReferenceEquals(r.Ancestors(W.p).First(), story))
                 .SkipWhile(r => !ReferenceEquals(r, begin.Parent)).ToList();
-            foreach (var run in runs.Take(runs.IndexOf(end.Parent!) + 1))
+            // Only what is left of the field goes: a note or comment reference in its result stays in place.
+            foreach (var run in runs.Take(runs.IndexOf(end.Parent!) + 1).Where(IsFieldChrome))
             {
                 if (stamp is { } revision)
                 {
@@ -1339,9 +1390,7 @@ public sealed partial class DocxSession
     /// subsequent fragment's slice from its run (preserving each run's rPr).
     /// </summary>
     /// <returns>The run holding <paramref name="replace"/> when it went outside a field's code, else null.</returns>
-    /// <param name="wholeFields">The fields whose whole text the edit takes (see <see cref="WholeFieldsIn"/>).</param>
-    private XElement? ApplyFragmentReplacement(XElement blockElement, TextMatch match, string replace,
-        IReadOnlyList<(int Begin, int End)>? wholeFields = null)
+    private XElement? ApplyFragmentReplacement(XElement blockElement, TextMatch match, string replace)
     {
         if (match.Fragments.Count == 0) return null;
 
@@ -1356,8 +1405,7 @@ public sealed partial class DocxSession
 
         // Text replacing a span that starts in a field's code and reaches past it (an editor's field atom typed
         // over) would be code too: it goes in its own run outside the code (issue #1875), once the span is deleted.
-        // So does text replacing a field's whole text, which goes where the field was.
-        var outside = replace.Length > 0 ? OutsideFieldCode(blockElement, runsByUnid, match, wholeFields) : null;
+        var outside = replace.Length > 0 ? OutsideFieldCode(blockElement, runsByUnid, match) : null;
         var markIndex = outside is { } field ? blockElement.Descendants(W.fldChar).ToList().IndexOf(field.Mark) : -1;
         XElement? inserted = null;
 
@@ -1538,8 +1586,7 @@ public sealed partial class DocxSession
         TextMatch match,
         string replace,
         string author,
-        string date,
-        IReadOnlyList<(int Begin, int End)>? wholeFields = null)
+        string date)
     {
         if (match.Fragments.Count == 0) return null;
 
@@ -1552,9 +1599,9 @@ public sealed partial class DocxSession
 
         var deletedRuns = new List<XElement>(match.Fragments.Count);
         XElement? insertedRun = null;
-        // A span that starts in a field's code and reaches past it puts its replacement outside the code, and one over a
-        // field's whole text where the field was (see ApplyFragmentReplacement).
-        var outside = replace.Length > 0 ? OutsideFieldCode(blockElement, runsByUnid, match, wholeFields) : null;
+        // A span that starts in a field's code and reaches past it puts its replacement outside the code (see
+        // ApplyFragmentReplacement).
+        var outside = replace.Length > 0 ? OutsideFieldCode(blockElement, runsByUnid, match) : null;
         var markIndex = outside is { } field ? blockElement.Descendants(W.fldChar).ToList().IndexOf(field.Mark) : -1;
 
         for (int i = 0; i < match.Fragments.Count; i++)

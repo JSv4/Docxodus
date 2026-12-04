@@ -10213,12 +10213,18 @@ in one run. An insertion at that text's edge (`InsertTextAtBoundary`) resolves t
 the field from a run that holds a field character carried the text to the field's far side, or past the end
 character to the end of the run's text (`Page 7X`, `Page 7 ofY`, whether an agent or the editor sent the edit). The
 run is now cut at the boundary (`CutRunBefore`, which `PlaceBesideFieldMark` shares) when the boundary is outside
-every field, inside the insertion's one undo step, and the text goes on its own side. A text edit whose span covers
-the whole text of a field that begins and ends in the paragraph, outside another field's code, takes the whole
-field: its code and field characters go too, or under tracking are marked deleted, so rejecting brings the field
-back (`WholeFieldsIn`, `RemoveWholeFields`), and replacement text goes where the field began. Left behind, the
-emptied field showed its result again at the next field update: a deleted page number came back. A span wholly in
-a field's code, as part of a merged address, is still edited in place, its nested field kept.
+every field, inside the insertion's one undo step, and the text goes on its own side. Stepping out of a field counts
+every field character of a run (`FieldEndAfter`, `FieldBeginBefore`): they read only each run's first, so in a
+generated "Page X of Y" whose `<w:fldChar end/><w:t> of </w:t><w:fldChar begin/>` is one run, text typed after the
+NUMPAGES result went inside it. An edit that takes all of a field's text (a deletion, or a replacement whose text goes
+before the field: the span starts before the field's text or in its code) takes the whole field: its code and field
+characters go too, or under tracking are marked deleted, so rejecting brings the field back (`WholeFieldsIn`,
+`RemoveWholeFields`). Left behind, the emptied field showed its result again at the next field update: a deleted page
+number came back. What else the field's result holds (a comment or note reference, a picture) stays. A replacement
+written into a field's result keeps the field, as a link's display text or a form field's value must; a form field is
+never taken; and a field in another field's code, also one begun in an earlier paragraph, is edited in place. An
+untracked deletion of a simple field's text removes the `w:fldSimple`; under tracking its emptied shell stays, as a
+simple field cannot be marked deleted whole.
 
 Known limits:
 
