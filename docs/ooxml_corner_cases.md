@@ -951,10 +951,43 @@ Inside an edited label the desktop word processor writes the deletion before the
 Docxodus writes the insertion first for every replacement, with or without this setting.
 Accepting and rejecting are unaffected.
 
+### An edited entry beside the renumbering (#1892)
+
+Keeping the labels off the spine was not enough when an entry is added or removed and a later
+entry's text is also edited. The edited text is not exact, so it is not an anchor either, and
+the gap around it holds, for an entry added before it:
+
+| Original | Revised |
+| --- | --- |
+| `R3` | `R4` |
+| Slate protects the wall. | Slate covers the wall. |
+| `R4` | `R5` |
+
+The gap fill pairs the identical `R4` labels first, then the edited texts by similarity. The
+two pairs cross: `R4` comes after the text in the original and before it in the revision. The
+crossing cut that keeps the in-place pairs in order (`EnforceInPlaceOrderMonotonicity`)
+weighed an exact pair above an edited one, so it kept the labels and released the text, which
+was then deleted whole and inserted again. The leftover `R3` labels became a move. This held
+for an entry removed before the edited one too, in either comparison direction and inside a
+table cell.
+
+Under the minimum, a pair of two paragraphs below it now counts for no blocks in that cut, the
+way a blank spacer already did, since the caller has said such a paragraph is no evidence of
+where the documents line up. The edited text keeps its pair and the label pair is released.
+The part of the gap each released label lies in, between the pairs that stayed, is then filled
+again by the ordinary gap fill: `R3` meets `R4` there and `R4` meets `R5`, and each is edited
+in place as it is beside an unchanged entry. Nothing changes without the minimum, or under it
+when no label pair crosses another pair (a sweep of 3,000 generated comparisons at minimums 2
+and 3, and of the 184 comparisons of the `TestFiles/WC` pairs at 2, gave byte-identical
+redlines). An entry added and another removed in the same stretch, with no edit, can still
+show a label as moved: there the label really is the same paragraph in a new position.
+
 ### Relevant code
 
 - `Docxodus/Ir/Diff/IrBlockAligner.cs`: the minimum check in `CollectAnchors` and the pass
-  before `DetectCrossGapMoves` that turns a recorded exact pair into a move.
+  before `DetectCrossGapMoves` that turns a recorded exact pair into a move;
+  `EnforceInPlaceOrderMonotonicity`, which weighs a pair of short paragraphs like a blank
+  spacer under the minimum, and `RefillAroundReleasedLabels`.
 - `Docxodus/Ir/Diff/IrBlockSimilarity.cs`: `HasAnchorWords` counts a word split across
   formatting runs once.
 

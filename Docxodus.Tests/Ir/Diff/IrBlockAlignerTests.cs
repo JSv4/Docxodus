@@ -79,6 +79,26 @@ public class IrBlockAlignerTests
         AssertInvariants(left, right, alignment);
     }
 
+    // Issue #1892: under the anchor minimum, when a short paragraph and an edited paragraph change places it is the short
+    // one that is reported as moved, and the edited one stays an edit in place. Without the minimum the short paragraph's
+    // exact match is the heavier evidence and holds its place.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    public void ShortParagraphPastAnEditedParagraphGivesWayUnderTheMinimum(int minimum, bool scopeMoves)
+    {
+        const string steady = "Wardens record the river level at dawn.", tail = "Boats wait at the lower pool.";
+        var left = Doc(steady, "Scope", "Readings above the mark are reported daily.", tail);
+        var right = Doc(steady, "Readings above the red mark are reported daily.", "Scope", tail);
+        var alignment = Align(left, right, new IrDiffSettings { MinimumAnchorWordCount = minimum });
+        Assert.Equal(scopeMoves ? IrAlignmentKind.Moved : IrAlignmentKind.Unchanged,
+            Assert.Single(alignment.Entries, e => e.Right is { } r && Text(r) == "Scope").Kind);
+        if (minimum > 0)
+            Assert.Equal(IrAlignmentKind.Modified,
+                Assert.Single(alignment.Entries, e => e.Right is { } r && Text(r).StartsWith("Readings", StringComparison.Ordinal)).Kind);
+        AssertInvariants(left, right, alignment);
+    }
+
     [Fact]
     public void Identity_all_unchanged()
     {

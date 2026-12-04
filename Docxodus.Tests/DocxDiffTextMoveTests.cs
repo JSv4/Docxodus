@@ -65,6 +65,74 @@ public class DocxDiffTextMoveTests
         Assert.Equal(Ir.Diff.Docs.PlainText(right), Ir.Diff.Docs.PlainText(RevisionProcessor.AcceptRevisions(redline)));
     }
 
+    private static readonly string[] LibraryRules =
+    {
+        "The library opens at nine on weekdays.", "Returns go in the slot beside the door.",
+        "Members may borrow six books every Monday.", "Study rooms are booked at the front desk.",
+        "The reading garden closes at dusk.", "Printing costs ten cents per page.",
+        "Lost cards are replaced for a small fee.",
+    };
+
+    private static string EditRule(string rule) =>
+        rule.Replace("every Monday", "each Thursday").Replace("ten cents", "twelve cents");
+
+    /// <summary>Each rule after a label paragraph holding only its position ("E1", "E2", …).</summary>
+    private static string[] Labelled(System.Collections.Generic.IEnumerable<string> rules) =>
+        rules.SelectMany((rule, i) => new[] { $"E{i + 1}", rule }).ToArray();
+
+    public static TheoryData<string, bool, bool> LabelledEntryEdits => new()
+    {
+        { "an entry added before the edited one", false, false }, { "an entry added before the edited one", true, false },
+        { "an entry removed before the edited one", false, false }, { "an entry removed before the edited one", true, false },
+        { "an entry added far before the edited one", false, false }, { "an entry added far before the edited one", true, false },
+        { "an entry added before the edited one", false, true }, { "an entry removed before the edited one", true, true },
+    };
+
+    // Issue #1892: with the anchor minimum, a label renumbered beside an edited entry is renumbered in place, as it is
+    // beside an unchanged entry, and the entry's edit stays a word edit; before, the label's identical twin on the far
+    // side of the edit claimed it, and the edited entry was deleted whole and inserted again.
+    [Theory]
+    [MemberData(nameof(LabelledEntryEdits))]
+    public void RenumberedLabelsBesideAnEditedEntry_StayInPlace(string shape, bool reverse, bool inTableCell)
+    {
+        const string added = "A mobile van visits the outer suburbs.";
+        var rules = shape.Contains("far") ? LibraryRules : LibraryRules.Take(5).ToArray();
+        int edited = shape.Contains("far") ? 5 : 2;
+        var revised = rules.Select((rule, i) => i == edited ? EditRule(rule) : rule).ToList();
+        if (shape.Contains("removed"))
+            revised.RemoveAt(1);
+        else
+            revised.Insert(1, added);
+        string Story(System.Collections.Generic.IEnumerable<string> paragraphs) =>
+            inTableCell ? OneCellTable(paragraphs.ToArray()) : string.Concat(paragraphs.Select(P));
+        var (left, right) = (Doc(Story(Labelled(rules))), Doc(Story(Labelled(revised))));
+        if (reverse)
+            (left, right) = (right, left);
+
+        var redline = new WmlDocument("labelled.docx", Docxodus.Internal.DocxDiffOps.Compare(
+            left.DocumentByteArray, right.DocumentByteArray, """{"minimumAnchorWordCount":2}"""));
+
+        var paragraphs = Body(redline.DocumentByteArray).Descendants(W.p).ToArray();
+        Assert.DoesNotContain(paragraphs.SelectMany(p => p.Descendants()), e => e.Name == W.moveFrom || e.Name == W.moveTo);
+        static bool MarkChanged(XElement p) =>
+            p.Elements(W.pPr).Elements(W.rPr).Elements().Any(e => e.Name == W.ins || e.Name == W.del);
+        // The edited rule is one paragraph that keeps its mark, its unchanged words and its own two-word edit.
+        var (before, after) = (rules[edited], EditRule(rules[edited]));
+        if (reverse)
+            (before, after) = (after, before);
+        var edit = Assert.Single(paragraphs, p => string.Concat(p.Descendants(W.t).Select(t => t.Value)) == after);
+        Assert.False(MarkChanged(edit));
+        Assert.Equal(string.Join(" ", before.TrimEnd('.').Split(' ').Except(after.TrimEnd('.').Split(' '))),
+            Normalize(edit.Descendants(W.delText)));
+        // Only the added or removed entry's label and rule have a marked paragraph mark; every other label is
+        // unchanged or renumbered in place.
+        Assert.Equal(2, paragraphs.Count(MarkChanged));
+        Assert.All(paragraphs.Where(p => !MarkChanged(p) && p.Descendants(W.delText).Any() && p != edit), p =>
+            Assert.Matches("^E[0-9]+$", Assert.Single(p.Descendants(W.delText)).Value));
+        Assert.Equal(Ir.Diff.Docs.PlainTextWithTables(left), Ir.Diff.Docs.PlainTextWithTables(RevisionProcessor.RejectRevisions(redline)));
+        Assert.Equal(Ir.Diff.Docs.PlainTextWithTables(right), Ir.Diff.Docs.PlainTextWithTables(RevisionProcessor.AcceptRevisions(redline)));
+    }
+
     [Fact]
     public void ShortHeadingMoveSurvivesTheAnchorMinimum()
     {
