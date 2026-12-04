@@ -30,6 +30,7 @@ redline <original.docx> <modified.docx> <output.docx> [--author=<name>]
 |--------|-------------|
 | `--author=<name>` | Author name for tracked changes (default: "Redline") |
 | `--minimum-anchor-word-count=<n>` | How many words a paragraph needs before the comparison uses it to line the two documents up (default: 0). Use 2 for documents whose entries each start with a one-word number label on its own line; see the example below. |
+| `--preserve-input-revisions` | Keep tracked changes the inputs already carry, under their own authors; see [Documents that already carry tracked changes](#documents-that-already-carry-tracked-changes). |
 | `-h, --help` | Show help message |
 | `-v, --version` | Show version information |
 
@@ -53,6 +54,28 @@ shows its number changing:
 ```bash
 redline schedule-v1.docx schedule-v2.docx changes.docx --minimum-anchor-word-count=2
 ```
+
+## Documents that already carry tracked changes
+
+By default both documents are compared as if their pending tracked changes had been accepted, as Word's
+Compare does. A change both documents share becomes plain text in the redline, and any difference that remains
+is marked under the `--author` name, so the earlier reviewer's changes are no longer theirs. When that happens,
+the tool writes a note to stderr for each input that had pending changes:
+
+```text
+Note: contract-v1.docx had 3 pending tracked change(s). They were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.
+```
+
+With `--preserve-input-revisions` the redline keeps those changes under their own authors, as Word's Combine
+does: in paragraphs the comparison leaves unchanged, in inserted paragraphs, and in unchanged headers, footers
+and notes. Elsewhere they are still accepted. Reject All on such a redline also rejects the kept changes, so it
+gives the original without them.
+
+```bash
+redline contract-v1.docx contract-v2.docx changes.docx --preserve-input-revisions
+```
+
+Two identical files are returned unchanged, pending changes included, with no note.
 
 ## Output
 

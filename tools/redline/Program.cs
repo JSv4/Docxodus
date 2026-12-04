@@ -145,6 +145,10 @@ class Program
             {
                 settings.ConflateBreakingAndNonbreakingSpaces = false;
             }
+            else if (flag == "--preserve-input-revisions")
+            {
+                settings.PreserveInputRevisions = true;
+            }
             else if (flag.StartsWith("--date-time="))
             {
                 settings.DateTimeForRevisions = flag["--date-time=".Length..];
@@ -181,6 +185,12 @@ class Program
             Console.WriteLine($"Redline complete: {revisions.Count} revision(s) found");
             Console.WriteLine($"  Output: {outputFilePath}");
 
+            if (DocxCompare.PreAcceptsInputRevisions(originalDocument, modifiedDocument, settings))
+            {
+                NoteAcceptedRevisions(originalFilePath, originalDocument);
+                NoteAcceptedRevisions(modifiedFilePath, modifiedDocument);
+            }
+
             return 0;
         }
         catch (Exception ex)
@@ -193,6 +203,27 @@ class Program
                 Console.Error.WriteLine(ex.StackTrace);
             }
             return 1;
+        }
+    }
+
+    /// <summary>
+    /// Tell the user on stderr that the comparison accepted <paramref name="document"/>'s pending
+    /// tracked changes. The redline is already written, so a failure here is reported, not fatal.
+    /// </summary>
+    static void NoteAcceptedRevisions(string path, WmlDocument document)
+    {
+        try
+        {
+            if (!RevisionAccepter.HasTrackedRevisions(document))
+                return;
+            using var session = new DocxSession(document.DocumentByteArray);
+            Console.Error.WriteLine(
+                $"Note: {path} had {session.ListRevisions().Count} pending tracked change(s). They were compared as " +
+                "accepted, so the redline does not keep them; --preserve-input-revisions keeps them.");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Note: could not check {path} for pending tracked changes: {ex.Message}");
         }
     }
 
@@ -218,6 +249,7 @@ class Program
         Console.WriteLine("  --no-detect-format-changes         Disable formatting change detection");
         Console.WriteLine("  --no-conflate-spaces               Distinguish breaking/non-breaking spaces");
         Console.WriteLine("  --date-time=<ISO8601>              Custom timestamp for revisions");
+        Console.WriteLine("  --preserve-input-revisions         Keep tracked changes the inputs already carry (see below)");
         Console.WriteLine("  -h, --help                         Show this help message");
         Console.WriteLine("  -v, --version                      Show version information");
         Console.WriteLine();
@@ -226,6 +258,14 @@ class Program
         Console.WriteLine("  redline draft.docx final.docx changes.docx --author=\"Legal Review\"");
         Console.WriteLine("  redline old.docx new.docx diff.docx --detect-moves");
         Console.WriteLine("  redline old.docx new.docx diff.docx --case-insensitive");
+        Console.WriteLine();
+        Console.WriteLine("Tracked changes already in the inputs:");
+        Console.WriteLine("  By default both documents are compared as if their pending tracked changes had been");
+        Console.WriteLine("  accepted, as Word's Compare does, and a note on stderr names each input that had any.");
+        Console.WriteLine("  --preserve-input-revisions keeps them under their own authors, as Word's Combine does,");
+        Console.WriteLine("  in paragraphs the comparison leaves unchanged, in inserted paragraphs, and in unchanged");
+        Console.WriteLine("  headers, footers and notes; elsewhere they are still accepted. Reject All on the redline");
+        Console.WriteLine("  then rejects them too.");
         Console.WriteLine();
         Console.WriteLine("Environment Variables:");
         Console.WriteLine("  REDLINE_DEBUG=1  Show detailed error information");

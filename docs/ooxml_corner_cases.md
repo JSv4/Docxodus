@@ -1114,8 +1114,10 @@ the semantic change set all rest on it. Retaining the original's pending inserti
 "rejected" rows: accept-all keeps text the revised document removed, and reject-all removes text both
 documents' accepted views contain. A redline that cannot be reversed to either input is the wrong default for
 a comparison API, so the front door keeps resolving input revisions as accepted. A caller who needs the inputs'
-own revisions carried through can use the raw `DocxDiff` API with `PreserveInputRevisions` (which preserves
-the *revised* document's pending changes; see the section above and its one-sided round trip). Reproducing
+own revisions carried through can set `PreserveInputRevisions`, which wins over the pre-accept, on the API or with
+the `redline` CLI's `--preserve-input-revisions` (it preserves the *revised* document's pending changes; see the
+section above and its one-sided round trip). Without it the CLI notes on stderr each input whose pending changes
+were accepted (issue #1895). Reproducing
 Word's exact retention as an opt-in profile is possible later if a caller needs Word's accept-all semantics.
 
 N-way consolidation follows the same policy (issue #1020). `DocxCompare.Consolidate`, and every

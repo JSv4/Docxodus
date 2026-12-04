@@ -1,0 +1,151 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using DocumentFormat.OpenXml.Packaging;
+using Docxodus.Tests.Ir;
+using Xunit;
+
+namespace Docxodus.Tests;
+
+/// <summary>
+/// The <c>redline</c> CLI and tracked changes its inputs already carry (issue #1895). By default the
+/// front door compares the accepted view of each document, and the CLI now says so on stderr;
+/// <c>--preserve-input-revisions</c> keeps them, as <see cref="DocxDiffSettings.PreserveInputRevisions"/> does.
+/// </summary>
+public class RedlineCliTests
+{
+    private const string Prior = "w:author=\"A. Counsel\" w:date=\"2026-08-14T16:20:00Z\"";
+
+    // Pending changes by A. Counsel in the body and the header; the term is the one word the
+    // modified document changes.
+    private static byte[] Contract(string term) => IrTestDocuments.FromBodyAndHeaderXml(
+        $"<w:p><w:r><w:t xml:space=\"preserve\">Deliver by the {term}.</w:t></w:r></w:p>" +
+        $"<w:p><w:ins w:id=\"1\" {Prior}><w:r><w:t>Maintain insurance.</w:t></w:r></w:ins></w:p>" +
+        "<w:p><w:r><w:t xml:space=\"preserve\">Fee: </w:t></w:r>" +
+        $"<w:del w:id=\"2\" {Prior}><w:r><w:delText xml:space=\"preserve\">EUR 40,000 </w:delText></w:r></w:del>" +
+        "<w:r><w:t>per year.</w:t></w:r></w:p>",
+        $"<w:p><w:r><w:t xml:space=\"preserve\">Agreement </w:t></w:r><w:ins w:id=\"3\" {Prior}><w:r><w:t>(Draft 2)</w:t></w:r></w:ins></w:p>")
+        .DocumentByteArray;
+
+    private static byte[] Plain(string term) =>
+        IrTestDocuments.FromBodyXml($"<w:p><w:r><w:t>Deliver by the {term}.</w:t></w:r></w:p>").DocumentByteArray;
+
+    private static int PendingCount(byte[] bytes)
+    {
+        using var session = new DocxSession(bytes);
+        return session.ListRevisions().Count;
+    }
+
+    /// <summary>Authors of the tracked changes in the main document and in every header.</summary>
+    private static string[] Authors(byte[] bytes)
+    {
+        using var package = WordprocessingDocument.Open(new MemoryStream(bytes), false);
+        var parts = new OpenXmlPart[] { package.MainDocumentPart! }.Concat(package.MainDocumentPart!.HeaderParts);
+        return parts.SelectMany(part =>
+        {
+            using var reader = new StreamReader(part.GetStream());
+            return Regex.Matches(reader.ReadToEnd(), "<w:(?:ins|del) [^>]*w:author=\"([^\"]*)\"").Select(m => m.Groups[1].Value);
+        }).ToArray();
+    }
+
+    private static async Task<(string Stderr, byte[] Redline, string Original, string Modified)> Redline(
+        byte[] original, byte[] modified, params string[] flags)
+    {
+        var root = Directory.CreateTempSubdirectory("redline-cli-").FullName;
+        try
+        {
+            string Write(string name, byte[] bytes) { var path = Path.Combine(root, name); File.WriteAllBytes(path, bytes); return path; }
+            var originalPath = Write("original.docx", original);
+            var modifiedPath = Write("modified.docx", modified);
+            var output = Path.Combine(root, "redline.docx");
+            var (exit, stdout, stderr) = await ToolProcess.RunAsync("redline", new[] { originalPath, modifiedPath, output }.Concat(flags).ToArray());
+            Assert.True(exit == 0, $"exit {exit}: {stdout}{stderr}");
+            return (stderr, File.ReadAllBytes(output), originalPath, modifiedPath);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ByDefault_PendingChangesAreAccepted_AndStderrSaysSoForEachInput()
+    {
+        var original = Contract("Effective Date");
+        var modified = Contract("Commencement Date");
+
+        var run = await Redline(original, modified);
+
+        Assert.DoesNotContain("A. Counsel", Authors(run.Redline));
+        Assert.Contains("Redline", Authors(run.Redline));
+        var lines = run.Stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
+        Assert.Equal(new[]
+        {
+            $"Note: {run.Original} had {PendingCount(original)} pending tracked change(s). They were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.",
+            $"Note: {run.Modified} had {PendingCount(modified)} pending tracked change(s). They were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.",
+        }, lines);
+    }
+
+    [Fact]
+    public async Task PreserveInputRevisions_KeepsThePendingChangesUnderTheirAuthor_WithoutANote()
+    {
+        var run = await Redline(Contract("Effective Date"), Contract("Commencement Date"), "--preserve-input-revisions");
+
+        var authors = Authors(run.Redline);
+        Assert.Equal(3, authors.Count(a => a == "A. Counsel")); // body insertion and deletion, header insertion
+        Assert.Contains("Redline", authors);
+        Assert.Equal("", run.Stderr);
+    }
+
+    [Fact]
+    public async Task IdenticalInputs_AreReturnedUnchanged_WithoutANote()
+    {
+        // The exact no-op path hands the document back as it came, pending changes included.
+        var original = Contract("Effective Date");
+
+        var run = await Redline(original, original);
+
+        Assert.Equal(original, run.Redline);
+        Assert.Equal("", run.Stderr);
+    }
+
+    [Fact]
+    public async Task InputsWithoutPendingChanges_GetNoNote()
+    {
+        var run = await Redline(Plain("Effective Date"), Plain("Commencement Date"));
+
+        Assert.Equal("", run.Stderr);
+    }
+
+    [Fact]
+    public async Task OnlyTheInputWithPendingChangesIsNamed()
+    {
+        var run = await Redline(Plain("Effective Date"), Contract("Commencement Date"));
+
+        Assert.StartsWith($"Note: {run.Modified} had ", run.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(run.Original, run.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StrictInputs_GetTheNoteToo()
+    {
+        // The front door converts a Strict package to transitional before accepting its pending changes,
+        // so the check has to read it the same way.
+        static byte[] Strict(byte[] bytes) =>
+            DocxDiffStrictConformanceTests.AsStrict(new WmlDocument("strict.docx", bytes)).DocumentByteArray;
+
+        var run = await Redline(Strict(Contract("Effective Date")), Strict(Contract("Commencement Date")));
+
+        Assert.DoesNotContain("A. Counsel", Authors(run.Redline));
+        Assert.StartsWith($"Note: {run.Original} had ", run.Stderr, StringComparison.Ordinal);
+        Assert.Contains($"Note: {run.Modified} had ", run.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Help_DescribesTheFlag()
+    {
+        var (exit, stdout, _) = await ToolProcess.RunAsync("redline", "--help");
+
+        Assert.Equal(0, exit);
+        Assert.Contains("--preserve-input-revisions", stdout, StringComparison.Ordinal);
+    }
+}
