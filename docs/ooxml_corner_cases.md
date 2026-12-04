@@ -10184,7 +10184,18 @@ it, so no character of its counted text is matched with the same character besid
 when the atoms left are not in their recorded order is the edit one span; one the diff then puts partly inside an
 atom still there moves to the atom's edge, still covering every atom taken out and touching no other, else widens to
 cover it. A selection holding an atom, and a link built around one, are not dragged: dropped, the atom would be the
-text it shows, a copy that is no field. A field
+text it shows, a copy that is no field. The editor also handles the keys and the pointer beside an atom itself
+(#1886): Backspace just after, or Delete just before, an atom removes the atom's box (with a link holding nothing
+else), as a tab's box is removed, where Chromium's own deletion took the atoms after it and the text beyond them,
+even with the atom alone selected, and in a right-to-left paragraph took only the converter's direction mark; a click
+inside an atom puts the caret beside it on the side clicked, and a double click selects it, where typing went
+nowhere. Any edit of a selection holding an atom is made by script: the selection is taken, each atom's whole box with
+it, then typed or pasted text goes in at the caret, and an IME composition starts there. Chromium composes nothing over
+a non-editable box, and with a link built around an atom on each side of the selection
+(`<a href><span contenteditable="false" data-field>…</span></a><span contenteditable="false" data-field>b</span><a
+href><span contenteditable="false" data-field>…</span></a>`, the middle atom selected) its own typing, deletion, paste
+or cut removed the selected atom, the second link and the rest of the paragraph, with no script running, and inserted
+nothing. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
 or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
@@ -10253,8 +10264,7 @@ Known limits:
 - A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
   paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
-  link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
-  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it.
+  link's text is replaced or deleted whole.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

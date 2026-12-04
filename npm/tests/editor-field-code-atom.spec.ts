@@ -734,19 +734,20 @@ async function fieldCount(page: Page) {
   });
 }
 
-// Keys that change nothing on the page, beside a merge-built link atom directly followed by another atom.
-for (const [keys, text] of [
-  [['ArrowRight', 'Delete'], 'ArrowRight, Delete'],
-  [['ArrowRight', 'ArrowRight', 'Backspace'], 'ArrowRight twice, Backspace'],
+// Beside a merge-built link atom directly followed by another atom, Delete just before an atom and Backspace just after
+// the link take only the adjacent one (issue #1886).
+for (const [keys, text, taken, kept, shown] of [
+  [['ArrowRight', 'Delete'], 'ArrowRight, Delete', 'the next atom', 'Lead #mergedVisit tail', 'Lead Visit tail'],
+  [['ArrowRight', 'ArrowRight', 'Backspace'], 'ArrowRight twice, Backspace', 'the link', 'Lead 1b tail', 'Lead b tail'],
 ] as const) {
-  test(`${text} beside a merge-built link atom leaves the next atom as it was`, async ({ page }) => {
+  test(`${text} beside a merge-built link atom takes only ${taken}`, async ({ page }) => {
     await open(page, mergedLink + ifB);
     await caret(page, 'before');
     for (const key of keys) await page.keyboard.press(key);
-    expect(await saved(page)).toEqual({ text: 'Lead #mergedVisit1b tail', failures: [] });
-    expect(await shownText(page)).toBe('Lead Visitb tail');
+    expect(await saved(page)).toEqual({ text: kept, failures: [] });
+    expect(await shownText(page)).toBe(shown);
     expect((await outsideFields(page)).text).toBe('Lead  tail');
-    expect(await fieldCount(page)).toBe(4);
+    expect(await fieldCount(page)).toBe(2);
   });
 }
 
@@ -978,15 +979,13 @@ test('typing after a real space that follows an atom whose result is empty', asy
 const innerLink = field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Inner" '),
   field(code(' HYPERLINK "#inner" '), run('Inner')));
 
-test('clicking a link in an atom\'s result after Chromium re-created the atom does not follow it', async ({ page }) => {
+test('clicking a link in an atom\'s result, in an atom replaced by a copy, does not follow it', async ({ page }) => {
   await open(page, mergedLink + innerLink);
   await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
     (window as any).atoms = Array.from(block.querySelectorAll('[data-field="atom"]'));
   });
-  await caret(page, 'before');
-  await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('Delete');
+  await editAtoms(page, { replace: [1] });
   // The shape under test: the atom with the link is now another element.
   expect(await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
@@ -1260,4 +1259,126 @@ test('a drag of text beside an atom is left to the browser', async ({ page }) =>
     return event.defaultPrevented;
   });
   expect(prevented).toBe(false);
+});
+
+// Issue #1886: Backspace just after, or Delete just before, a field atom takes that atom and nothing else, beside other
+// atoms and links built from merged addresses, and in a right-to-left paragraph, where the converter writes an
+// invisible direction mark beside a field.
+test('Delete after ArrowRight over the first of three atoms takes only the second', async ({ page }) => {
+  await open(page, fields[0].xml + ifB + mergedLink);
+  await caret(page, 'before');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Delete');
+  expect(await saved(page)).toEqual({ text: 'Lead 1First#mergedVisit tail', failures: [] });
+  expect(await shownText(page)).toBe('Lead FirstVisit tail');
+  expect(await fieldCount(page)).toBe(4);
+});
+
+test('Backspace after a merge-built link atom that follows two atoms takes only the link', async ({ page }) => {
+  await open(page, fields[0].xml + ifB + mergedLink);
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  expect(await saved(page)).toEqual({ text: 'Lead 1First1b tail', failures: [] });
+  expect(await shownText(page)).toBe('Lead Firstb tail');
+  expect(await fieldCount(page)).toBe(4);
+});
+
+test('Backspace after an atom in a right-to-left paragraph takes the atom', async ({ page }) => {
+  await openParagraph(page, '<w:pPr><w:bidi/></w:pPr>' + run('שלום ') + fields[0].xml + run(' עולם'), {});
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf(' עולם');
+      if (at >= 0) return window.getSelection()!.collapse(n, at);
+    }
+  });
+  await page.keyboard.press('Backspace');
+  expect(await saved(page)).toEqual({ text: 'שלום  עולם', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
+});
+
+// Issue #1886: a click inside an atom puts the caret beside it, on the side clicked, and a double click selects it, so
+// typing goes beside the field or replaces it; inside the non-editable atom, typing went nowhere.
+for (const side of ['left', 'right'] as const) {
+  test(`typing after a click on the ${side} of an atom goes beside it`, async ({ page }) => {
+    await open(page, fields[0].xml);
+    const box = (await page.locator('[data-field]').first().boundingBox())!;
+    await page.mouse.click(box.x + box.width * (side === 'left' ? 0.35 : 0.65), box.y + box.height / 2);
+    await page.keyboard.type('Z');
+    expect(await saved(page)).toEqual({ text: side === 'left' ? 'Lead Z1First tail' : 'Lead 1FirstZ tail', failures: [] });
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+test('typing after a double click on an atom replaces the field', async ({ page }) => {
+  await open(page, fields[0].xml);
+  const box = (await page.locator('[data-field]').first().boundingBox())!;
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.type('Z');
+  expect(await saved(page)).toEqual({ text: 'Lead Z tail', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
+});
+
+// Issue #1886: an edit of a selected atom between two links built around atoms takes that atom only. Chromium's own
+// edit took everything after the atom in the paragraph and inserted nothing.
+for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', ''], ['paste', 'pp'], ['cut', '']] as const) {
+  test(`${gesture} over an atom selected between two merge-built links takes only that atom`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, mergedLink + ifB + mergedLink);
+    await caret(page, 'before');
+    for (const key of ['ArrowRight', 'ArrowRight', 'Shift+ArrowRight']) await page.keyboard.press(key);
+    // The shape under test: the selection holds the middle atom and nothing else.
+    expect(await page.evaluate(() => window.getSelection()!.toString())).toBe('b');
+    if (gesture === 'type') await page.keyboard.type(added);
+    else if (gesture === 'paste') {
+      await page.evaluate((text) => navigator.clipboard.writeText(text), added);
+      await page.keyboard.press('Control+V');
+    } else if (gesture === 'cut') await page.keyboard.press('Control+X');
+    else await page.keyboard.press(gesture);
+    expect(await saved(page)).toEqual({ text: `Lead #mergedVisit${added}#mergedVisit tail`, failures: [] });
+    expect(await fieldCount(page)).toBe(4);
+  });
+}
+
+// Issue #1886: an IME composition over a selected atom composed nothing; the browser does not compose over a
+// non-editable box.
+test('an IME composition over a selected atom replaces the field with the composed text', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.selectNode(block.querySelector('[data-field]')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+  await cdp.send('Input.imeSetComposition', { text: 'ka', selectionStart: 2, selectionEnd: 2 });
+  await cdp.send('Input.insertText', { text: 'か' });
+  expect(await saved(page)).toEqual({ text: 'Lead か tail', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
+});
+
+test('Backspace after a page-number field in a right-to-left paragraph (page view) takes the field', async ({ page }) => {
+  const rtl = (inner: string) => `<w:r><w:rPr><w:rtl/></w:rPr>${inner}</w:r>`;
+  await openParagraph(page, '<w:pPr><w:bidi/></w:pPr>' + rtl('<w:t xml:space="preserve">שלום </w:t>')
+    + rtl('<w:fldChar w:fldCharType="begin"/>') + rtl('<w:instrText xml:space="preserve"> PAGE </w:instrText>')
+    + rtl('<w:fldChar w:fldCharType="separate"/>') + rtl('<w:t>1</w:t>') + rtl('<w:fldChar w:fldCharType="end"/>')
+    + rtl('<w:t xml:space="preserve"> עולם</w:t>'), { paginated: true });
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field]').length)).toBe(1);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf(' עולם');
+      if (at >= 0) return window.getSelection()!.collapse(n, at);
+    }
+  });
+  await page.keyboard.press('Backspace');
+  expect(await saved(page)).toEqual({ text: 'שלום  עולם', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
 });

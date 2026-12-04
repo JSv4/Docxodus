@@ -953,6 +953,107 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
 
+/** The box a field atom occupies: the atom, or a link holding nothing else (a link built from a merged address). */
+function atomBox(block: HTMLElement, atom: HTMLElement): HTMLElement {
+  const link = atom.parentElement?.closest<HTMLElement>("a[href]");
+  return link && block.contains(link) && link.textContent === atom.textContent ? link : atom;
+}
+
+/**
+ * Backspace just after, or Delete just before, a field atom takes that atom and nothing else (issue #1886). The
+ * browser's own deletion beside a non-editable box can take the boxes after it and the text beyond them, even with the
+ * box alone selected, or, in a right-to-left paragraph, only the invisible direction mark the converter writes beside a
+ * field. So the atom's box goes as a tab's does (see `deleteAdjacentWhitespaceAtom`): removed, the caret where it was.
+ */
+function deleteAdjacentFieldAtom(block: HTMLElement, ev: InputEvent): void {
+  const backward = ev.inputType === "deleteContentBackward" || ev.inputType === "deleteWordBackward";
+  const forward = ev.inputType === "deleteContentForward" || ev.inputType === "deleteWordForward";
+  if (ev.defaultPrevented || (!backward && !forward)) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed) return;
+  const caret = caretOffsetIn(block);
+  if (caret === null) return;
+  const atom = liveFields(block).find((field) => {
+    const at = fieldOffset(block, field), n = stripBidi(fieldText(field)).length;
+    return n > 0 && (backward ? at + n === caret : at === caret);
+  });
+  if (!atom) return;
+  ev.preventDefault();
+  const at = fieldOffset(block, atom);
+  atomBox(block, atom).remove();
+  placeCaretAtOffset(block, at);
+  block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+}
+
+/** A click inside a field atom puts the caret beside it, on the side clicked, and a double click selects it (issue
+ *  #1886). With the caret inside the non-editable atom, typing went nowhere. */
+function keepCaretBesideFields(ev: MouseEvent): void {
+  const block = ev.currentTarget as HTMLElement;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.rangeCount) return;
+  let atom = fieldOf(selection.anchorNode);
+  while (atom?.parentElement?.closest("[data-field]")) atom = fieldOf(atom.parentElement);
+  if (!atom || !block.contains(atom) || !atom.contains(selection.focusNode)) return;
+  const box = atomBox(block, atom);
+  if (ev.detail >= 2) {
+    const range = block.ownerDocument.createRange();
+    range.selectNode(box);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return;
+  }
+  const rect = box.getBoundingClientRect();
+  const rtl = block.ownerDocument.defaultView!.getComputedStyle(box).direction === "rtl";
+  const after = (ev.clientX > rect.left + rect.width / 2) !== rtl;
+  const parent = box.parentNode!;
+  selection.collapse(parent, Array.prototype.indexOf.call(parent.childNodes, box) + (after ? 1 : 0));
+}
+
+/** Take a selection holding a field atom by script, each atom's whole box with it, and put the caret where the
+ *  selection began, as `deleteAdjacentFieldAtom` takes an atom; false, changing nothing, when the selection is collapsed
+ *  or holds no atom. */
+function takeSelectionHoldingFields(block: HTMLElement): boolean {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+  const boxes = range && !range.collapsed
+    ? liveFields(block).filter((field) => range.intersectsNode(field)).map((field) => atomBox(block, field)) : [];
+  if (!range || boxes.length === 0) return false;
+  // An end inside an atom's box takes the whole box.
+  for (const box of boxes) {
+    if (box.contains(range.startContainer)) range.setStartBefore(box);
+    if (box.contains(range.endContainer)) range.setEndAfter(box);
+  }
+  const at = contentOffsetOf(block, range.startContainer, range.startOffset);
+  range.deleteContents();
+  // A link built around an atom goes with it.
+  for (const box of boxes) if (box.isConnected && !box.textContent) box.remove();
+  placeCaretAtOffset(block, at);
+  return true;
+}
+
+/** An IME composition over a selection holding a field atom composed nothing (issue #1886): the browser does not
+ *  compose over a non-editable box. The selection goes first, so the composition starts at a caret. */
+function composeBesideFields(ev: CompositionEvent): void {
+  takeSelectionHoldingFields(ev.currentTarget as HTMLElement);
+}
+
+/** Typing, pasting, cutting or deleting over a selection holding a field atom is done by script (issue #1886): with a
+ *  link built around an atom on each side of the selection, the browser's own edit took everything after the selection
+ *  in the paragraph and inserted nothing. The selection is taken, then the typed or pasted text, the clipboard's plain
+ *  text as `pasteFieldsAsShown` inserts it, goes in at the caret. */
+function editSelectionHoldingFields(block: HTMLElement, ev: InputEvent): void {
+  if (ev.defaultPrevented || ev.isComposing) return;
+  const typed = ev.inputType === "insertText" || ev.inputType === "insertReplacementText"
+    || ev.inputType === "insertFromPaste";
+  if (!typed && !ev.inputType.startsWith("delete")) return;
+  const text = typed ? ev.data ?? ev.dataTransfer?.getData("text/plain") ?? "" : "";
+  if (typed && !text) return;
+  if (!takeSelectionHoldingFields(block)) return;
+  ev.preventDefault();
+  if (typed) block.ownerDocument.execCommand("insertText", false, text);
+  else block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+}
+
 /**
  * A rendered field — PAGE / NUMPAGES in a running story, stamped `[data-field]` by the editor
  * render profile. Fields are ATOMIC for editing (`contenteditable=false`, the caret lands on
@@ -3353,12 +3454,16 @@ export class DocxEditor {
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
     el.addEventListener("input", (ev) => noteTypedSpace(el, ev));
     el.addEventListener("beforeinput", (ev) => {
+      editSelectionHoldingFields(el, ev as InputEvent);
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
+      deleteAdjacentFieldAtom(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
     el.addEventListener("dragstart", keepFieldsFromDrag);
+    el.addEventListener("mouseup", keepCaretBesideFields);
+    el.addEventListener("compositionstart", composeBesideFields);
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
     // anchor its caller already stamped) so the band chrome can still address it.
     const stamped = el.getAttribute("data-hf-anchor");
