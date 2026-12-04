@@ -10168,8 +10168,8 @@ read at the text holding them, since one run can hold a separate character and t
 merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
 agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
 two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
-field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
-when the field's begin character shares a run with the text before it). The editor keeps each atom's
+field's text wherever the insertion left it (before #1886 the engine put text inserted at a field's start after
+the field when the field's begin character shared a run with the text before it). The editor keeps each atom's
 element with its place in the committed text (its length without the converter's direction marks). An atom is still
 there when its element is, or when an element nothing accounts for has its kind, type and counted text and the text
 before it or after it is as it was: Chromium swaps the element of the atom after a link built from a merged address
@@ -10207,6 +10207,19 @@ Bookmarks, comment ranges and revision marks in a field's code are not run child
 in place (a bookmark there stays a link target); a comment or note reference run there is hidden, as it
 already was in parts with evaluated fields.
 
+Edits at a field's edges (#1886). Generated documents often put a field character in the run of the text beside
+it: `<w:r><w:t>Page </w:t><w:fldChar w:fldCharType="begin"/></w:r>`, or `<w:fldChar w:fldCharType="end"/><w:t> of</w:t>`
+in one run. An insertion at that text's edge (`InsertTextAtBoundary`) resolves to the whole run, and stepping out of
+the field from a run that holds a field character carried the text to the field's far side, or past the end
+character to the end of the run's text (`Page 7X`, `Page 7 ofY`, whether an agent or the editor sent the edit). The
+run is now cut at the boundary (`CutRunBefore`, which `PlaceBesideFieldMark` shares) when the boundary is outside
+every field, inside the insertion's one undo step, and the text goes on its own side. A text edit whose span covers
+the whole text of a field that begins and ends in the paragraph, outside another field's code, takes the whole
+field: its code and field characters go too, or under tracking are marked deleted, so rejecting brings the field
+back (`WholeFieldsIn`, `RemoveWholeFields`), and replacement text goes where the field began. Left behind, the
+emptied field showed its result again at the next field update: a deleted page number came back. A span wholly in
+a field's code, as part of a merged address, is still edited in place, its nested field kept.
+
 Known limits:
 
 - A nested field is not recalculated: in a paginated header `{ IF { PAGE } > 1 "Later" "First" }` shows its
@@ -10223,8 +10236,7 @@ Known limits:
   paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
   link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
-  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
-  code with empty results, which is valid and which Word fills in again on an update.
+  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it.
 - The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
   together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
   covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text

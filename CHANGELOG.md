@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - With `minimumAnchorWordCount` set, a comparison that adds or removes numbered entries and also edits the text of a later entry shows that edit as a word edit, and renumbers the labels around it in place (#1892). The edited text used to be deleted whole and inserted again, and a label beside it could be shown as moved or left with the wrong entry: an identical label on the far side of the edit outweighed the edited text when the two crossed. A label or a blank line below the minimum no longer outweighs an edited paragraph there, and a deleted and an inserted label that differ only in their numbers, between two matched paragraphs, are paired as a renumbering. Comparisons without the setting are unchanged.
 
+- Text inserted at a complex field's edge (`ReplaceTextAtSpan` with an empty span, and typing beside a field in the editor) goes on that edge when the field's begin character shares a run with the text before it, or its end character a run with the text after it, as generated documents often write them (#1886). It went to the field's far side, or to the end of the text after the field. An edit whose span covers a field's whole text now takes the whole field, its code and field characters included (marked deleted under tracking), and replacement text goes where the field was; the emptied field used to stay and showed its result again at the next field update, so a deleted page number came back. An edit wholly inside a field's code, such as part of a merged address, still edits the code in place.
+
 ## [17.1.0] - 2026-11-30
 
 ### Added
