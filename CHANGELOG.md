@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- With `minimumAnchorWordCount` set, a comparison that adds or removes a numbered entry and also edits the text of a later entry shows that edit as a word edit again, and renumbers the labels around it in place (#1892). The edited text used to be deleted whole and inserted again, and a label beside it could be shown as moved or left with the wrong entry, because the labels' identical neighbours outweighed the edited text when the two crossed. A paragraph below the minimum no longer decides that crossing. Comparisons without the setting are unchanged.
+- With `minimumAnchorWordCount` set, a comparison that adds or removes numbered entries and also edits the text of a later entry shows that edit as a word edit, and renumbers the labels around it in place (#1892). The edited text used to be deleted whole and inserted again, and a label beside it could be shown as moved or left with the wrong entry: an identical label on the far side of the edit outweighed the edited text when the two crossed. A paragraph below the minimum, a label or a blank line, no longer decides that crossing, and a label left deleted beside one left inserted, between two matched paragraphs, is paired with it. A one-word paragraph edited in a list of one-word paragraphs is likewise a word edit, as without the setting. Comparisons without the setting are unchanged.
 
 ## [17.1.0] - 2026-11-30
 

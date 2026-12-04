@@ -971,23 +971,30 @@ was then deleted whole and inserted again. The leftover `R3` labels became a mov
 for an entry removed before the edited one too, in either comparison direction and inside a
 table cell.
 
-Under the minimum, a pair of two paragraphs below it now counts for no blocks in that cut, the
-way a blank spacer already did, since the caller has said such a paragraph is no evidence of
-where the documents line up. The edited text keeps its pair and the label pair is released.
-The part of the gap each released label lies in, between the pairs that stayed, is then filled
+Under the minimum, a pair of two paragraphs below it (a label, or a blank line between entries)
+now counts for no blocks in that cut, as an unchanged pair of blank spacers already did, since
+the caller has said such a paragraph is no evidence of where the documents line up. The edited
+text keeps its pair and the label pair is released. Then each part of a gap, between two
+in-place pairs, that holds a short paragraph left deleted and another left inserted is filled
 again by the ordinary gap fill: `R3` meets `R4` there and `R4` meets `R5`, and each is edited
-in place as it is beside an unchanged entry. Nothing changes without the minimum, or under it
-when no label pair crosses another pair (a sweep of 3,000 generated comparisons at minimums 2
-and 3, and of the 184 comparisons of the `TestFiles/WC` pairs at 2, gave byte-identical
-redlines). An entry added and another removed in the same stretch, with no edit, can still
-show a label as moved: there the label really is the same paragraph in a new position.
+in place as it is beside an unchanged entry. The same refill places the labels when two
+entries are added or removed together and no label crossed anything.
+
+Without the minimum nothing changes. Under it, the repository's `DiffFuzzer` comparisons
+(seeds 1–1500 at minimums 2 and 3) gave byte-identical redlines, and of the 184 comparisons
+of the `TestFiles/WC` pairs at minimum 2 only two documents of one-word paragraphs changed,
+both directions each: a one-word paragraph edited in place ("Three" to "THree") is now a
+word edit in its paragraph, as without the setting, instead of a deleted and an inserted
+paragraph. A label can still show as moved where entries were both added and removed, or
+removed on both sides of a kept one, in the same stretch: the kept entry's label is then the
+same paragraph in a new position.
 
 ### Relevant code
 
 - `Docxodus/Ir/Diff/IrBlockAligner.cs`: the minimum check in `CollectAnchors` and the pass
   before `DetectCrossGapMoves` that turns a recorded exact pair into a move;
   `EnforceInPlaceOrderMonotonicity`, which weighs a pair of short paragraphs like a blank
-  spacer under the minimum, and `RefillAroundReleasedLabels`.
+  spacer under the minimum, and `RefillShortLeftovers`.
 - `Docxodus/Ir/Diff/IrBlockSimilarity.cs`: `HasAnchorWords` counts a word split across
   formatting runs once.
 

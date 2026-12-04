@@ -182,20 +182,19 @@ internal static class IrBlockAligner
         // to Delete+Insert (issues #288, #1714). It runs BEFORE move detection on purpose: a released pairing
         // that is genuinely a relocation is then re-formed as a Moved/MovedModified by the pass below, which
         // reproduces left order by construction (the source op is emitted at the left position).
-        var releasedLabels = EnforceInPlaceOrderMonotonicity(leftBlocks, rightBlocks, similarity, settings, leftKind,
+        EnforceInPlaceOrderMonotonicity(leftBlocks, rightBlocks, similarity, settings, leftKind,
             rightKind, leftMatch, rightMatch, splitGroups, mergeGroups);
 
-        // A label pair the crossing cut released was standing where the gap fill would have put the labels had it seen
-        // the pair it crossed: the part of the gap each released label lies in is filled again, between the pairs that
-        // stayed (issue #1892). Only an anchor minimum releases a label pair rather than the pair it crossed.
-        if (releasedLabels is { Count: > 0 })
-        {
-            RefillAroundReleasedLabels(leftBlocks, rightBlocks, releasedLabels, leftKind, rightKind, leftMatch, rightMatch,
-                similarity, settings, splitGroups, mergeGroups, leftBodyFullRewriteGroups, rightBodyFullRewriteGroups,
-                markBodyFullRewriteGaps, ref nextBodyFullRewriteGroupId, leftRewrites, rightRewrites);
+        // Under an anchor minimum, a short paragraph is placed by the content around it (issue #1892): a part of a gap,
+        // between two in-place pairs, that holds a short paragraph the fill left deleted and one it left inserted is filled
+        // again as a gap of its own, where a renumbered label meets only the label across from it. The fill of the whole
+        // gap had paired them, or left them, by what the gap's content pairs, formed afterwards or released by the
+        // crossing cut, did not yet divide. The refill pairs only inside its parts, so a crossing it makes is its own.
+        if (settings.MinimumAnchorWordCount > 0 && RefillShortLeftovers(leftBlocks, rightBlocks, leftKind, rightKind,
+                leftMatch, rightMatch, similarity, settings, splitGroups, mergeGroups, leftBodyFullRewriteGroups,
+                rightBodyFullRewriteGroups, markBodyFullRewriteGaps, ref nextBodyFullRewriteGroupId, leftRewrites, rightRewrites))
             EnforceInPlaceOrderMonotonicity(leftBlocks, rightBlocks, similarity, settings, leftKind, rightKind,
                 leftMatch, rightMatch, splitGroups, mergeGroups);
-        }
 
         // The two halves of the blank-support rule, now that every content pairing is known AND
         // monotone (a blank's support must come from pairs that survive the crossing normalization
@@ -2724,18 +2723,16 @@ internal static class IrBlockAligner
     /// <para>Fast path: an already-monotone alignment (every corpus document, and 1997 of 2000 fuzz seeds)
     /// returns after one linear scan with nothing touched, so the common path is byte-identical.</para>
     /// </summary>
-    /// <returns>The pairs of two paragraphs below the anchor minimum that were released, or null when there are none.</returns>
-    private static List<(int Left, int Right)>? EnforceInPlaceOrderMonotonicity(
+    private static void EnforceInPlaceOrderMonotonicity(
         IrNodeList<IrBlock> leftBlocks, IrNodeList<IrBlock> rightBlocks, IrBlockSimilarity similarity,
         IrDiffSettings settings, IrAlignmentKind?[] leftKind, IrAlignmentKind?[] rightKind,
         int[] leftMatch, int[] rightMatch,
         List<(int SingularIndex, List<int> PluralIndexes)> splitGroups,
         List<(int SingularIndex, List<int> PluralIndexes)> mergeGroups)
     {
-        bool IsLabelPair(int li, int rj) => settings.MinimumAnchorWordCount > 0 &&
-            leftBlocks[li] is IrParagraph lp && !similarity.IsBlankSpacer(lp) &&
-            !similarity.HasAnchorWords(lp, settings.MinimumAnchorWordCount) &&
-            rightBlocks[rj] is IrParagraph rp && !similarity.HasAnchorWords(rp, settings.MinimumAnchorWordCount);
+        // Under an anchor minimum, a pair of two paragraphs below it (labels, blanks) weighs as a blank spacer does.
+        bool IsShortPair(int li, int rj) => settings.MinimumAnchorWordCount > 0
+            && IsShortParagraph(leftBlocks[li], similarity, settings) && IsShortParagraph(rightBlocks[rj], similarity, settings);
 
         // Split group: keyed by its ONE left block. Merge group: keyed by its FIRST left member (the
         // later members ride the same entry, so they contribute no unit of their own).
@@ -2778,13 +2775,13 @@ internal static class IrBlockAligner
         for (int u = 1; u < units.Count && monotone; u++)
             monotone = units[u].RightPosition > units[u - 1].RightPosition;
         if (monotone)
-            return null;
+            return;
 
         // Only a crossing needs the Modified pairs scored, so the common path never pays for it.
         for (int u = 0; u < units.Count; u++)
         {
             if (units[u] is { Group: -1, Kind: not IrAlignmentKind.Split and not IrAlignmentKind.Merge } pair &&
-                IsLabelPair(pair.LeftIndex, pair.RightPosition))
+                IsShortPair(pair.LeftIndex, pair.RightPosition))
                 units[u] = pair with { Weight = new(0, 0, 1) };
             else if (units[u] is { Kind: IrAlignmentKind.Modified } unit)
                 units[u] = unit with
@@ -2792,7 +2789,6 @@ internal static class IrBlockAligner
                     Weight = new(2, similarity.Score(leftBlocks[unit.LeftIndex], rightBlocks[unit.RightPosition]), 0),
                 };
         }
-        List<(int Left, int Right)>? releasedLabels = null;
 
         var keep = MaxWeightIncreasingUnits(units, rightBlocks.Count);
         var releasedSplits = new HashSet<int>();
@@ -2827,8 +2823,6 @@ internal static class IrBlockAligner
                 default:
                 {
                     int rj = leftMatch[unit.LeftIndex];
-                    if (rj >= 0 && IsLabelPair(unit.LeftIndex, rj))
-                        (releasedLabels ??= new()).Add((unit.LeftIndex, rj));
                     leftKind[unit.LeftIndex] = IrAlignmentKind.Deleted;
                     leftMatch[unit.LeftIndex] = -1;
                     if (rj >= 0)
@@ -2845,18 +2839,20 @@ internal static class IrBlockAligner
             RemoveGroupsAt(splitGroups, releasedSplits);
         if (releasedMerges.Count > 0)
             RemoveGroupsAt(mergeGroups, releasedMerges);
-        return releasedLabels;
     }
 
+    /// <summary>A paragraph with fewer words than the anchor minimum, a blank one included.</summary>
+    private static bool IsShortParagraph(IrBlock block, IrBlockSimilarity similarity, IrDiffSettings settings) =>
+        block is IrParagraph p && !similarity.HasAnchorWords(p, settings.MinimumAnchorWordCount);
+
     /// <summary>
-    /// Fill again each part of a gap that holds a block of a released label pair (see
-    /// <see cref="EnforceInPlaceOrderMonotonicity"/>), a part being what lies between two neighbouring in-place pairs. The
-    /// part's deleted and inserted blocks become free again, keeping nothing the first fill recorded for them, and the
-    /// ordinary gap fill places them; a renumbered label then meets the label across from it, as it does beside an
-    /// unchanged entry (issue #1892).
+    /// Fill again each part of a gap, between two neighbouring in-place pairs, that holds a short paragraph (below the
+    /// anchor minimum, not blank) left deleted and another left inserted (issue #1892): the part's deleted and inserted
+    /// blocks become free, keeping nothing the first fill recorded for them, and the ordinary gap fill places them.
     /// </summary>
-    private static void RefillAroundReleasedLabels(
-        IrNodeList<IrBlock> leftBlocks, IrNodeList<IrBlock> rightBlocks, List<(int Left, int Right)> releasedLabels,
+    /// <returns>Whether any part was filled again.</returns>
+    private static bool RefillShortLeftovers(
+        IrNodeList<IrBlock> leftBlocks, IrNodeList<IrBlock> rightBlocks,
         IrAlignmentKind?[] leftKind, IrAlignmentKind?[] rightKind, int[] leftMatch, int[] rightMatch,
         IrBlockSimilarity similarity, IrDiffSettings settings,
         List<(int SingularIndex, List<int> PluralIndexes)> splitGroups,
@@ -2864,6 +2860,8 @@ internal static class IrBlockAligner
         int?[]? leftBodyFullRewriteGroups, int?[]? rightBodyFullRewriteGroups,
         bool markBodyFullRewriteGaps, ref int nextBodyFullRewriteGroupId, bool[] leftRewrites, bool[] rightRewrites)
     {
+        bool Label(IrBlock block) => IsShortParagraph(block, similarity, settings) && !similarity.IsBlankSpacer(block);
+
         // Every in-place correspondence, a group contributing one per member, in left order.
         var points = new List<(int Left, int Right)>();
         for (int li = 0; li < leftBlocks.Count; li++)
@@ -2877,36 +2875,43 @@ internal static class IrBlockAligner
         points.Sort();
         points.Add((leftBlocks.Count, rightBlocks.Count));
 
+        bool refilled = false;
         int lastLeft = -1, lastRight = -1;
         foreach (var (pl, pr) in points)
         {
             int leftFrom = lastLeft + 1, rightFrom = lastRight + 1;
-            if (pl >= leftFrom && pr >= rightFrom &&
-                releasedLabels.Exists(p => (p.Left >= leftFrom && p.Left < pl) || (p.Right >= rightFrom && p.Right < pr)))
-            {
-                for (int li = leftFrom; li < pl; li++)
-                    if (leftKind[li] == IrAlignmentKind.Deleted)
-                    {
-                        leftKind[li] = null;
-                        leftRewrites[li] = false;
-                        if (leftBodyFullRewriteGroups is not null)
-                            leftBodyFullRewriteGroups[li] = null;
-                    }
-                for (int rj = rightFrom; rj < pr; rj++)
-                    if (rightKind[rj] == IrAlignmentKind.Inserted)
-                    {
-                        rightKind[rj] = null;
-                        rightRewrites[rj] = false;
-                        if (rightBodyFullRewriteGroups is not null)
-                            rightBodyFullRewriteGroups[rj] = null;
-                    }
-                FillOneGap(leftBlocks, rightBlocks, leftFrom, pl, rightFrom, pr, leftKind, rightKind, leftMatch, rightMatch,
-                    similarity, settings, splitGroups, mergeGroups, leftBodyFullRewriteGroups, rightBodyFullRewriteGroups,
-                    markBodyFullRewriteGaps, ref nextBodyFullRewriteGroupId, leftRewrites, rightRewrites);
-            }
             lastLeft = Math.Max(lastLeft, pl);
             lastRight = Math.Max(lastRight, pr);
+            bool deletedLabel = false, insertedLabel = false;
+            for (int li = leftFrom; li < pl && !deletedLabel; li++)
+                deletedLabel = leftKind[li] == IrAlignmentKind.Deleted && Label(leftBlocks[li]);
+            for (int rj = rightFrom; rj < pr && deletedLabel && !insertedLabel; rj++)
+                insertedLabel = rightKind[rj] == IrAlignmentKind.Inserted && Label(rightBlocks[rj]);
+            if (!insertedLabel)
+                continue;
+
+            for (int li = leftFrom; li < pl; li++)
+                if (leftKind[li] == IrAlignmentKind.Deleted)
+                {
+                    leftKind[li] = null;
+                    leftRewrites[li] = false;
+                    if (leftBodyFullRewriteGroups is not null)
+                        leftBodyFullRewriteGroups[li] = null;
+                }
+            for (int rj = rightFrom; rj < pr; rj++)
+                if (rightKind[rj] == IrAlignmentKind.Inserted)
+                {
+                    rightKind[rj] = null;
+                    rightRewrites[rj] = false;
+                    if (rightBodyFullRewriteGroups is not null)
+                        rightBodyFullRewriteGroups[rj] = null;
+                }
+            FillOneGap(leftBlocks, rightBlocks, leftFrom, pl, rightFrom, pr, leftKind, rightKind, leftMatch, rightMatch,
+                similarity, settings, splitGroups, mergeGroups, leftBodyFullRewriteGroups, rightBodyFullRewriteGroups,
+                markBodyFullRewriteGaps, ref nextBodyFullRewriteGroupId, leftRewrites, rightRewrites);
+            refilled = true;
         }
+        return refilled;
     }
 
     private static void RemoveGroupsAt(
