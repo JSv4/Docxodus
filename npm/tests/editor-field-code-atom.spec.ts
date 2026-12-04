@@ -955,7 +955,7 @@ test('typing at the end of a paragraph that shows an atom\'s empty result and a 
 });
 
 for (const tracked of [false, true]) {
-  test(`Backspace at the end of a paragraph that shows only an atom whose result is empty changes nothing${tracked ? ' (tracked)' : ''}`,
+  test(`Backspace at the end of a paragraph that shows only an atom whose result is empty takes the field${tracked ? ' (tracked)' : ''}`,
     async ({ page }) => {
       await openParagraph(page, showsNothing, tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {});
       await page.evaluate(() => {
@@ -965,9 +965,11 @@ for (const tracked of [false, true]) {
         window.getSelection()!.collapseToEnd();
       });
       await page.keyboard.press('Backspace');
-      expect(await saved(page)).toEqual({ text: 'Dr', failures: [] });
-      // The placeholder was never the document's, so taking it out is no edit, not even a tracked one.
-      expect(await savedXml(page)).not.toMatch(/<w:(ins|del) /);
+      // Nothing stands between the caret and the field (the placeholder is the caret's placeholder break, issue #1886),
+      // so Backspace takes it, as beside any field that shows nothing: removed, or under tracking marked deleted.
+      expect(await saved(page)).toEqual({ text: '', failures: [] });
+      if (tracked) expect(await savedXml(page)).toMatch(/<w:del\b[\s\S]*<w:fldChar\b/);
+      else expect(await savedXml(page)).not.toMatch(/<w:fldChar\b/);
     });
 }
 
@@ -1187,6 +1189,170 @@ test('Backspace of the text before an atom and typing at the paragraph\'s end in
   expect(await saved(page)).toEqual({ text: 'Lead1First tailY', failures: [] });
   expect(await shownText(page)).toBe('LeadFirst tailY');
   expect(await fieldCount(page)).toBe(2);
+});
+
+// Issue #1886: a paragraph that shows nothing but fields renders its placeholder as the caret's placeholder break, which
+// no offset counts, so the block's text is the session's from the start. A command right after typing there acts on the
+// typed text before the paragraph is committed; it was refused, or Tab landed one character late.
+async function typedAfterFields(page: Page) {
+  await openParagraph(page, showsNothing, {});
+  await typeAtEnd(page, 'ZY');
+  await page.keyboard.press('Shift+ArrowLeft');
+}
+
+for (const [name, apply, pattern] of [
+  ['bold', (p: Page) => p.keyboard.press('Control+b'), /<w:b\b[^>]*\/>\s*<\/w:rPr>\s*<w:t\b[^>]*>Y<\/w:t>/],
+  ['a font size', (p: Page) => p.evaluate(() => (window as any).editor.setFontSize(14)), /<w:sz w:val="28"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*>Y<\/w:t>/],
+  ['a comment', (p: Page) => p.evaluate(() => { (window as any).editor.addComment('Check.'); }), /<w:commentRangeStart\b[^>]*\/>\s*<w:r\b[^>]*>\s*<w:t\b[^>]*>Y<\/w:t>/],
+] as const) {
+  test(`${name} right after typing in a paragraph that shows only fields goes on the selected text`, async ({ page }) => {
+    await typedAfterFields(page);
+    await apply(page);
+    expect(await saved(page)).toEqual({ text: 'DrZY', failures: [] });
+    expect(await savedXml(page)).toMatch(pattern);
+  });
+}
+
+test('Tab right after typing in a paragraph that shows only fields goes at the caret', async ({ page }) => {
+  await openParagraph(page, showsNothing, {});
+  await typeAtEnd(page, 'ZY');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Tab');
+  expect(await saved(page)).toEqual({ text: 'DrZ\tY', failures: [] });
+});
+
+test('find and replaceMatch right after typing in a paragraph that shows only fields replace the match', async ({ page }) => {
+  await openParagraph(page, showsNothing, {});
+  await typeAtEnd(page, 'ZY');
+  await page.evaluate(() => {
+    const editor = (window as any).editor;
+    const [match] = editor.find('Y');
+    editor.replaceMatch(match, 'Q');
+  });
+  expect(await saved(page)).toEqual({ text: 'DrZQ', failures: [] });
+});
+
+// A selection from text typed in a paragraph that shows only fields into the next paragraph.
+const selectIntoNext = (page: Page) => page.evaluate(() => {
+  const [first, second]: HTMLElement[] = (window as any).blocks();
+  const walker = document.createTreeWalker(first, NodeFilter.SHOW_TEXT);
+  let typed: Text | null = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent!.includes('ZY')) typed = node as Text;
+  const range = document.createRange();
+  range.setStart(typed!, typed!.data.indexOf('Z') + 1);
+  range.setEnd(second.querySelector('span')!.firstChild!, 2);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+});
+for (const [name, key, texts] of [['Delete', 'Delete', ['DrZxt']], ['bold', 'Control+b', ['DrZY', 'next']]] as const) {
+  test(`${name} over a selection from text typed in a paragraph that shows only fields into the next paragraph`, async ({ page }) => {
+    await openBlocks(page, [showsNothing, `<w:p>${run('next')}</w:p>`]);
+    await typeAtEnd(page, 'ZY');
+    await selectIntoNext(page);
+    await page.keyboard.press(key);
+    expect(await paragraphTexts(page)).toEqual({ texts, failures: [] });
+    if (key === 'Control+b') expect(await savedXml(page)).toMatch(/<w:b\b[^>]*\/>\s*<\/w:rPr>\s*<w:t\b[^>]*>Y<\/w:t>/);
+  });
+}
+
+// The browser's own undo and redo after typing and a command in a paragraph that shows only fields do what they do in
+// an ordinary paragraph: the editor takes nothing out of such a paragraph by script, which put the browser's undo
+// history out of step with the page and garbled the text.
+test('native undo and redo after typing and bold in a paragraph that shows only fields match an ordinary paragraph', async ({ page }) => {
+  const outcome = async (content: string) => {
+    await openParagraph(page, content, {});
+    await typeAtEnd(page, 'ZY');
+    await page.keyboard.press('Shift+ArrowLeft');
+    await page.keyboard.press('Control+b');
+    await page.evaluate(() => document.execCommand('undo'));
+    await page.evaluate(() => document.execCommand('redo'));
+    return saved(page);
+  };
+  expect(await outcome(showsNothing)).toEqual(await outcome(run('Dr')));
+});
+
+// Backspace taking the only character shown beside a field that shows nothing leaves Chromium's caret placeholder before
+// the field; it is no line break.
+for (const [name, xml, options, counted] of [
+  ['an atom whose result is empty', showsNothing, {}, 'Dr'],
+  ['a page field with an empty result (page view)', field(code(' PAGE '), ''), { paginated: true }, ''],
+] as const) {
+  test(`Backspacing the only character shown beside ${name} writes no line break`, async ({ page }) => {
+    await openParagraph(page, run('x') + xml, options);
+    await page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent === 'x') return window.getSelection()!.collapse(node, 1);
+      }
+    });
+    await page.keyboard.press('Backspace');
+    expect(await saved(page)).toEqual({ text: counted, failures: [] });
+    expect(await savedXml(page)).not.toMatch(/<w:br\b/);
+  });
+}
+
+test('Shift+Enter before a field that shows nothing is a line break', async ({ page }) => {
+  await openParagraph(page, showsNothing, {});
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToStart();
+  });
+  await page.keyboard.press('Shift+Enter');
+  await saved(page);
+  expect(await savedXml(page)).toMatch(/<w:br\b/);
+});
+
+// Text typed at the end of a paragraph that shows only fields goes after them, however the caret got there, a typed
+// space included, and in a tracked, a right-to-left and a table-cell paragraph alike.
+for (const typed of [' ', ' x'] as const) {
+  for (const reach of ['End', 'click'] as const) {
+    test(`${JSON.stringify(typed)} typed at the end of a paragraph that shows only fields, reached by ${reach}`, async ({ page }) => {
+      await openParagraph(page, showsNothing, {});
+      if (reach === 'End') {
+        await typeAtEnd(page, '');
+        await page.keyboard.press('Home');
+        await page.keyboard.press('End');
+      } else {
+        const at = await page.evaluate(() => {
+          const box = (window as any).block().getBoundingClientRect();
+          return { x: box.right - 3, y: box.top + box.height / 2 };
+        });
+        await page.mouse.click(at.x, at.y);
+      }
+      await page.keyboard.type(typed);
+      // A space typed just after a field is a non-breaking one, as after any field: it is text either way.
+      const { text, failures } = await saved(page);
+      expect({ text: text.replace(/\u00a0/g, ' '), failures }).toEqual({ text: `Dr${typed}`, failures: [] });
+    });
+  }
+}
+
+for (const [name, content, options] of [
+  ['tracked', showsNothing, { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' }],
+  ['right-to-left', '<w:pPr><w:bidi/></w:pPr>' + showsNothing, {}],
+] as const) {
+  test(`typing at the end of a ${name} paragraph that shows only fields`, async ({ page }) => {
+    await openParagraph(page, content, options);
+    await typeAtEnd(page, 'x');
+    expect(await saved(page)).toEqual({ text: 'Drx', failures: [] });
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+test('typing at the end of a table-cell paragraph that shows only fields', async ({ page }) => {
+  await openBlocks(page, [run('Before'), cellOf(showsNothing)]);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).blocks()[1];
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  });
+  await page.keyboard.type('x');
+  expect(await paragraphTexts(page)).toEqual({ texts: ['Before', 'Drx'], failures: [] });
 });
 
 for (const [name, literal, xml, shown] of [['empty IF', 'Dr', showsNothing, ''], ['IF', '1First', fields[0].xml, 'First']] as const) {

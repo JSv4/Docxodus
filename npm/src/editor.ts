@@ -1185,11 +1185,25 @@ function isPlaceholderBreak(node: HTMLElement): boolean {
   if (node.tagName !== "BR" || node.hasAttribute("data-docx-break")) return false;
   let current: Node = node;
   while (current.parentElement) {
-    if (current.nextSibling) return false;
+    if (current.nextSibling) return holdsLineOfFieldsShowingNothing(node);
     if (current.parentElement.getAttribute("contenteditable") === "true") return true;
     current = current.parentElement;
   }
   return false;
+}
+
+/** Chromium also holds the caret with a BR before fields when nothing else in the paragraph shows, as when Backspace
+ *  takes the only character shown beside a field that shows nothing (issue #1886); counted, it was a line break the
+ *  session gained. A break typed with Shift+Enter is marked (see `insertLineBreakAtCaret`), so it is never this one. */
+function holdsLineOfFieldsShowingNothing(node: HTMLElement): boolean {
+  const block = node.parentElement?.closest<HTMLElement>('[contenteditable="true"]');
+  if (!block || node.hasAttribute("data-docx-typed-break") || block.querySelectorAll("br").length !== 1
+    || liveFields(block).length === 0) return false;
+  const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (!isInMarker(text) && stripBidi(text.textContent ?? "").trim()) return false;
+  }
+  return true;
 }
 
 /** Native text of an atomic node, else null. Every offset and commit helper reads this rule. */
@@ -1270,25 +1284,8 @@ function fieldOffset(el: HTMLElement, field: HTMLElement): number {
 
 /** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
 function markCommitted(el: HTMLElement): void {
-  removeKeptPlaceholder(el);
   el.dataset.committedText = blockContentText(el);
   committedFields.set(el, liveFields(el).map((field) => [field, fieldOffset(el, field), stripBidi(fieldText(field)).length]));
-}
-
-/** Blocks whose text still holds, at that content offset, the placeholder space a commit left out of the session's text
- *  (issue #1887). Recording the block's text as committed takes it out, so the block's text is the session's again. */
-const placeholderKept = new WeakMap<HTMLElement, number>();
-
-/** Take the placeholder space `commitTextChange` left in `el`'s text out of the block, as the session has no such space:
- *  else an offset measured in the block's text, past the space, is one more than the session's. */
-function removeKeptPlaceholder(el: HTMLElement): void {
-  const at = placeholderKept.get(el);
-  if (at === undefined) return;
-  placeholderKept.delete(el);
-  const { node, offset } = contentPositionIn(el, at + 1);
-  if (node.nodeType === 3 /* TEXT_NODE */ && offset > 0 && /[\u00a0 ]/.test((node as Text).data[offset - 1])) {
-    (node as Text).deleteData(offset - 1, 1);
-  }
 }
 
 /** What a field is apart from its element: its kind, type and counted text. */
@@ -3506,6 +3503,33 @@ export class DocxEditor {
     root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el));
   }
 
+  /**
+   * A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
+   * (issue #1887). It becomes the break Chromium itself holds the caret with on a line that shows nothing, which no
+   * offset or commit counts (`isPlaceholderBreak`), so the block's text is the session's from the start (issue #1886):
+   * text typed after the fields is measured right by every command before it is committed, and nothing has to take the
+   * space out by script later, which put the browser's own undo history out of step with the page.
+   */
+  private placeholderSpaceToBreak(el: HTMLElement): void {
+    const fullId = this.anchorIdOf(el);
+    const text = blockContentText(el);
+    if (!fullId || !/[\u00a0 ]$/.test(text) || liveFields(el).length === 0) return;
+    let space: Text | null = null;
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (fieldOf(node) || isInMarker(node) || !stripBidi(node.textContent ?? "")) continue;
+      space = node as Text;
+    }
+    if (!space || !/^[\u00a0 ]$/.test(stripBidi(space.data)) || this.sessionTextOf(fullId) !== text.slice(0, -1)) return;
+    const original = space.data;
+    space.data = original.replace(/[\u00a0 ]/, "");
+    const placeholder = el.ownerDocument.createElement("br");
+    el.append(placeholder);
+    if (isPlaceholderBreak(placeholder) && blockContentText(el) === text.slice(0, -1)) return;
+    placeholder.remove();
+    space.data = original;
+  }
+
   private wireBlock(el: HTMLElement): void {
     // The paginator gives every line its font's unrounded height before it lays pages out. A block
     // rendered afresh after an edit has not had that pass; without it, it would advance at
@@ -3540,6 +3564,7 @@ export class DocxEditor {
     // in the page view never shifts the offset space (see `fieldText`).
     adoptFields(el);
     for (const type of ["click", "auxclick"]) el.addEventListener(type, stopFieldLink, true);
+    this.placeholderSpaceToBreak(el);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
     markCommitted(el);
@@ -3847,7 +3872,10 @@ export class DocxEditor {
       const before = blockContentText(block).length;
       const start = range ? contentOffsetOf(block, range.startContainer, range.startOffset) : 0;
       const end = range ? contentOffsetOf(block, range.endContainer, range.endOffset) : 0;
+      const earlier = new Set(Array.from(block.querySelectorAll("br")));
       document.execCommand("insertLineBreak");
+      // A typed break is a line break, also before fields that show nothing (see `holdsLineOfFieldsShowingNothing`).
+      block.querySelectorAll("br").forEach((br) => { if (!earlier.has(br)) br.setAttribute("data-docx-typed-break", ""); });
       // With pre-wrap, Chromium can append TWO literal LF text nodes instead of BRs:
       // one break and one caret placeholder. Normalize only that extra terminal character
       // to the same empty BR placeholder the shared text/offset helpers already skip.
@@ -3872,8 +3900,8 @@ export class DocxEditor {
     fullId = this.syncBlock(el, fullId); // flush any uncommitted typing first
     if (!fullId) return;
     // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
-    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost). The sync can take
-    // a placeholder space out of the block, which moves the caret offset with it (issue #1887).
+    // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost), measured after the
+    // sync.
     const offset = trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset);
     const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset));
     if (!res.success) return;
@@ -4049,30 +4077,11 @@ export class DocxEditor {
     }
     if (!spans.length) return null;
 
-    // A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
-    // (issue #1887). The session's own text says whether it is there. Text typed after the placeholder replaces it as far
-    // as the diff goes: the session has no character there to replace, and the placeholder is not typed text. `held` is
-    // the text the session holds, so a replacement that goes in as two edits checks the session against what it holds.
-    const end = old.length - 1;
-    const padded = fields.length > 0 && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1);
-    const held = padded ? old.slice(0, end) : old;
-    const lastSpan = spans[spans.length - 1];
-    if (padded && lastSpan[0] + lastSpan[1] > end) {
-      let [start, , middle] = lastSpan;
-      // The placeholder is still in the block's text; recording the text as committed takes it out.
-      if (start === end && lastSpan[1] === 1 && /^[\u00a0 ]/.test(middle)) {
-        middle = middle.slice(1);
-        placeholderKept.set(el, end);
-      }
-      start = Math.min(start, end);
-      spans[spans.length - 1] = [start, end - start, middle];
-    }
-
     // One span is the commit. Several go in one undo step, the last first, so the offsets of the others still hold.
-    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, held, fields, alive, ...spans[0]);
+    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, old, fields, alive, ...spans[0]);
     const bridge = this.exports.DocxSessionBridge;
     const tx = bridge.BeginTransaction?.(this.handle);
-    let text = held, id = fullId, result: EditResultLite | null = null;
+    let text = old, id = fullId, result: EditResultLite | null = null;
     // The page shows every span made; a span's place in it is its place in `old` moved by the spans before it.
     let moved = 0;
     const live = spans.map(([, len, middle]) => { const at = moved; moved += middle.length - len; return at; });

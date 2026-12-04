@@ -10203,8 +10203,15 @@ such a selection is a caret at its end outside the link. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
 or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
-fields; typing after it is an insertion at the end of the session's text, and the editor reads the session's own text
-to know the placeholder is there (#1887), and a replacement of the atom checks the session against the text the session holds, without the placeholder, so the text goes beside the field and not into its hidden result. A field inside a rendered tracked deletion is not part of the paragraph's text.
+fields. The editor, reading the session's own text to know it is the placeholder (#1887), makes it the break Chromium
+holds the caret with on a line that shows nothing, which no offset or commit counts (#1886). The block's text is then
+the session's from the start: a command right after typing there (bold, a font size, a comment, Tab, find and replace,
+a selection into the next paragraph) acts on the typed text, where it was refused or landed one character late, and
+nothing is taken out of the paragraph by script later, which had put the browser's own undo history out of step with
+the page. Backspace at the end of such a paragraph takes the field, as beside any field that shows nothing. A break
+Chromium puts before such fields, when Backspace takes the only character shown beside them, is that placeholder too,
+where it was saved as a line break; a break typed with Shift+Enter is marked, and is a line break. A field inside a
+rendered tracked deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's

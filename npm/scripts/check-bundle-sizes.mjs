@@ -176,6 +176,8 @@ const budgetsKiB = {
   // The review of those on main (#1886): the caret kept where a removed atom was, an IME composition cancelled over one
   // putting it back, emoji kept whole in a commit, and a refused part reported after the rest is undone, add about
   // 330/330/340 gzip bytes: 166.847/166.897/145.784 KiB. Raised the same way.
+  // A paragraph that shows only fields holding the caret's placeholder break instead of a placeholder space (#1886) adds
+  // 121/101/119 gzip bytes over that: 166.644/166.674/145.568 KiB. Raise the three gates by the same rule.
   'embed.bundle.js': 166.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
@@ -203,6 +205,8 @@ const budgetsKiB = {
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
   // Committing an edit part by part between field atoms (#1886, above).
   // Keys, clicks and IME beside field atoms (#1886, above), and their review on main.
+  // Keys, clicks and IME beside field atoms (#1886, above).
+  // The caret's placeholder break in a paragraph that shows only fields (#1886, above).
   'embed.iife.js': 167.0,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
@@ -217,6 +221,8 @@ const budgetsKiB = {
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
   // Committing an edit part by part between field atoms (#1886): see the embed budget.
   // Keys, clicks and IME beside field atoms (#1886), and their review on main: see the embed budget.
+  // Keys, clicks and IME beside field atoms (#1886): see the embed budget.
+  // The caret's placeholder break in a paragraph that shows only fields (#1886): see the embed budget.
   'editor.bundle.js': 145.9,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
