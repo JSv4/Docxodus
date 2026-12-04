@@ -1139,3 +1139,125 @@ test('typing in the first paragraph after Enter, in a paragraph that shows only 
     await page.keyboard.type('y');
     expect(await paragraphTexts(page)).toEqual({ texts: ['Drxy', ''], failures: [] });
   });
+
+// Issue #1886: a paragraph's edit, committed when the caret leaves it, is one span of text per part between the atoms
+// it left. As one span from the first changed character to the last, edits on both sides of an atom covered it and
+// rewrote the field as plain text, its hidden code with it; and deleting literal text alike the next atom's counted text
+// could take the atom's characters in its place.
+for (const { kind, hidden, shown, xml } of fields) {
+  for (const tracked of [false, true]) {
+    const suffix = tracked ? ', tracked' : '';
+    test(`typing on both sides of a ${kind} atom before leaving the paragraph keeps the field${suffix}`, async ({ page }) => {
+      await open(page, xml, tracked);
+      await caret(page, 'before');
+      await page.keyboard.type('see ');
+      await caret(page, 'after');
+      await page.keyboard.type('.');
+      expect(await saved(page)).toEqual({ text: `Lead see ${hidden}${shown}. tail`, failures: [] });
+      expect(await shownText(page)).toBe(`Lead see ${shown}. tail`);
+      expect(await fieldCount(page)).toBe(2);
+    });
+
+    test(`Backspace before and Delete after a ${kind} atom in one visit keep the field${suffix}`, async ({ page }) => {
+      await open(page, xml, tracked);
+      await caret(page, 'before');
+      await page.keyboard.press('Backspace');
+      await caret(page, 'after', 'Lead');
+      await page.keyboard.press('Delete');
+      expect(await saved(page)).toEqual({ text: `Lead${hidden}${shown}tail`, failures: [] });
+      expect(await shownText(page)).toBe(`Lead${shown}tail`);
+      expect(await fieldCount(page)).toBe(2);
+    });
+  }
+}
+
+test('Backspace of the text before an atom and typing at the paragraph\'s end in one visit keep the field', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await caret(page, 'before');
+  await page.keyboard.press('Backspace');
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  });
+  await page.keyboard.type('Y');
+  expect(await saved(page)).toEqual({ text: 'Lead1First tailY', failures: [] });
+  expect(await shownText(page)).toBe('LeadFirst tailY');
+  expect(await fieldCount(page)).toBe(2);
+});
+
+for (const [name, literal, xml, shown] of [['empty IF', 'Dr', showsNothing, ''], ['IF', '1First', fields[0].xml, 'First']] as const) {
+  test(`deleting literal text alike the next ${name} atom's counted text deletes the literal`, async ({ page }) => {
+    await openParagraph(page, run(literal) + xml + run(' tail'), {});
+    await page.evaluate((literal) => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, literal.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    }, literal);
+    await page.keyboard.press('Delete');
+    expect(await saved(page)).toEqual({ text: `${literal} tail`, failures: [] });
+    expect(await shownText(page)).toBe(`${shown} tail`);
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+// A field atom is not dragged: dropped, it would be the text it shows, which is no field.
+test('dragging a selected atom within its paragraph changes nothing', async ({ page }) => {
+  await openParagraph(page, run('Lead ') + fields[0].xml + run(' tail end'), {});
+  const atom = page.locator('[data-field]').first();
+  const box = (await atom.boundingBox())!;
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  const target = await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf('end');
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, at);
+      range.setEnd(n, at + 1);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left + 1, y: rect.top + rect.height / 2 };
+    }
+    throw new Error('no end');
+  });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 12 });
+  await page.mouse.up();
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tail end', failures: [] });
+  expect(await fieldCount(page)).toBe(2);
+});
+
+test('a drag starting on a merge-built link atom is not started', async ({ page }) => {
+  await open(page, fields[1].xml);
+  const prevented = await page.evaluate(() => {
+    const link = (window as any).block().querySelector('a[href]') as HTMLElement;
+    const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+    link.querySelector('[data-field] span:last-child')!.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+});
+
+test('a drag of text beside an atom is left to the browser', async ({ page }) => {
+  await open(page, fields[0].xml);
+  const prevented = await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 4);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+    text.parentElement!.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(false);
+});

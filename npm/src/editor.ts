@@ -1054,6 +1054,19 @@ function pasteFieldsAsShown(ev: InputEvent): void {
   document.execCommand("insertText", false, data.getData("text/plain"));
 }
 
+/** A selection holding a field atom is not dragged (issue #1886). The browser would drop the atom as the text it
+ *  shows, a copy that is no field, and the field would be left where it was or rewritten as text. Cut and paste
+ *  moves the text a field shows. */
+function keepFieldsFromDrag(ev: DragEvent): void {
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  const block = ev.currentTarget as HTMLElement;
+  // A link holding an atom (a link built from a merged address) is dragged by itself, selected or not.
+  const source = ev.target instanceof Element ? ev.target : (ev.target as Node | null)?.parentElement ?? null;
+  if (source?.closest("[data-field]") || source?.closest("a[href]")?.querySelector("[data-field]")
+    || (range && !range.collapsed && liveFields(block).some((field) => range.intersectsNode(field)))) ev.preventDefault();
+}
+
 /** Each field atom of a block, with where its counted text lies in the block's committed text, as [atom, offset,
  *  length]. Kept off the DOM, so the block's markup is only the render's (an in-place image repaint compares it). */
 const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]>();
@@ -1106,8 +1119,9 @@ const fieldKey = (field: HTMLElement): string =>
  * a field (a paste is the clipboard's text), so such an element is a copy of a recorded one. Of several recorded
  * fields that are alike, the position picks the one the copy is, and the others are the ones the edit removed.
  */
-function survivingFields(el: HTMLElement, committed: [HTMLElement, number, number][], old: string, next: string): Set<HTMLElement> {
-  const alive = new Set(committed.map(([field]) => field).filter((field) => el.contains(field)));
+function survivingFields(el: HTMLElement, committed: [HTMLElement, number, number][], old: string, next: string):
+  Map<HTMLElement, HTMLElement> {
+  const alive = new Map(committed.map(([field]) => [field, field] as const).filter(([field]) => el.contains(field)));
   const copies = liveFields(el).filter((field) => !alive.has(field));
   for (const [field, at, n] of committed) {
     if (alive.has(field)) continue;
@@ -1118,10 +1132,44 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
     };
     const copy = copies.find((candidate) => fieldKey(candidate) === key && asItWas(candidate));
     if (!copy) continue;
-    alive.add(field);
+    alive.set(field, copy);
     copies.splice(copies.indexOf(copy), 1);
   }
   return alive;
+}
+
+/**
+ * The edit that turned `old`, the committed text of `el`, into `next`, as [start, length, text] spans of `old` in
+ * ascending order (issue #1886). Each field atom the edit left (`alive`, recorded field to its element now) divides both
+ * texts, and each part between atoms that changed is one span, from its first changed character to its last, covering
+ * whole every atom the edit took out of it. Diffed as one span, edits on both sides of an atom would cover it and
+ * rewrite the field as plain text, its hidden code with it, and literal text alike an atom's counted text could be
+ * matched with the atom instead of itself. Null when no atom is left, or the atoms left are not where their recorded
+ * order and text put them in `next`.
+ */
+function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLElement, number, number][],
+  alive: Map<HTMLElement, HTMLElement>): [number, number, string][] | null {
+  const kept = committed.filter(([field]) => alive.has(field)).sort((a, b) => a[1] - b[1]);
+  if (!kept.length) return null;
+  const spans: [number, number, string][] = [];
+  let from = 0, to = 0;
+  for (const part of [...kept.map(([field, at, n]) => [at, fieldOffset(el, alive.get(field)!), n]), [old.length, next.length, 0]]) {
+    const [at, now, n] = part;
+    if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
+    const was = old.slice(from, at), is = next.slice(to, now);
+    const gone = committed.filter(([field, start, length]) => !alive.has(field) && start >= from && start + length <= at);
+    const first = Math.min(was.length, ...gone.map(([, start]) => start - from));
+    const last = Math.max(0, ...gone.map(([, start, length]) => start + length - from));
+    let p = 0;
+    while (p < Math.min(was.length, is.length) && p < first && was[p] === is[p]) p++;
+    let s = 0;
+    while (s < Math.min(was.length, is.length) - p && s < was.length - last
+      && was[was.length - 1 - s] === is[is.length - 1 - s]) s++;
+    if (gone.length || p + s < Math.max(was.length, is.length)) spans.push([from + p, was.length - p - s, is.slice(p, is.length - s)]);
+    from = at + n;
+    to = now + n;
+  }
+  return spans;
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -3310,6 +3358,7 @@ export class DocxEditor {
       pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
+    el.addEventListener("dragstart", keepFieldsFromDrag);
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
     // anchor its caller already stamped) so the band chrome can still address it.
     const stamped = el.getAttribute("data-hf-anchor");
@@ -3777,21 +3826,21 @@ export class DocxEditor {
       );
     }
 
-    // Field atoms, where the committed text has them (issue #1875). The caret is never inside one. An atom the edit
-    // took out goes whole: the diff is bounded to cover it, so no character of its counted text is matched with the same
-    // character beside it or typed in its place. An edit the diff puts partly inside an atom still there is text typed
-    // or deleted beside it: it moves to the atom's edge where it gives the same text, covers every atom taken out and
-    // touches no atom still there; else it widens to cover the atom.
-    const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
-    const minLen = Math.min(old.length, next.length);
-    let p = 0;
-    while (p < minLen && p < first && old[p] === next[p]) p++;
-    let s = 0;
-    while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
-
-    let start = p;
-    let len = old.length - p - s;
-    let middle = next.slice(p, next.length - s);
+    // The edit as spans of the committed text, each to be replaced by text of `next`: one per part between the field
+    // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
+    // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
+    // character of its counted text is matched with the same character beside it or typed in its place.
+    let spans = editSpans(el, old, next, fields, alive);
+    if (!spans) {
+      const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
+      const minLen = Math.min(old.length, next.length);
+      let p = 0;
+      while (p < minLen && p < first && old[p] === next[p]) p++;
+      let s = 0;
+      while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+      spans = [[p, old.length - p - s, next.slice(p, next.length - s)]];
+    }
+    if (!spans.length) return null;
 
     // A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
     // (issue #1887). The session's own text says whether it is there. Text typed after the placeholder replaces it as far
@@ -3800,16 +3849,47 @@ export class DocxEditor {
     const end = old.length - 1;
     const padded = fields.length > 0 && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1);
     const held = padded ? old.slice(0, end) : old;
-    if (padded && start + len > end) {
+    const lastSpan = spans[spans.length - 1];
+    if (padded && lastSpan[0] + lastSpan[1] > end) {
+      let [start, , middle] = lastSpan;
       // The placeholder is still in the block's text; recording the text as committed takes it out.
-      if (start === end && len === 1 && /^[\u00a0 ]/.test(middle)) {
+      if (start === end && lastSpan[1] === 1 && /^[\u00a0 ]/.test(middle)) {
         middle = middle.slice(1);
         placeholderKept.set(el, end);
       }
       start = Math.min(start, end);
-      len = end - start;
+      spans[spans.length - 1] = [start, end - start, middle];
     }
 
+    // One span is the commit. Several go in one undo step, the last first, so the offsets of the others still hold.
+    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, held, fields, alive, ...spans[0]);
+    const bridge = this.exports.DocxSessionBridge;
+    const tx = bridge.BeginTransaction?.(this.handle);
+    let text = held, id = fullId, result: EditResultLite | null = null;
+    for (const [start, len, middle] of spans.reverse()) {
+      result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle);
+      if (!result?.success) {
+        if (tx !== undefined) bridge.RollbackTransaction?.(tx);
+        return result;
+      }
+      id = result.modified?.[0]?.id ?? id;
+      text = text.slice(0, start) + middle + text.slice(start + len);
+    }
+    if (tx !== undefined) bridge.CommitTransaction!(tx);
+    return result;
+  }
+
+  /**
+   * Commit one span of a block's edit (see `commitTextChange`): replace `len` characters at `start` of the text the
+   * session holds, `held`, with `middle`, keeping field atoms whole. `old` and `next` are the block's committed and
+   * current text, and `fields`/`alive` its recorded field atoms and those the edit left.
+   */
+  private commitSpan(el: HTMLElement, fullId: string, old: string, next: string, held: string,
+    fields: [HTMLElement, number, number][], alive: Map<HTMLElement, HTMLElement>,
+    start: number, len: number, middle: string): EditResultLite | null {
+    // An edit the diff puts partly inside an atom still there (only a one-span diff can) is text typed or deleted beside
+    // it: it moves to the atom's edge where it gives the same text, covers every atom taken out and touches no atom still
+    // there; else it widens to cover the atom.
     const fits = (from: number) => fields.every(([field, at, n]) => !alive.has(field) ? from <= at && from + len >= at + n
       : len === 0 ? !(from > at && from < at + n) : from + len <= at || from >= at + n);
     for (const [field, at, n] of fields) {
@@ -3865,8 +3945,8 @@ export class DocxEditor {
         { expectRejection: true }, // a refusal here only selects the fallback below
       );
       if (inserted.success) return inserted;
-      if (start > 0) { start -= 1; len = 1; middle = old[start] + middle; }
-      else { len = 1; middle = middle + old[0]; }
+      if (start > 0) { start -= 1; len = 1; middle = held[start] + middle; }
+      else { len = 1; middle = middle + held[0]; }
     }
 
     return this.parseEdit(

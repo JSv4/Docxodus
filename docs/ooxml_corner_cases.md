@@ -10174,10 +10174,17 @@ element with its place in the committed text (its length without the converter's
 there when its element is, or when an element nothing accounts for has its kind, type and counted text and the text
 before it or after it is as it was: Chromium swaps the element of the atom after a link built from a merged address
 for a copy during some key presses that change nothing (ArrowRight, then Delete), and an edit must not read that as a
-removed field (#1887). An atom an edit took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
-same character beside it or typed in its place. An edit the diff puts partly inside an atom still there (text typed
-beside a field whose counted text begins with the typed character) moves to the atom's edge, still covering every
-atom taken out and touching no other, else widens to cover it. A field
+removed field (#1887). The editor commits a block's change part by part (#1886): each atom the edit left divides the committed text and
+the block's text, and each part between atoms that changed is one span, from its first changed character to its
+last (`editSpans`); the spans go to the session last first, in one undo step. As one span from the first changed
+character to the last, edits on both sides of an atom, made before the block committed, covered it and rewrote the
+field as text, its hidden code included, and deleting literal text alike the next atom's counted text could take
+that atom's characters instead of the literal. An atom an edit took out goes whole: the text diff is bounded to cover
+it, so no character of its counted text is matched with the same character beside it or typed in its place. Only
+when the atoms left are not in their recorded order is the edit one span; one the diff then puts partly inside an
+atom still there moves to the atom's edge, still covering every atom taken out and touching no other, else widens to
+cover it. A selection holding an atom, and a link built around one, are not dragged: dropped, the atom would be the
+text it shows, a copy that is no field. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
 or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
@@ -10248,11 +10255,6 @@ Known limits:
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
   link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
   selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it.
-- The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
-  together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
-  covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text
-  that span holds in the page's counting, its hidden code text included. A stamped reference field's atom does
-  the same.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.
