@@ -185,11 +185,12 @@ internal static class IrBlockAligner
         EnforceInPlaceOrderMonotonicity(leftBlocks, rightBlocks, similarity, settings, leftKind,
             rightKind, leftMatch, rightMatch, splitGroups, mergeGroups);
 
-        // Under an anchor minimum, a short paragraph is placed by the content around it (issue #1892): a part of a gap,
-        // between two in-place pairs, that holds a short paragraph the fill left deleted and one it left inserted is filled
-        // again as a gap of its own, where a renumbered label meets only the label across from it. The fill of the whole
-        // gap had paired them, or left them, by what the gap's content pairs, formed afterwards or released by the
-        // crossing cut, did not yet divide. The refill pairs only inside its parts, so a crossing it makes is its own.
+        // Under an anchor minimum, a renumbered label is placed by the content around it (issue #1892): a part of a gap,
+        // between two in-place pairs, that holds a label the fill left deleted and one it left inserted that differ only
+        // in their numbers is filled again as a gap of its own, where the label meets only the label across from it. The
+        // fill of the whole gap had paired them, or left them, before the gap's content pairs, formed afterwards or kept
+        // by the crossing cut, divided it. A heading moved or renamed has no such partner, so it keeps its move, or its
+        // deletion and insertion. The refill pairs only inside its parts, so a crossing it makes is its own.
         if (settings.MinimumAnchorWordCount > 0 && RefillShortLeftovers(leftBlocks, rightBlocks, leftKind, rightKind,
                 leftMatch, rightMatch, similarity, settings, splitGroups, mergeGroups, leftBodyFullRewriteGroups,
                 rightBodyFullRewriteGroups, markBodyFullRewriteGaps, ref nextBodyFullRewriteGroupId, leftRewrites, rightRewrites))
@@ -2730,7 +2731,9 @@ internal static class IrBlockAligner
         List<(int SingularIndex, List<int> PluralIndexes)> splitGroups,
         List<(int SingularIndex, List<int> PluralIndexes)> mergeGroups)
     {
-        // Under an anchor minimum, a pair of two paragraphs below it (labels, blanks) weighs as a blank spacer does.
+        // Under an anchor minimum a paragraph below it is weaker evidence of where the documents line up: a pair of two
+        // blank paragraphs weighs as a blank spacer, and any other pair of two short paragraphs as one block instead of
+        // two, so one never outweighs a pair of real content, an edited one included, but several still do.
         bool IsShortPair(int li, int rj) => settings.MinimumAnchorWordCount > 0
             && IsShortParagraph(leftBlocks[li], similarity, settings) && IsShortParagraph(rightBlocks[rj], similarity, settings);
 
@@ -2782,7 +2785,13 @@ internal static class IrBlockAligner
         {
             if (units[u] is { Group: -1, Kind: not IrAlignmentKind.Split and not IrAlignmentKind.Merge } pair &&
                 IsShortPair(pair.LeftIndex, pair.RightPosition))
-                units[u] = pair with { Weight = new(0, 0, 1) };
+                units[u] = pair with
+                {
+                    Weight = similarity.IsBlankSpacer(leftBlocks[pair.LeftIndex]) && similarity.IsBlankSpacer(rightBlocks[pair.RightPosition])
+                        ? new(0, 0, 1)
+                        : new(1, pair.Kind == IrAlignmentKind.Modified
+                            ? similarity.Score(leftBlocks[pair.LeftIndex], rightBlocks[pair.RightPosition]) : 1, 0),
+                };
             else if (units[u] is { Kind: IrAlignmentKind.Modified } unit)
                 units[u] = unit with
                 {
@@ -2841,14 +2850,17 @@ internal static class IrBlockAligner
             RemoveGroupsAt(mergeGroups, releasedMerges);
     }
 
-    /// <summary>A paragraph with fewer words than the anchor minimum, a blank one included.</summary>
+    /// <summary>A blank paragraph, or one with words but fewer than the anchor minimum (a label). A paragraph holding only
+    /// a picture, a text box or a note reference has no words and is neither.</summary>
     private static bool IsShortParagraph(IrBlock block, IrBlockSimilarity similarity, IrDiffSettings settings) =>
-        block is IrParagraph p && !similarity.HasAnchorWords(p, settings.MinimumAnchorWordCount);
+        block is IrParagraph p && (similarity.IsBlankSpacer(p)
+            || (similarity.WordCount(p) > 0 && !similarity.HasAnchorWords(p, settings.MinimumAnchorWordCount)));
 
     /// <summary>
-    /// Fill again each part of a gap, between two neighbouring in-place pairs, that holds a short paragraph (below the
-    /// anchor minimum, not blank) left deleted and another left inserted (issue #1892): the part's deleted and inserted
-    /// blocks become free, keeping nothing the first fill recorded for them, and the ordinary gap fill places them.
+    /// Fill again each part of a gap, between two neighbouring in-place pairs, that holds a label (a paragraph with words,
+    /// but fewer than the anchor minimum) left deleted and another left inserted that are the same apart from their
+    /// numbers (issue #1892), as the labels of renumbered entries are: the part's deleted and inserted blocks become free,
+    /// keeping nothing the first fill recorded for them, and the ordinary gap fill places them.
     /// </summary>
     /// <returns>Whether any part was filled again.</returns>
     private static bool RefillShortLeftovers(
@@ -2860,7 +2872,11 @@ internal static class IrBlockAligner
         int?[]? leftBodyFullRewriteGroups, int?[]? rightBodyFullRewriteGroups,
         bool markBodyFullRewriteGaps, ref int nextBodyFullRewriteGroupId, bool[] leftRewrites, bool[] rightRewrites)
     {
-        bool Label(IrBlock block) => IsShortParagraph(block, similarity, settings) && !similarity.IsBlankSpacer(block);
+        // A label's text with each run of digits read as one numeral, or null for a block that is no numbered label.
+        string? Numbered(IrBlock block) =>
+            block is IrParagraph p && similarity.WordCount(p) > 0 && IsShortParagraph(p, similarity, settings)
+                && Numerals.Replace(string.Concat(p.Inlines.OfType<IrTextRun>().Select(t => t.Text)), "#") is { } text
+                && text.Contains('#') ? text : null;
 
         // Every in-place correspondence, a group contributing one per member, in left order.
         var points = new List<(int Left, int Right)>();
@@ -2882,12 +2898,15 @@ internal static class IrBlockAligner
             int leftFrom = lastLeft + 1, rightFrom = lastRight + 1;
             lastLeft = Math.Max(lastLeft, pl);
             lastRight = Math.Max(lastRight, pr);
-            bool deletedLabel = false, insertedLabel = false;
-            for (int li = leftFrom; li < pl && !deletedLabel; li++)
-                deletedLabel = leftKind[li] == IrAlignmentKind.Deleted && Label(leftBlocks[li]);
-            for (int rj = rightFrom; rj < pr && deletedLabel && !insertedLabel; rj++)
-                insertedLabel = rightKind[rj] == IrAlignmentKind.Inserted && Label(rightBlocks[rj]);
-            if (!insertedLabel)
+            var deleted = new HashSet<string>(StringComparer.Ordinal);
+            for (int li = leftFrom; li < pl; li++)
+                if (leftKind[li] == IrAlignmentKind.Deleted && Numbered(leftBlocks[li]) is { } label)
+                    deleted.Add(label);
+            bool renumbered = false;
+            for (int rj = rightFrom; rj < pr && deleted.Count > 0 && !renumbered; rj++)
+                renumbered = rightKind[rj] == IrAlignmentKind.Inserted && Numbered(rightBlocks[rj]) is { } label
+                    && deleted.Contains(label);
+            if (!renumbered)
                 continue;
 
             for (int li = leftFrom; li < pl; li++)
@@ -2913,6 +2932,9 @@ internal static class IrBlockAligner
         }
         return refilled;
     }
+
+    private static readonly System.Text.RegularExpressions.Regex Numerals =
+        new(@"\p{Nd}+", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static void RemoveGroupsAt(
         List<(int SingularIndex, List<int> PluralIndexes)> groups, HashSet<int> removeIndexes)

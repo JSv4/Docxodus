@@ -99,6 +99,52 @@ public class IrBlockAlignerTests
         AssertInvariants(left, right, alignment);
     }
 
+    // Issue #1892: several short paragraphs that kept their order outweigh one edited paragraph that moved past them, as
+    // without the minimum: the edited paragraph is the move, not each of the short ones.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(7)]
+    public void ShortParagraphsKeepTheirPlaceAgainstOneEditedParagraphThatMoved(int count)
+    {
+        string[] fruit = { "Apples", "Pears", "Plums", "Cherries", "Grapes", "Melons", "Figs" };
+        var list = fruit.Take(count).ToArray();
+        var left = Doc(list.Prepend("Harvest notes are kept in the green ledger.").ToArray());
+        var right = Doc(list.Append("Harvest notes are kept in the blue ledger.").ToArray());
+        var alignment = Align(left, right, new IrDiffSettings { MinimumAnchorWordCount = 2 });
+        Assert.Equal(count, Count(alignment, IrAlignmentKind.Unchanged));
+        Assert.Equal(1, Count(alignment, IrAlignmentKind.MovedModified));
+        AssertInvariants(left, right, alignment);
+    }
+
+    // Issue #1892: a short paragraph found unchanged elsewhere keeps its move, and a new one is an insertion, when an
+    // edited paragraph beside them divides the gap: the refill renumbers only labels that have twins on both sides.
+    [Fact]
+    public void AShortHeadingThatMovedIsNotRenamedBesideAnEditedParagraph()
+    {
+        const string a = "Wardens record the river level at dawn.", b = "Boats wait at the lower pool.";
+        var left = Doc(a, "Summary", "Readings above the mark are reported daily.", "Notes", b);
+        var right = Doc(a, "Remarks", "Readings above the red mark are reported daily.", b, "Summary");
+        var alignment = Align(left, right, new IrDiffSettings { MinimumAnchorWordCount = 2 });
+        Assert.Equal(IrAlignmentKind.Moved, Assert.Single(alignment.Entries, e => e.Right is { } r && Text(r) == "Summary").Kind);
+        Assert.Equal(IrAlignmentKind.Inserted, Assert.Single(alignment.Entries, e => e.Right is { } r && Text(r) == "Remarks").Kind);
+        Assert.Equal(IrAlignmentKind.Deleted, Assert.Single(alignment.Entries, e => e.Left is { } l && Text(l) == "Notes").Kind);
+        Assert.Equal(IrAlignmentKind.Modified,
+            Assert.Single(alignment.Entries, e => e.Right is { } r && Text(r).StartsWith("Readings", StringComparison.Ordinal)).Kind);
+        AssertInvariants(left, right, alignment);
+    }
+
+    [Fact]
+    public void AShortHeadingSwappedWithANewOneKeepsItsIdentity()
+    {
+        const string a = "Wardens record the river level at dawn.", b = "Boats wait at the lower pool.";
+        var left = Doc(a, "Definitions", "Readings above the mark are reported daily.", "Scope", b);
+        var right = Doc(a, "Overview", "Readings above the red mark are reported daily.", "Definitions", b);
+        var alignment = Align(left, right, new IrDiffSettings { MinimumAnchorWordCount = 2 });
+        Assert.Equal(IrAlignmentKind.Moved, Assert.Single(alignment.Entries, e => e.Right is { } r && Text(r) == "Definitions").Kind);
+        Assert.DoesNotContain(alignment.Entries, e => e.Kind == IrAlignmentKind.Modified && e.Left is { } l && Text(l) == "Scope");
+        AssertInvariants(left, right, alignment);
+    }
+
     [Fact]
     public void Identity_all_unchanged()
     {

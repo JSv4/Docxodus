@@ -971,23 +971,27 @@ was then deleted whole and inserted again. The leftover `R3` labels became a mov
 for an entry removed before the edited one too, in either comparison direction and inside a
 table cell.
 
-Under the minimum, a pair of two paragraphs below it (a label, or a blank line between entries)
-now counts for no blocks in that cut, as an unchanged pair of blank spacers already did, since
-the caller has said such a paragraph is no evidence of where the documents line up. The edited
-text keeps its pair and the label pair is released. Then each part of a gap, between two
-in-place pairs, that holds a short paragraph left deleted and another left inserted is filled
-again by the ordinary gap fill: `R3` meets `R4` there and `R4` meets `R5`, and each is edited
-in place as it is beside an unchanged entry. The same refill places the labels when two
-entries are added or removed together and no label crossed anything.
+Under the minimum, a paragraph below it is weaker evidence of where the documents line up, as
+the caller has said. In that cut a pair of two labels (paragraphs with words, but fewer than
+the minimum) now counts as one block instead of two, so one label pair never outweighs a pair
+of real content, an edited one included, while several still outweigh one paragraph that moved
+past them; a pair of two blank lines between entries counts for no blocks, as an unchanged pair
+of blank spacers already did. The edited text keeps its pair and the label pair is released.
+Then each part of a gap, between two in-place pairs, that holds a label left deleted and one
+left inserted that differ only in their numbers (each run of digits read as one numeral) is
+filled again by the ordinary gap fill: `R3` meets `R4` there and `R4` meets `R5`, and each is
+edited in place as it is beside an unchanged entry. The same refill places the labels when two
+adjacent entries are added or removed together and no label crossed anything. Labels that
+differ in more than their numbers are not renumbered: a one-word heading that moved past an
+edited paragraph keeps its move, and one renamed to a new word stays a deletion and an
+insertion.
 
 Without the minimum nothing changes. Under it, the repository's `DiffFuzzer` comparisons
-(seeds 1–1500 at minimums 2 and 3) gave byte-identical redlines, and of the 184 comparisons
-of the `TestFiles/WC` pairs at minimum 2 only two documents of one-word paragraphs changed,
-both directions each: a one-word paragraph edited in place ("Three" to "THree") is now a
-word edit in its paragraph, as without the setting, instead of a deleted and an inserted
-paragraph. A label can still show as moved where entries were both added and removed, or
-removed on both sides of a kept one, in the same stretch: the kept entry's label is then the
-same paragraph in a new position.
+(seeds 1–1500 at minimums 2 and 3) and the 184 comparisons of the `TestFiles/WC` pairs at
+minimum 2 gave byte-identical redlines. A label can still show as moved where entries were
+both added and removed, or removed on both sides of a kept one, in the same stretch: the kept
+entry's label is then the same paragraph in a new position. Lettered and roman-numeral labels
+(`(a)`, `iv.`) are not read as numbers.
 
 ### Relevant code
 
