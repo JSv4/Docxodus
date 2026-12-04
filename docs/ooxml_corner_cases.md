@@ -10195,7 +10195,11 @@ a non-editable box, and with a link built around an atom on each side of the sel
 (`<a href><span contenteditable="false" data-field>…</span></a><span contenteditable="false" data-field>b</span><a
 href><span contenteditable="false" data-field>…</span></a>`, the middle atom selected) its own typing, deletion, paste
 or cut removed the selected atom, the second link and the rest of the paragraph, with no script running, and inserted
-nothing. A field
+nothing. Only a selection within the atom's paragraph is taken so: one reaching other paragraphs is left to the browser,
+as the editor commits only the paragraph it is in. Backspace and Delete take an atom only when nothing that shows lies
+between it and the caret: an image beside an atom takes no offset. ArrowRight over a link built around an atom stops inside the link, past the
+atom, and Shift+ArrowRight from there selects only the link's edge, over which Chromium's own typing inserted nothing:
+such a selection is a caret at its end outside the link. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
 or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the

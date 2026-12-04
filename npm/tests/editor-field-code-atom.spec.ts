@@ -1,4 +1,8 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
 import { test, expect, Page } from '@playwright/test';
+import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 
 // Issue #1875: a field whose code holds another field's result shows only its own result. The session still counts
 // the hidden result as the paragraph's text, so in the editor the field is one atom, a field marker whose cached text is
@@ -1341,6 +1345,198 @@ for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', '']
     expect(await fieldCount(page)).toBe(4);
   });
 }
+
+// A document of several blocks: the blank document's paragraph holding the first, the others after it.
+async function openBlocks(page: Page, blocks: string[], options: Record<string, unknown> = {}) {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(({ blocks, options }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    for (const xml of blocks.slice(1).reverse()) {
+      const edit = s.raw.insertXml(anchor, 'after', xml.replace(/^<w:(\w+)/, `<w:$1 ${ns}`));
+      if (!edit.success) throw new Error(JSON.stringify(edit));
+    }
+    if (!s.raw.replaceXml(anchor, `${start}${blocks[0]}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e), ...options });
+    w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
+    w.block = () => w.blocks()[0];
+  }, { blocks, options });
+}
+
+/** The text each paragraph shows on the page, once committed, and the text each shows when the saved document is
+ *  opened again: the page and the document must agree. */
+async function pageAndDocument(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate(() => {
+    const w = window as any;
+    const shown = (blocks: HTMLElement[]) => blocks.map((b) => (b.textContent ?? '').replace(/[‎‏ ]/g, '').trim());
+    const onPage = shown(w.blocks());
+    const again = document.createElement('div');
+    document.body.appendChild(again);
+    const reopened = w.Docxodus.DocxEditor.open(again, w.editor.save(), w.Docxodus, {});
+    const saved = shown(Array.from(again.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]')));
+    reopened.close?.();
+    again.remove();
+    return { onPage, saved, failures: w.failures as unknown[] };
+  });
+}
+
+const cellOf = (...paragraphs: string[]) => '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>'
+  + '<w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>' + paragraphs.map((p) => `<w:p>${p}</w:p>`).join('')
+  + '</w:tc></w:tr></w:tbl>';
+
+// Issue #1886, review: a selection holding an atom that reaches other paragraphs is not taken by the editor, which
+// commits only the paragraph it is in. Taken, the other paragraphs' text left the page and stayed in the document.
+test('typing over a selection from an atom\'s paragraph into the next ones in a table cell keeps the page and the document alike', async ({ page }) => {
+  await openBlocks(page, [run('Before'), cellOf(run('Lead ') + fields[0].xml + run(' tail'), run('Second para'), run('Third para'))]);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).blocks()[1];
+    block.focus();
+    const lead = block.querySelector('span')!.firstChild!;
+    window.getSelection()!.collapse(lead, 2);
+  });
+  for (const key of ['Shift+ArrowDown', 'Shift+ArrowDown']) await page.keyboard.press(key);
+  await page.keyboard.type('x');
+  const { onPage, saved: inDocument, failures } = await pageAndDocument(page);
+  expect(failures).toEqual([]);
+  expect(onPage).toEqual(inDocument);
+});
+
+test('an IME composition over a selection from an atom\'s paragraph into the next keeps the page and the document alike', async ({ page }) => {
+  await openBlocks(page, [run('Lead ') + fields[0].xml + run(' tail'), `<w:p>${run('Second para')}</w:p>`]);
+  await page.evaluate(() => {
+    const [first, second]: HTMLElement[] = (window as any).blocks();
+    first.focus();
+    const range = document.createRange();
+    range.setStart(first.querySelector('span')!.firstChild!, 2);
+    range.setEnd(second.querySelector('span')!.firstChild!, 3);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+  await cdp.send('Input.insertText', { text: 'か' });
+  const { onPage, saved: inDocument, failures } = await pageAndDocument(page);
+  expect(failures).toEqual([]);
+  expect(onPage).toEqual(inDocument);
+});
+
+// Issue #1886, review: an image beside an atom takes no offset, so Backspace just after the image, or Delete just before
+// it, is beside the image, not the atom: the field stays.
+const PICTURE = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'TestFiles', 'img.png'))
+  .toString('base64');
+/** A document of one paragraph, `Lead `, `before`, a picture, `after` and ` tail`, built as a package: the session puts
+ *  no picture in a paragraph holding a complex field, and its XML edits take no picture markup. */
+async function openWithPicture(page: Page, before: string, after: string) {
+  const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+  const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+    + '<wp:extent cx="254000" cy="254000"/><wp:docPr id="1" name="Picture 1"/>'
+    + `<a:graphic xmlns:a="${A}"><a:graphicData uri="${PIC}"><pic:pic xmlns:pic="${PIC}">`
+    + '<pic:nvPicPr><pic:cNvPr id="1" name="img.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+    + `<pic:blipFill><a:blip r:embed="rIdPicture" xmlns:r="${R_NS}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
+    + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="254000" cy="254000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+    + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+  const relationship = (id: string, kind: string, target: string) =>
+    `<Relationship Id="${id}" Type="${R_NS}/${kind}" Target="${target}"/>`;
+  const bytes = storedZip([
+    { name: '[Content_Types].xml', data: xml('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
+      + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+      + '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>') },
+    { name: '_rels/.rels', data: xml('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + relationship('rId1', 'officeDocument', 'word/document.xml') + '</Relationships>') },
+    { name: 'word/_rels/document.xml.rels', data: xml('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + relationship('rId1', 'styles', 'styles.xml') + relationship('rIdPicture', 'image', 'media/img.png') + '</Relationships>') },
+    { name: 'word/styles.xml', data: xml(`<w:styles xmlns:w="${W_NS}"/>`) },
+    { name: 'word/media/img.png', data: Buffer.from(PICTURE, 'base64') },
+    { name: 'word/document.xml', data: xml(`<w:document xmlns:w="${W_NS}"><w:body><w:p>${run('Lead ')}${before}${picture}${after}`
+      + `${run(' tail')}</w:p><w:sectPr/></w:body></w:document>`) },
+  ]);
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate((docx) => {
+    const w = window as any;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(docx), w.Docxodus,
+      { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, Array.from(bytes));
+}
+
+for (const [key, side] of [['Backspace', 'after'], ['Delete', 'before']] as const) {
+  test(`${key} beside an image ${side} an atom keeps the field`, async ({ page }) => {
+    await openWithPicture(page, side === 'after' ? fields[0].xml : '', side === 'after' ? '' : fields[0].xml);
+    // The caret on the image's far side from the atom.
+    await page.evaluate((side) => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const img = block.querySelector('img')!;
+      const parent = img.parentNode!;
+      window.getSelection()!.collapse(parent, Array.prototype.indexOf.call(parent.childNodes, img) + (side === 'after' ? 1 : 0));
+    }, side);
+    await page.keyboard.press(key);
+    expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+// Issue #1886, review: committed in two parts, text typed after a shown deletion stays after it when the part before
+// the atom changed length too.
+test('text typed after a shown deletion, with text typed before an atom too, is inserted after the deletion', async ({ page }) => {
+  const del = '<w:del w:id="7" w:author="Author" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>XY</w:delText></w:r></w:del>';
+  await openParagraph(page, run('Lead ') + fields[0].xml + run(' ab') + del + run('cd tail'),
+    { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' });
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const deletion = block.querySelector('del')!;
+    window.getSelection()!.collapse(deletion.parentNode!, Array.prototype.indexOf.call(deletion.parentNode!.childNodes, deletion) + 1);
+  });
+  await page.keyboard.type('Q');
+  await caret(page, 'before');
+  await page.keyboard.type('ZZZ');
+  expect(await saved(page)).toEqual({ text: 'Lead ZZZ1First abQcd tail', failures: [] });
+  expect(await savedXml(page)).toMatch(/>XY<\/w:delText>[\s\S]*<w:ins\b[\s\S]*>Q<\/w:t>/);
+});
+
+// Issue #1886, review: edits on both sides of an atom that Chromium then replaces with a copy keep the field.
+test('edits on both sides of an atom replaced by a copy keep the field', async ({ page }) => {
+  await open(page, mergedLink + ifB);
+  await caret(page, 'before');
+  await page.keyboard.type('X');
+  await caret(page, 'after');
+  await page.keyboard.type('.');
+  await editAtoms(page, { replace: [1] });
+  expect(await saved(page)).toEqual({ text: 'Lead X#mergedVisit1b. tail', failures: [] });
+  expect(await fieldCount(page)).toBe(4);
+});
+
+// Issue #1886: after ArrowRight over a merge-built link, Shift+ArrowRight selects only the link's edge, and the character
+// typed over that selection was lost. It goes after the link.
+test('a character typed after ArrowRight and Shift+ArrowRight over a merge-built link atom goes after the link', async ({ page }) => {
+  await open(page, mergedLink + ifB);
+  await caret(page, 'before');
+  for (const key of ['ArrowRight', 'Shift+ArrowRight']) await page.keyboard.press(key);
+  // The shape under test: a selection that holds nothing.
+  expect(await page.evaluate(() => { const s = window.getSelection()!; return [s.isCollapsed, s.toString()]; })).toEqual([false, '']);
+  await page.keyboard.type('x');
+  expect(await saved(page)).toEqual({ text: 'Lead #mergedVisitx1b tail', failures: [] });
+  expect(await fieldCount(page)).toBe(4);
+});
 
 // Issue #1886: an IME composition over a selected atom composed nothing; the browser does not compose over a
 // non-editable box.
