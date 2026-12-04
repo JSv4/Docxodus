@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- The `redline` CLI can keep the tracked changes its inputs already carry (#1895). `--preserve-input-revisions` sets `PreserveInputRevisions`, so a pending change both documents share stays in the redline under its own author, as Word's Combine keeps it; Reject All on that redline then rejects it too. Without the flag both documents are still compared as if their pending changes had been accepted, as Word's Compare does, and the tool now says so: a note on stderr names each input that had pending tracked changes and how many. Two identical files are still returned unchanged, with no note.
+- The `redline` CLI can keep the tracked changes its inputs already carry (#1895). `--preserve-input-revisions` sets `PreserveInputRevisions`, so pending changes stay in the redline under their own authors where the comparison leaves a paragraph, header, footer or note unchanged, and in inserted paragraphs. If the original has pending changes of its own, the modified document's are kept only where both documents carry the same change. Reject All on that redline also rejects the changes it kept. Without the flag both documents are still compared as if their pending changes had been accepted, and the tool now says so: a note on stderr counts the changes accepted in each input. Two identical files are still returned unchanged, with no note.
 
 ## [17.1.0] - 2026-11-30
 

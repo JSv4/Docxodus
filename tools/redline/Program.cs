@@ -207,8 +207,8 @@ class Program
     }
 
     /// <summary>
-    /// Tell the user on stderr that the comparison accepted <paramref name="document"/>'s pending
-    /// tracked changes. The redline is already written, so a failure here is reported, not fatal.
+    /// Tell the user on stderr how many of <paramref name="document"/>'s pending tracked changes the
+    /// comparison accepted. The redline is already written, so a failure here is reported, not fatal.
     /// </summary>
     static void NoteAcceptedRevisions(string path, WmlDocument document)
     {
@@ -216,15 +216,24 @@ class Program
         {
             if (!RevisionAccepter.HasTrackedRevisions(document))
                 return;
-            using var session = new DocxSession(document.DocumentByteArray);
-            Console.Error.WriteLine(
-                $"Note: {path} had {session.ListRevisions().Count} pending tracked change(s). They were compared as " +
-                "accepted, so the redline does not keep them; --preserve-input-revisions keeps them.");
+            // Count what the accept resolves, not every listed revision: the comments and glossary
+            // parts keep theirs.
+            var accepted = RevisionCount(document) - RevisionCount(RevisionProcessor.AcceptRevisions(document));
+            if (accepted > 0)
+                Console.Error.WriteLine(
+                    $"Note: {path}: {accepted} pending tracked change(s) were compared as accepted, so the redline " +
+                    "does not keep them; --preserve-input-revisions keeps them.");
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Note: could not check {path} for pending tracked changes: {ex.Message}");
         }
+    }
+
+    static int RevisionCount(WmlDocument document)
+    {
+        using var session = new DocxSession(document.DocumentByteArray);
+        return session.ListRevisions().Count;
     }
 
     static void PrintUsage()
@@ -261,11 +270,12 @@ class Program
         Console.WriteLine();
         Console.WriteLine("Tracked changes already in the inputs:");
         Console.WriteLine("  By default both documents are compared as if their pending tracked changes had been");
-        Console.WriteLine("  accepted, as Word's Compare does, and a note on stderr names each input that had any.");
-        Console.WriteLine("  --preserve-input-revisions keeps them under their own authors, as Word's Combine does,");
-        Console.WriteLine("  in paragraphs the comparison leaves unchanged, in inserted paragraphs, and in unchanged");
-        Console.WriteLine("  headers, footers and notes; elsewhere they are still accepted. Reject All on the redline");
-        Console.WriteLine("  then rejects them too.");
+        Console.WriteLine("  accepted, and a note on stderr counts the changes accepted in each input.");
+        Console.WriteLine("  --preserve-input-revisions keeps pending changes under their own authors where the");
+        Console.WriteLine("  comparison leaves a paragraph, header, footer or note unchanged, and in inserted");
+        Console.WriteLine("  paragraphs. If the original has pending changes of its own, the modified document's are");
+        Console.WriteLine("  kept only where both documents carry the same change. Everywhere else they are still");
+        Console.WriteLine("  accepted. Reject All on the redline also rejects the changes it kept.");
         Console.WriteLine();
         Console.WriteLine("Environment Variables:");
         Console.WriteLine("  REDLINE_DEBUG=1  Show detailed error information");

@@ -32,6 +32,22 @@ public class RedlineCliTests
     private static byte[] Plain(string term) =>
         IrTestDocuments.FromBodyXml($"<w:p><w:r><w:t>Deliver by the {term}.</w:t></w:r></w:p>").DocumentByteArray;
 
+    // The document plus a comment whose text holds a pending insertion. The comparison leaves
+    // the comments part's revisions in place, so this one is not accepted.
+    private static byte[] WithRevisedComment(byte[] bytes)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(bytes);
+        using (var package = WordprocessingDocument.Open(stream, true))
+        {
+            var part = package.MainDocumentPart!.AddNewPart<WordprocessingCommentsPart>();
+            using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write($"<w:comments xmlns:w=\"{IrTestDocuments.W}\"><w:comment w:id=\"0\" w:author=\"Reviewer\"><w:p>" +
+                $"<w:ins w:id=\"9\" {Prior}><w:r><w:t>comment edit</w:t></w:r></w:ins></w:p></w:comment></w:comments>");
+        }
+        return stream.ToArray();
+    }
+
     private static int PendingCount(byte[] bytes)
     {
         using var session = new DocxSession(bytes);
@@ -80,8 +96,8 @@ public class RedlineCliTests
         var lines = run.Stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
         Assert.Equal(new[]
         {
-            $"Note: {run.Original} had {PendingCount(original)} pending tracked change(s). They were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.",
-            $"Note: {run.Modified} had {PendingCount(modified)} pending tracked change(s). They were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.",
+            $"Note: {run.Original}: {PendingCount(original)} pending tracked change(s) were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.",
+            $"Note: {run.Modified}: {PendingCount(modified)} pending tracked change(s) were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.",
         }, lines);
     }
 
@@ -121,8 +137,19 @@ public class RedlineCliTests
     {
         var run = await Redline(Plain("Effective Date"), Contract("Commencement Date"));
 
-        Assert.StartsWith($"Note: {run.Modified} had ", run.Stderr, StringComparison.Ordinal);
+        Assert.StartsWith($"Note: {run.Modified}: ", run.Stderr, StringComparison.Ordinal);
         Assert.DoesNotContain(run.Original, run.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheNoteCountsOnlyTheChangesTheComparisonAccepted()
+    {
+        var original = Contract("Effective Date");
+
+        var run = await Redline(WithRevisedComment(original), Contract("Commencement Date"));
+
+        Assert.StartsWith($"Note: {run.Original}: {PendingCount(original)} pending tracked change(s) were compared",
+            run.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -136,8 +163,8 @@ public class RedlineCliTests
         var run = await Redline(Strict(Contract("Effective Date")), Strict(Contract("Commencement Date")));
 
         Assert.DoesNotContain("A. Counsel", Authors(run.Redline));
-        Assert.StartsWith($"Note: {run.Original} had ", run.Stderr, StringComparison.Ordinal);
-        Assert.Contains($"Note: {run.Modified} had ", run.Stderr, StringComparison.Ordinal);
+        Assert.StartsWith($"Note: {run.Original}: ", run.Stderr, StringComparison.Ordinal);
+        Assert.Contains($"Note: {run.Modified}: ", run.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]
