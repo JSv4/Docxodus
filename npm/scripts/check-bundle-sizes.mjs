@@ -180,9 +180,9 @@ const budgetsKiB = {
   // 68/72/82 gzip bytes over that: 166.913/166.969/145.864 KiB. Raise the three gates by the same rule.
   // 72/63/91 gzip bytes over that: 166.596/166.637/145.541 KiB. Raise the three gates by the same rule.
   // Copy and cut written by the editor (a line per paragraph, list numbers, formatting in the style, no hidden text) and
-  // edits refused in a paragraph wholly in a field's code (#1886) add 463/446/450 gzip bytes over that:
-  // 167.048/167.072/145.980 KiB. Raise the three gates by the same rule.
-  'embed.bundle.js': 167.1,
+  // edits refused in a paragraph wholly in a field's code (#1886) add 489/473/479 gzip bytes over that:
+  // 167.073/167.099/146.009 KiB. Raise the three gates by the same rule.
+  'embed.bundle.js': 167.2,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).

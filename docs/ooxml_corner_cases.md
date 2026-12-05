@@ -10204,9 +10204,11 @@ pasted in the editor is the clipboard's plain text, what the field shows; its HT
 or cut across paragraphs writes each field as the text it shows too, and puts one line break between paragraphs, an
 empty paragraph an empty line, a copy each list item's number; the browser's own copy put a blank line between them,
 and the space an empty paragraph renders as was its text in a cut (#1886). The editor writes the clipboard of every
-copy or cut that spans paragraphs or touches a paragraph holding a field, also one started in the page margin (fired at
-the document), with each element's formatting in its style and without `data-committed-text` or `data-field-cached`,
-which hold the text the page hides. A paragraph that shows nothing but fields (an
+copy or cut that spans paragraphs or touches a paragraph holding a field, also one that starts in the editor outside
+every paragraph (fired at the document), with each element's formatting in its style and without `data-committed-text`
+or `data-field-cached`, which hold the text the page hides. A copy of a selection that starts outside the editor, in
+the host page, is the browser's own, and its HTML still carries those attributes; keeping hidden text out of the
+page's attributes altogether would close that too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
 fields. The editor, reading the session's own text to know it is the placeholder (#1887), makes it the break Chromium
 holds the caret with on a line that shows nothing, which no offset or commit counts (#1886). The block's text is then
@@ -10278,9 +10280,11 @@ Known limits:
   leaves the emptied field, as before: no one piece holds all of its text.
 - A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
   shows nothing. The converter marks it `data-docx-field-code` in an editor's HTML (from the field annotations,
-  `ReadRenderableFields`; a paragraph's annotation is the field state where it starts, so an empty paragraph in the
-  code is marked too) and the editor refuses an edit to its text, as text typed there replaced the field's code
-  (#1886). It stays editable, so joining it with a neighbour or a selection across it acts as for any paragraph.
+  `ReadRenderableFields`: a paragraph's annotation is the field state where it starts, so an empty paragraph in the
+  code is marked too; a field left open has no code region, and text written directly in a field's code shows, so
+  neither marks one). The editor refuses text put there (typing, Tab, Enter, a picture, a selection replaced from
+  there), as it went into the field's code (#1886). It stays editable, so joining it with a neighbour or a selection
+  across it acts as for any paragraph.
 - A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
   paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built

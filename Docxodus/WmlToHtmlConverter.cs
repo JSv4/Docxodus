@@ -12699,18 +12699,18 @@ namespace Docxodus
         /// (<see cref="FieldCodeParagraphAttribute"/>).</summary>
         private static bool IsWhollyFieldCode(XElement paragraph) => paragraph.Attribute(FieldCodeParagraphAttribute) != null;
 
-        /// <summary>Set by <see cref="ReadRenderableFields"/> on a paragraph that starts in a field's code and whose run content,
-        /// if any, is all code, as the field annotations say. An attribute, unlike the annotations, survives the tree rewrites
-        /// before the paragraph is converted.</summary>
+        /// <summary>Set by <see cref="ReadRenderableFields"/> on a paragraph that starts in the code of a field that closes and
+        /// whose run content, if any, is all what the code hides (<see cref="HiddenInFieldCode"/>). An attribute, unlike the
+        /// annotations, survives the tree rewrites before the paragraph is converted.</summary>
         private static readonly XName FieldCodeParagraphAttribute = PtOpenXml.pt + "FieldCodeParagraph";
 
-        /// <summary>Whether <paramref name="element"/> is in a field's code: in its own field's code text, or within the code of
-        /// a field around it. For a paragraph, whether it starts there.</summary>
-        private static bool InFieldCode(XElement element) =>
-            element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>() is { } stack
-            && (stack.FirstOrDefault()?.FieldElementType is FieldRetriever.FieldElementTypeEnum.InstrText
-                    || (element.Name == W.p && stack.FirstOrDefault()?.FieldElementType == FieldRetriever.FieldElementTypeEnum.Begin)
-                || InFieldInstruction(element));
+        /// <summary>Whether a run's child <paramref name="element"/> is something a field's code hides: code text, or a field
+        /// character or a result the converter hides in the code of a field around it.</summary>
+        private static bool HiddenInFieldCode(XElement element) =>
+            element.Name == W.instrText || element.Name == W.delInstrText
+            || element.Attribute(HiddenFieldInstructionAttribute) != null
+            || (element.Name == W.fldChar && element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.FirstOrDefault()
+                ?.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText);
 
         private const string FieldAtomKind = "atom";
 
@@ -12821,14 +12821,6 @@ namespace Docxodus
         // those tree rewrites, unlike annotations.
         private static IEnumerable<RenderField> ReadRenderableFields(XElement root)
         {
-            // A paragraph that starts in a field's code (a paragraph's annotation is the state before it) and whose run content,
-            // if any, is all code lies wholly in the code: an empty one in a field's multi-paragraph code too.
-            foreach (var paragraph in root.Descendants(W.p))
-            {
-                if (InFieldCode(paragraph) && paragraph.Descendants(W.r).Where(run => run.Ancestors(W.p).First() == paragraph)
-                        .SelectMany(run => run.Elements()).Where(e => e.Name != W.rPr).All(InFieldCode))
-                    paragraph.SetAttributeValue(FieldCodeParagraphAttribute, true);
-            }
             var begins = new Dictionary<int, XElement>();
             var complete = new HashSet<int>();
             var open = new Stack<int>();
@@ -12858,6 +12850,18 @@ namespace Docxodus
                     if (!index.TryGetValue(owner.Id, out var list)) index[owner.Id] = list = new List<XElement>();
                     list.Add(element);
                 }
+            }
+            // A paragraph that starts in the code of a field that closes (a paragraph's annotation is the field state where it
+            // starts), and whose run content, if any, is all what that code hides, lies wholly in the code: an empty paragraph
+            // there too. Text written directly in a field's code shows, and a field left open has no code region.
+            foreach (var paragraph in root.Descendants(W.p))
+            {
+                var codeOf = paragraph.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
+                    .Where(i => i.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText).ToList();
+                if (codeOf is { Count: > 0 } && codeOf.All(i => complete.Contains(i.Id))
+                    && paragraph.Descendants(W.r).Where(run => run.Ancestors(W.p).First() == paragraph)
+                        .SelectMany(run => run.Elements()).Where(e => e.Name != W.rPr).All(HiddenInFieldCode))
+                    paragraph.SetAttributeValue(FieldCodeParagraphAttribute, true);
             }
             var fields = root.Descendants().Where(e => e.Name == W.fldSimple
                 || (e.Name == W.fldChar && (string?)e.Attribute(W.fldCharType) == "begin")).ToList();

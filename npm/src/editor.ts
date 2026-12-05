@@ -2135,7 +2135,7 @@ export class DocxEditor {
     });
     withoutHiddenText(clone);
     const html = clone.outerHTML;
-    if (blocks.length > 1 || !numbers) return { text: this.crossBlockText(blocks, numbers), html };
+    if (blocks.length > 1 || !numbers) return { text: this.crossBlockText(range, blocks, numbers), html };
     clone.style.position = "fixed";
     clone.style.left = "-100000px";
     clone.style.whiteSpace = "pre-wrap";
@@ -3953,6 +3953,7 @@ export class DocxEditor {
 
   /** Enter: split the block at the caret into two paragraphs. */
   private splitAtCaret(el: HTMLElement): void {
+    if (this.refusesText(el)) return;
     const rawOffset = caretOffsetIn(el);
     const unid = el.getAttribute("data-anchor");
     if (rawOffset == null || !unid) return;
@@ -4087,15 +4088,7 @@ export class DocxEditor {
     const alive = survivingFields(el, fields, old, next);
     const gone = fields.filter(([field]) => !alive.has(field));
     if (old === next && !gone.length) return null;
-    // A paragraph wholly in the code of a field begun in an earlier paragraph (the converter marks it) shows nothing, and
-    // text typed there replaced the field's code (issue #1886). Its text is refused, and the paragraph shown again as the
-    // document holds it; it stays editable, so the keys and selections beside it act as beside any paragraph.
-    if (el.hasAttribute("data-docx-field-code")) {
-      const refusal: EditResultLite = { success: false, error: { code: "unsupported_inline_boundary",
-        message: "This paragraph holds a field's code, which the editor does not edit", anchorId: fullId } };
-      this.reportEditFailure(refusal.error);
-      return refusal;
-    }
+    if (this.refusesText(el)) return { success: false };
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
@@ -4397,7 +4390,7 @@ export class DocxEditor {
    * with the caret after the tab. One edit, one undo step.
    */
   private insertTabAtCaret(el: HTMLElement): void {
-    if (this.closed || !el.isConnected) return;
+    if (this.closed || !el.isConnected || this.refusesText(el)) return;
     const unid = el.getAttribute("data-anchor");
     let fullId = this.anchorIdOf(el);
     if (!unid || !fullId) return;
@@ -4434,6 +4427,19 @@ export class DocxEditor {
    * this is where a rejection is reported (see {@link DocxEditorOptions.onEditFailed}), once, for
    * all of them. A caller probing an op it expects may be refused passes `expectRejection`.
    */
+  /**
+   * A paragraph wholly in the code of a field begun in an earlier paragraph (the converter marks it) shows nothing, and
+   * text put there by typing, Tab, Enter, a picture or a replaced selection went into the field's code (issue #1886).
+   * True, after reporting the refusal, when `el` is one. The paragraph stays editable, so joining it with a neighbour or
+   * a selection across it acts as for any paragraph.
+   */
+  private refusesText(el: HTMLElement): boolean {
+    if (!el.hasAttribute("data-docx-field-code")) return false;
+    this.reportEditFailure({ code: "unsupported_inline_boundary",
+      message: "This paragraph holds a field's code, which the editor does not edit", anchorId: this.anchorIdOf(el) ?? undefined });
+    return true;
+  }
+
   private parseEdit(json: string, opts?: { expectRejection?: boolean }): EditResultLite {
     let result: EditResultLite;
     try {
@@ -4671,6 +4677,8 @@ export class DocxEditor {
     const bridge = this.exports.DocxSessionBridge;
     const targets = this.multiBlockTargets(blocks);
     const first = targets[0], last = targets[targets.length - 1];
+    // Text that would go into a paragraph wholly in a field's code is refused there as typing is; the selection stays.
+    if (text && this.refusesText(first.block)) return true;
     const firstSpan = first.span ?? { start: 0, length: blockContentText(first.block).length };
     const lastSpan = last.span ?? { start: 0, length: blockContentText(last.block).length };
     const firstIndex = this.editableList().indexOf(first.block);
@@ -4764,11 +4772,10 @@ export class DocxEditor {
     }
   }
 
-  /** The selected text of a selection spanning blocks, a line for each block, each field the text it shows, and with
-   *  `numbers` a list item's number before it when the selection holds the item's start. An empty paragraph is an empty
-   *  line: the space it renders as is not its text (issue #1886). */
-  private crossBlockText(blocks: HTMLElement[], numbers = false): string {
-    const range = window.getSelection()!.getRangeAt(0);
+  /** The text of `range` over `blocks`, a line for each block, each field the text it shows, and with `numbers` a list
+   *  item's number before it when the range holds the item's start. An empty paragraph is an empty line: the space it
+   *  renders as is not its text (issue #1886). */
+  private crossBlockText(range: Range, blocks: HTMLElement[], numbers = false): string {
     return blocks.map((block) => {
       const part = document.createRange();
       part.selectNodeContents(block);
@@ -5947,7 +5954,7 @@ export class DocxEditor {
   insertImage(imageBase64: string, options: ImageInsertOptions = {}): boolean {
     const block = this.activeBlock;
     const bridge = this.exports.DocxSessionBridge;
-    if (this.closed || !block || typeof bridge.InsertImage !== "function") return false;
+    if (this.closed || !block || typeof bridge.InsertImage !== "function" || this.refusesText(block)) return false;
     let fullId = this.anchorIdOf(block);
     if (!fullId) return false;
     const idx = this.blockIndex(block);

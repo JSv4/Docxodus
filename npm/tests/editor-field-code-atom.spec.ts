@@ -453,6 +453,40 @@ test('text typed in a paragraph wholly in a field\'s code is refused, and the co
 });
 
 for (const [name, act] of [
+  ['Tab', async (page: Page) => {
+    await caretInBlock(page, 1, true);
+    await page.keyboard.press('Tab');
+  }],
+  ['Enter', async (page: Page) => {
+    await caretInBlock(page, 1, true);
+    await page.keyboard.press('Enter');
+  }],
+  ['Typing over a selection from it into the next paragraph', async (page: Page) => {
+    await page.evaluate(() => {
+      const blocks: HTMLElement[] = (window as any).blocks();
+      blocks[1].focus();
+      const range = document.createRange();
+      range.setStart(blocks[1], 0);
+      range.setEnd(blocks[2].querySelector('span')!.firstChild!, 2);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await page.keyboard.type('Z');
+  }],
+] as const) {
+  test(`${name} in a paragraph wholly in a field's code is refused, and the code stays`, async ({ page }) => {
+    await openBlocks(page, codeParagraphs);
+    await act(page);
+    const { texts, failures } = await paragraphTexts(page);
+    expect(texts).toEqual(['Mesa ', '', 'Shown canyon']);
+    expect(failures).toEqual([expect.objectContaining({ code: 'unsupported_inline_boundary' })]);
+    const xml = await savedDocumentXml(page);
+    expect(xml).toMatch(/<w:instrText[^>]*>"Shown" "Other" <\/w:instrText>/);
+    expect(xml).not.toMatch(/<w:tab\b|>Z</);
+  });
+}
+
+for (const [name, act] of [
   ['Backspace at the start of the paragraph after it', async (page: Page) => {
     await caretInBlock(page, 2, false);
     await page.keyboard.press('Backspace');
@@ -486,7 +520,8 @@ test('typing over a selection across a paragraph wholly in a field\'s code repla
 });
 
 // Issue #1886: a copy across paragraphs keeps each list item's number, carries its formatting in each element's style
-// also where the editor styles by class, and is the editor's also when the selection starts in the page margin.
+// also where the editor styles by class, and is the editor's also when the selection starts in the editor outside
+// every paragraph (such a copy is fired at the document).
 test('a copy across list items keeps each item\'s number, a line for each', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await openBlocks(page, [run('One'), `<w:p>${run('Two')}</w:p>`, `<w:p>${run('Three')}</w:p>`]);
@@ -512,7 +547,7 @@ test('a copy across paragraphs styled by class carries their formatting', async 
   expect(html).toMatch(/color: rgb\(255, 0, 0\)/);
 });
 
-test('a copy that starts in the page margin writes no hidden text, a line for each paragraph', async ({ page, context }) => {
+test('a copy that starts outside every paragraph writes no hidden text, a line for each paragraph', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await openBlocks(page, [run('Lead ') + fields[0].xml + run(' tail'), `<w:p>${run('Next')}</w:p>`]);
   await page.evaluate(() => {

@@ -329,6 +329,39 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         }
     }
 
+    // A field left open (a begin character and no end) has no code region, and text written directly in a field's code
+    // shows: neither marks a paragraph, which the editor would refuse to edit.
+    [Theory]
+    [InlineData("open")]
+    [InlineData("literal")]
+    public void AParagraphThatShowsTextIsNotMarkedAsFieldCode(string shape)
+    {
+        const string Begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
+        var body = shape == "open"
+            ? $"<w:p>{Run("Mesa ")}{Begin}{Code(" IF 1 = 1 ")}</w:p><w:p>{Run("Visible text")}</w:p><w:p>{Run("More")}</w:p>"
+            : $"<w:p>{Run("Mesa ")}{Begin}{Code(" IF 1 = 1 ")}</w:p><w:p>{Run("Literal")}</w:p>"
+                + $"<w:p><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Shown")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        using var stream = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            var ns = $"xmlns:w=\"{W.w}\"";
+            Put(main, $"<w:document {ns}><w:body>{body}<w:sectPr/></w:body></w:document>");
+            Put(main.AddNewPart<StyleDefinitionsPart>(), $"<w:styles {ns}/>");
+            Put(main.AddNewPart<DocumentSettingsPart>(), $"<w:settings {ns}/>");
+        }
+        int handle = DocxSessionOps.OpenSession(stream.ToArray(), null);
+        try
+        {
+            var html = DocxSessionOps.RenderEditorHtml(handle, Profile(paginated: false, referenceFields: false, stampAnchors: true));
+            Assert.DoesNotContain("data-docx-field-code", html);
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
     // Under tracked changes, an insertion that holds a field's start, code and result is where the field's atom is; the
     // field's end, after the insertion, adds no text.
     [Fact]
