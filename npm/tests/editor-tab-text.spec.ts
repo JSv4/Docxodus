@@ -295,8 +295,8 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     ['tab only', '<w:p><w:r><w:tab/></w:r></w:p>', '\t'],
     ['class-styled text', '<w:p><w:r><w:rPr><w:b/><w:i/><w:spacing w:val="40"/></w:rPr><w:t>Bold</w:t><w:tab/><w:t>Italic</w:t></w:r></w:p>', 'Bold\tItalic'],
     ['rich text', '<w:p><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>Bold</w:t><w:tab/><w:t>Italic</w:t></w:r></w:p>', 'Bold\tItalic'],
-    ['plain paragraph control', '<w:p><w:r><w:t>One Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One Two\n\nThree'],
-    ['two paragraphs', '<w:p><w:r><w:t>One</w:t><w:tab/><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One\tTwo\n\nThree'],
+    ['plain paragraph control', '<w:p><w:r><w:t>One Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One Two\nThree'],
+    ['two paragraphs', '<w:p><w:r><w:t>One</w:t><w:tab/><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One\tTwo\nThree'],
   ] as const) {
     test(`copy retains plain and rich content: ${name}`, async ({ page, context }) => {
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);

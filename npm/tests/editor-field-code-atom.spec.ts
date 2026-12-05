@@ -373,6 +373,71 @@ test('a selection across blocks copies and cuts each field as the text it shows'
   expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
 });
 
+// Issue #1886: a copy or cut puts no text the page hides on the clipboard, in the HTML's attributes either, and a copy
+// across paragraphs is the text a cut of it gives: a line for each paragraph, an empty paragraph an empty line.
+async function clipboardAfter(page: Page, key: 'Control+C' | 'Control+X') {
+  await page.keyboard.press(key);
+  return page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return { text: await navigator.clipboard.readText(), html: await (await item.getType('text/html')).text() };
+  });
+}
+
+/** Select from the start of block `from` to the end of block `to`. */
+const selectAcross = (page: Page, from: number, to: number) => page.evaluate(([from, to]) => {
+  const blocks: HTMLElement[] = (window as any).blocks();
+  blocks[from].focus();
+  const range = document.createRange();
+  range.setStart(blocks[from], 0);
+  range.setEnd(blocks[to], blocks[to].childNodes.length);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+}, [from, to]);
+
+for (const key of ['Control+C', 'Control+X'] as const) {
+  for (const [name, to] of [['in one paragraph', 0], ['across paragraphs', 1]] as const) {
+    test(`${key} of fields ${name} writes no hidden text into the clipboard HTML`, async ({ page, context }) => {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await openBlocks(page, [run('Lead ') + fields[0].xml + mergedLink, `<w:p>${run('Next')}</w:p>`]);
+      await selectAcross(page, 0, to);
+      const { text, html } = await clipboardAfter(page, key);
+      expect(text).toBe(to === 0 ? 'Lead FirstVisit' : 'Lead FirstVisit\nNext');
+      expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+    });
+  }
+}
+
+test('a copy across paragraphs is the text a cut of them gives, an empty paragraph an empty line', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('First ') + fields[0].xml, '<w:p/>', `<w:p>${run('Third')}</w:p>`]);
+  await selectAcross(page, 0, 2);
+  const copied = await clipboardAfter(page, 'Control+C');
+  await selectAcross(page, 0, 2);
+  const cut = await clipboardAfter(page, 'Control+X');
+  expect(copied.text).toBe('First First\n\nThird');
+  expect(cut.text).toBe(copied.text);
+});
+
+// Issue #1886: a paragraph wholly in the code of a field begun in an earlier paragraph is read-only: typed there, text
+// replaced the field's code.
+test('a paragraph wholly in a field\'s code is read-only, and its code stays', async ({ page }) => {
+  await openBlocks(page, [run('Mesa ') + char('begin') + code(' IF 1 = 1 '), `<w:p>${code('"Shown" "Other" ')}</w:p>`,
+    `<w:p>${char('separate')}${run('Shown')}${char('end')}${run(' canyon')}</w:p>`]);
+  const codeOnly = page.locator('p[data-docx-field-code]');
+  await expect(codeOnly).toHaveAttribute('contenteditable', 'false');
+  await codeOnly.click();
+  await page.keyboard.type('Q');
+  expect(await paragraphTexts(page)).toEqual({ texts: ['Mesa ', '', 'Shown canyon'], failures: [] });
+  const xml = await page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return s.raw.getXml(Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:'))[1]) as string;
+    } finally { s.close(); }
+  });
+  expect(xml).toContain('"Shown" "Other" ');
+});
+
 // Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
 // put text typed at the field's start after the field, and the deletion follows it there.
 for (const shape of ['lead', 'tail', 'apart'] as const) {

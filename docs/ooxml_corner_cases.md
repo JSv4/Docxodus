@@ -10201,7 +10201,10 @@ between it and the caret: an image beside an atom takes no offset. ArrowRight ov
 atom, and Shift+ArrowRight from there selects only the link's edge, over which Chromium's own typing inserted nothing:
 such a selection is a caret at its end outside the link. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
-or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
+or cut across paragraphs writes each field as the text it shows too, and puts one line break between paragraphs, an
+empty paragraph an empty line; the browser's own copy put a blank line between them, and the space an empty paragraph
+renders as was its text in a cut (#1886). The HTML a copy or cut of a field puts on the clipboard carries no
+`data-committed-text` or `data-field-cached`, which hold the text the page hides. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
 fields. The editor, reading the session's own text to know it is the placeholder (#1887), makes it the break Chromium
 holds the caret with on a line that shows nothing, which no offset or commit counts (#1886). The block's text is then
@@ -10272,7 +10275,8 @@ Known limits:
 - A replace-all that deletes a field's text in pieces (`ReplaceTextRange` deleting each `7` of a page number `77`)
   leaves the emptied field, as before: no one piece holds all of its text.
 - A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
-  shows nothing, and an edit there stays in the code, where it does not show either.
+  shows nothing. The converter marks it `data-docx-field-code` in an editor's HTML (from the field annotations,
+  `ReadRenderableFields`) and the editor keeps it read-only, as text typed there replaced the field's code (#1886).
 - A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
   paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built

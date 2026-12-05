@@ -285,6 +285,48 @@ public class WmlToHtmlConverterFieldCodeEditorTests
 
     // Under tracked changes, an insertion that holds a field's start, code and result is where the field's atom is; the
     // field's end, after the insertion, adds no text.
+    // Issue #1886: a paragraph wholly in the code of a field begun in an earlier paragraph is marked for the editor,
+    // which keeps it read-only: typed there, text went into the code. The paragraphs the field begins and ends in, and
+    // one holding a whole field that shows nothing, are not; with a field nested in the code, or none.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AParagraphWhollyInAFieldsCodeIsMarked(bool nested)
+    {
+        const string Begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
+        var body = $"<w:p>{Run("Mesa ")}{Begin}{Code(" IF 1 = 1 ")}</w:p>"
+            + $"<w:p>{Code("\"Shown\" ")}{(nested ? Field(Code(" MERGEFIELD Other "), Run("Other")) : Code("\"Other\" "))}</w:p>"
+            + $"<w:p>{Code(" \"Again\" ")}</w:p>"
+            + $"<w:p><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Shown")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+            + $"{Run(" canyon")}</w:p>"
+            + $"<w:p>{Field(Code(" IF ") + (nested ? Field(Code(" MERGEFIELD Title "), Run("Dr")) : Code("\"Dr\"")) + Code(" = \"\" \"\" \"\" "), "")}</w:p>";
+        using var stream = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            var ns = $"xmlns:w=\"{W.w}\"";
+            Put(main, $"<w:document {ns}><w:body>{body}<w:sectPr/></w:body></w:document>");
+            Put(main.AddNewPart<StyleDefinitionsPart>(), $"<w:styles {ns}/>");
+            Put(main.AddNewPart<DocumentSettingsPart>(), $"<w:settings {ns}/>");
+        }
+        int handle = DocxSessionOps.OpenSession(stream.ToArray(), null);
+        try
+        {
+            var anchors = SessionRegistry.Get(handle).ListBlocks().Body.Select(b => b.Id).ToList();
+            Assert.Equal(5, anchors.Count);
+            ForEachProfile(profile =>
+            {
+                var html = DocxSessionOps.RenderEditorHtml(handle, profile);
+                Assert.Equal(new[] { false, true, true, false, false },
+                    anchors.Select(a => (string?)Block(html, a).Attribute("data-docx-field-code") == "true"));
+            });
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
     [Fact]
     public void AFieldStartedInAnInsertionIsOneAtomThere()
     {
