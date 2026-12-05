@@ -2872,11 +2872,11 @@ internal static class IrBlockAligner
         int?[]? leftBodyFullRewriteGroups, int?[]? rightBodyFullRewriteGroups,
         bool markBodyFullRewriteGaps, ref int nextBodyFullRewriteGroupId, bool[] leftRewrites, bool[] rightRewrites)
     {
-        // A label's text with each run of digits read as one numeral, or null for a block that is no numbered label.
+        // A label's text (a field's result, as a SEQ number, included) with each run of digits read as one numeral, or null
+        // for a block that is no numbered label.
         string? Numbered(IrBlock block) =>
             block is IrParagraph p && similarity.WordCount(p) > 0 && IsShortParagraph(p, similarity, settings)
-                && Numerals.Replace(string.Concat(p.Inlines.OfType<IrTextRun>().Select(t => t.Text)), "#") is { } text
-                && text.Contains('#') ? text : null;
+                && Numerals.Replace(similarity.Text(p), "#") is { } text && text.Contains('#') ? text : null;
 
         // Every in-place correspondence, a group contributing one per member, in left order.
         var points = new List<(int Left, int Right)>();

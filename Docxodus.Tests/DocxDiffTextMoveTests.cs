@@ -144,6 +144,30 @@ public class DocxDiffTextMoveTests
         Assert.Equal(Ir.Diff.Docs.PlainTextWithTables(right), Ir.Diff.Docs.PlainTextWithTables(RevisionProcessor.AcceptRevisions(redline)));
     }
 
+    // Issue #1892: a label whose number is a SEQ field's result is renumbered in place too; its number is the field's
+    // result, which the tokenizer reads.
+    [Fact]
+    public void RenumberedSeqFieldLabelsBesideAnEditedEntry_StayInPlace()
+    {
+        static string Label(int n) => "<w:p><w:r><w:t xml:space=\"preserve\">Item </w:t></w:r>"
+            + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> SEQ Item \\* ARABIC </w:instrText></w:r>"
+            + $"<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>{n}</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        var rules = LibraryRules.Take(5).ToArray();
+        var revised = rules.Select((rule, i) => i == 2 ? EditRule(rule) : rule).Where((_, i) => i != 1).ToArray();
+        static string Story(string[] entries) => string.Concat(entries.Select((rule, i) => Label(i + 1) + P(rule)));
+        var (left, right) = (Doc(Story(rules)), Doc(Story(revised)));
+
+        var redline = new WmlDocument("seq.docx", Docxodus.Internal.DocxDiffOps.Compare(
+            left.DocumentByteArray, right.DocumentByteArray, """{"minimumAnchorWordCount":3}"""));
+
+        var paragraphs = Body(redline.DocumentByteArray).Descendants(W.p).ToArray();
+        Assert.DoesNotContain(paragraphs.SelectMany(p => p.Descendants()), e => e.Name == W.moveFrom || e.Name == W.moveTo);
+        var edit = Assert.Single(paragraphs, p => string.Concat(p.Descendants(W.t).Select(t => t.Value)) == EditRule(rules[2]));
+        Assert.DoesNotContain(edit.Elements(W.pPr).Elements(W.rPr).Elements(), e => e.Name == W.ins || e.Name == W.del);
+        Assert.Equal(Ir.Diff.Docs.PlainText(left), Ir.Diff.Docs.PlainText(RevisionProcessor.RejectRevisions(redline)));
+        Assert.Equal(Ir.Diff.Docs.PlainText(right), Ir.Diff.Docs.PlainText(RevisionProcessor.AcceptRevisions(redline)));
+    }
+
     [Fact]
     public void ShortHeadingMoveSurvivesTheAnchorMinimum()
     {

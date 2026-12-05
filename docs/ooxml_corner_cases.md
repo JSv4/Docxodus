@@ -978,7 +978,8 @@ of real content, an edited one included, while several still outweigh one paragr
 past them; a pair of two blank lines between entries counts for no blocks, as an unchanged pair
 of blank spacers already did. The edited text keeps its pair and the label pair is released.
 Then each part of a gap, between two in-place pairs, that holds a label left deleted and one
-left inserted that differ only in their numbers (each run of digits read as one numeral) is
+left inserted that differ only in their numbers (each run of digits read as one numeral, in the
+text the tokenizer reads, so a SEQ field's result counts) is
 filled again by the ordinary gap fill: `R3` meets `R4` there and `R4` meets `R5`, and each is
 edited in place as it is beside an unchanged entry. The same refill places the labels when two
 adjacent entries are added or removed together and no label crossed anything. Labels that
