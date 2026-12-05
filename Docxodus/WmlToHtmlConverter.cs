@@ -12616,18 +12616,37 @@ namespace Docxodus
             return kind(prefix.ToString());
         }
 
+        /// <summary>Whether a paragraph of <paramref name="root"/> starts while a field is open in its code, as one in the code
+        /// of a field begun in an earlier paragraph does: the annotation pass then marks the paragraphs that lie wholly in a
+        /// field's code (<see cref="FieldCodeParagraphAttribute"/>).</summary>
+        private static bool HasParagraphInFieldCode(XElement root)
+        {
+            var open = new Stack<bool>(); // For each open field: whether its code is still running.
+            foreach (var element in root.Descendants())
+            {
+                if (element.Name == W.p && open.Contains(true)) return true;
+                if (element.Name != W.fldChar) continue;
+                switch ((string?)element.Attribute(W.fldCharType))
+                {
+                    case "begin":
+                        open.Push(true);
+                        break;
+                    case "separate" when open.Count > 0:
+                        open.Pop();
+                        open.Push(false);
+                        break;
+                    case "end" when open.Count > 0:
+                        open.Pop();
+                        break;
+                }
+            }
+            return false;
+        }
+
         /// <summary>Whether a field's code holds something a nested field would show: a nested field's result (from its
         /// separate character on), or a simple field. That content is part of the code and does not show (issue #1875).
         /// A nested field with no result, such as the data field a citation manager nests in its citation's code, shows
         /// nothing either way.</summary>
-        /// <summary>Whether a paragraph of <paramref name="root"/> holds nothing but field code text, as one in the code of a
-        /// field begun in an earlier paragraph does; the annotation pass marks such a paragraph
-        /// (<see cref="FieldCodeParagraphAttribute"/>). One holding a field nested in the code is found by
-        /// <see cref="HasFieldInInstruction"/>.</summary>
-        private static bool HasCodeOnlyParagraph(XElement root) => root.Descendants(W.p).Any(paragraph =>
-            paragraph.Elements(W.r).SelectMany(run => run.Elements().Where(e => e.Name != W.rPr)).ToList() is { Count: > 0 } content
-            && content.All(e => e.Name == W.instrText || e.Name == W.delInstrText));
-
         private static bool HasFieldInInstruction(XElement root)
         {
             // For each open field: whether its separate character is still to come, and whether it is in a field's code.
@@ -12680,14 +12699,18 @@ namespace Docxodus
         /// (<see cref="FieldCodeParagraphAttribute"/>).</summary>
         private static bool IsWhollyFieldCode(XElement paragraph) => paragraph.Attribute(FieldCodeParagraphAttribute) != null;
 
-        /// <summary>Set by <see cref="ReadRenderableFields"/> on a paragraph whose run content, of which there is some, is all
-        /// a field's code, as the field annotations say: its own code text, or anything within the code of a field around
-        /// it. An attribute, unlike the annotations, survives the tree rewrites before the paragraph is converted.</summary>
+        /// <summary>Set by <see cref="ReadRenderableFields"/> on a paragraph that starts in a field's code and whose run content,
+        /// if any, is all code, as the field annotations say. An attribute, unlike the annotations, survives the tree rewrites
+        /// before the paragraph is converted.</summary>
         private static readonly XName FieldCodeParagraphAttribute = PtOpenXml.pt + "FieldCodeParagraph";
 
+        /// <summary>Whether <paramref name="element"/> is in a field's code: in its own field's code text, or within the code of
+        /// a field around it. For a paragraph, whether it starts there.</summary>
         private static bool InFieldCode(XElement element) =>
             element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>() is { } stack
-            && (stack.FirstOrDefault()?.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText || InFieldInstruction(element));
+            && (stack.FirstOrDefault()?.FieldElementType is FieldRetriever.FieldElementTypeEnum.InstrText
+                    || (element.Name == W.p && stack.FirstOrDefault()?.FieldElementType == FieldRetriever.FieldElementTypeEnum.Begin)
+                || InFieldInstruction(element));
 
         private const string FieldAtomKind = "atom";
 
@@ -12762,7 +12785,7 @@ namespace Docxodus
                 && part.GetXDocument().Root != null).ToList();
             var resolving = rendered.Where(part => HasResolvableFields(part.GetXDocument().Root!)).ToList();
             var parts = rendered.Where(part => resolving.Contains(part) || HasFieldInInstruction(part.GetXDocument().Root!)
-                || HasCodeOnlyParagraph(part.GetXDocument().Root!)).ToList();
+                || HasParagraphInFieldCode(part.GetXDocument().Root!)).ToList();
             if (parts.Count == 0) return;
             // Main is also the source of running style references. Its field annotations are
             // always required by body conversion, even if it has no supported field of its own.
@@ -12798,11 +12821,12 @@ namespace Docxodus
         // those tree rewrites, unlike annotations.
         private static IEnumerable<RenderField> ReadRenderableFields(XElement root)
         {
+            // A paragraph that starts in a field's code (a paragraph's annotation is the state before it) and whose run content,
+            // if any, is all code lies wholly in the code: an empty one in a field's multi-paragraph code too.
             foreach (var paragraph in root.Descendants(W.p))
             {
-                var content = paragraph.Descendants().Where(e => e.Parent?.Name == W.r && e.Name != W.rPr
-                    && e.Ancestors(W.p).First() == paragraph).ToList();
-                if (content.Count > 0 && content.All(InFieldCode))
+                if (InFieldCode(paragraph) && paragraph.Descendants(W.r).Where(run => run.Ancestors(W.p).First() == paragraph)
+                        .SelectMany(run => run.Elements()).Where(e => e.Name != W.rPr).All(InFieldCode))
                     paragraph.SetAttributeValue(FieldCodeParagraphAttribute, true);
             }
             var begins = new Dictionary<int, XElement>();

@@ -283,11 +283,10 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         }
     }
 
-    // Under tracked changes, an insertion that holds a field's start, code and result is where the field's atom is; the
-    // field's end, after the insertion, adds no text.
     // Issue #1886: a paragraph wholly in the code of a field begun in an earlier paragraph is marked for the editor,
-    // which keeps it read-only: typed there, text went into the code. The paragraphs the field begins and ends in, and
-    // one holding a whole field that shows nothing, are not; with a field nested in the code, or none.
+    // which refuses edits to its text: typed there, text went into the code. An empty paragraph in the code, and one whose
+    // code is a tracked insertion, are marked too; the paragraphs the field begins and ends in, and one holding a whole
+    // field that shows nothing, are not. With a field nested in the code, or none.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -296,7 +295,8 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         const string Begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
         var body = $"<w:p>{Run("Mesa ")}{Begin}{Code(" IF 1 = 1 ")}</w:p>"
             + $"<w:p>{Code("\"Shown\" ")}{(nested ? Field(Code(" MERGEFIELD Other "), Run("Other")) : Code("\"Other\" "))}</w:p>"
-            + $"<w:p>{Code(" \"Again\" ")}</w:p>"
+            + "<w:p/>"
+            + $"<w:p>{Ins(Code(" \"Again\" "))}</w:p>"
             + $"<w:p><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{Run("Shown")}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
             + $"{Run(" canyon")}</w:p>"
             + $"<w:p>{Field(Code(" IF ") + (nested ? Field(Code(" MERGEFIELD Title "), Run("Dr")) : Code("\"Dr\"")) + Code(" = \"\" \"\" \"\" "), "")}</w:p>";
@@ -313,13 +313,15 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         try
         {
             var anchors = SessionRegistry.Get(handle).ListBlocks().Body.Select(b => b.Id).ToList();
-            Assert.Equal(5, anchors.Count);
-            ForEachProfile(profile =>
+            Assert.Equal(6, anchors.Count);
+            var profiles = new List<string> { "{\"paginated\":false,\"renderTrackedChanges\":true,\"stampAnchors\":true}" };
+            ForEachProfile(profiles.Add);
+            foreach (var profile in profiles)
             {
                 var html = DocxSessionOps.RenderEditorHtml(handle, profile);
-                Assert.Equal(new[] { false, true, true, false, false },
+                Assert.Equal(new[] { false, true, true, true, false, false },
                     anchors.Select(a => (string?)Block(html, a).Attribute("data-docx-field-code") == "true"));
-            });
+            }
         }
         finally
         {
@@ -327,6 +329,8 @@ public class WmlToHtmlConverterFieldCodeEditorTests
         }
     }
 
+    // Under tracked changes, an insertion that holds a field's start, code and result is where the field's atom is; the
+    // field's end, after the insertion, adds no text.
     [Fact]
     public void AFieldStartedInAnInsertionIsOneAtomThere()
     {

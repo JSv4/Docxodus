@@ -1180,6 +1180,13 @@ function eachClonedElement(range: Range, clone: ParentNode,
  *  (issue #1886): an editor receiving the HTML that keeps `data-*` attributes would get the hidden merge values. */
 const HIDDEN_TEXT_ATTRIBUTES = ["data-committed-text", "data-field-cached"] as const;
 
+/** A list marker's text, its tab a tab character. */
+function listNumberText(marker: HTMLElement): string {
+  const copy = marker.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll("[data-docx-tab]").forEach((tab) => { tab.textContent = "\t"; });
+  return stripBidi(copy.textContent ?? "");
+}
+
 /** `root` and its descendants without {@link HIDDEN_TEXT_ATTRIBUTES}. */
 function withoutHiddenText<T extends ParentNode>(root: T): T {
   for (const name of HIDDEN_TEXT_ATTRIBUTES) {
@@ -2046,6 +2053,10 @@ export class DocxEditor {
     });
     if (typeof document !== "undefined") {
       document.addEventListener("selectionchange", this.onSelectionChange);
+      // A copy or cut of a selection that starts outside every block (dragged from the page margin) is fired at the
+      // document, not the container; the handlers take only a selection in the editor, and one event once.
+      document.addEventListener("copy", this.onCopy);
+      document.addEventListener("cut", this.onCut);
       document.addEventListener("mousedown", this.onMouseDown, true);
       document.addEventListener("mousemove", this.onMouseMove, true);
       document.addEventListener("mouseup", this.onMouseUp, true);
@@ -2059,21 +2070,35 @@ export class DocxEditor {
     if (this.closed || ev.defaultPrevented || !ev.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
     if (!this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
+    // The editor writes the clipboard where the browser's own copy would be wrong: a tab is a layout box to it; across
+    // paragraphs it puts a blank line between them; and beside a field it writes the text the page hides (a field's
+    // counted text, a paragraph's committed text) into the HTML's attributes (issue #1886).
+    const blocks = this.blocksInRange(range);
+    if (blocks.length < 2 && !blocks.some((block) => liveFields(block).length > 0)
+      && !range.cloneContents().querySelector("[data-docx-tab]")) return;
+    const { text, html } = this.clipboardPayload(range, blocks, true);
+    ev.clipboardData.setData("text/plain", text);
+    ev.clipboardData.setData("text/html", html);
+    ev.preventDefault();
+  };
+
+  /** The editable blocks `range` reaches, in document order. */
+  private blocksInRange(range: Range): HTMLElement[] {
+    return Array.from(this.container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .filter((block) => range.intersectsNode(block));
+  }
+
+  /**
+   * What a copy or cut of `range`, reaching `blocks`, puts on the clipboard. The HTML is the selection with its
+   * formatting written into each element's style (the copy leaves the stylesheet behind), a tab as a tab character,
+   * without the caret's placeholder breaks or the text the page hides. The text is a line for each block when the
+   * selection spans several, each field the text it shows, with its list number when `numbers` (a copy, not a cut,
+   * whose text pasted back would repeat it); in one block, the selection's own text, or as `crossBlockText` gives it
+   * for a cut.
+   */
+  private clipboardPayload(range: Range, blocks: HTMLElement[], numbers: boolean): { text: string; html: string } {
     const clone = this.container.ownerDocument.createElement("div");
     clone.append(range.cloneContents());
-    if (!clone.querySelector("[data-docx-tab]")) {
-      // A copy across paragraphs, or of a field, is what a cut of it gives (issue #1886): a line for each paragraph, each
-      // field the text it shows, and HTML without the text the page hides. The browser's own copy put a blank line
-      // between paragraphs and wrote a field's hidden code text into its attributes.
-      const start = this.editableBlockOf(range.startContainer);
-      const blocks = this.crossBlockSelection() ?? (start && clone.querySelector("[data-field]") ? [start] : null);
-      if (!blocks) return;
-      ev.clipboardData.setData("text/plain", this.crossBlockText(blocks));
-      ev.clipboardData.setData("text/html", this.clipboardHtml(range));
-      ev.preventDefault();
-      return;
-    }
-    withoutHiddenText(clone);
     // Range.cloneContents keeps selected descendants in document order, including partial
     // ancestors. Read styles and placeholder status from their live counterparts before the
     // clone loses its editing host and the document's class-based stylesheet.
@@ -2108,20 +2133,18 @@ export class DocxEditor {
       tab.textContent = "\t";
       tab.style.cssText = "display: inline; white-space: pre;";
     });
-    const richHtml = clone.outerHTML;
+    withoutHiddenText(clone);
+    const html = clone.outerHTML;
+    if (blocks.length > 1 || !numbers) return { text: this.crossBlockText(blocks, numbers), html };
     clone.style.position = "fixed";
     clone.style.left = "-100000px";
     clone.style.whiteSpace = "pre-wrap";
     clone.setAttribute("aria-hidden", "true");
     this.container.ownerDocument.body.append(clone);
     try {
-      // Across paragraphs, a line for each, as a cut gives (issue #1886); the clone's own text puts a blank line between.
-      const blocks = this.crossBlockSelection();
-      ev.clipboardData.setData("text/plain", blocks ? this.crossBlockText(blocks) : stripBidi(clone.innerText));
-      ev.clipboardData.setData("text/html", richHtml);
-      ev.preventDefault();
+      return { text: stripBidi(clone.innerText), html };
     } finally { clone.remove(); }
-  };
+  }
 
   /** Track the last meaningful selection so focus-stealing toolbar controls can still target it. */
   private readonly onSelectionChange = (): void => {
@@ -2569,6 +2592,8 @@ export class DocxEditor {
     this.container.removeEventListener("paste", this.onPasteOverBlocks);
     if (typeof document !== "undefined") {
       document.removeEventListener("selectionchange", this.onSelectionChange);
+      document.removeEventListener("copy", this.onCopy);
+      document.removeEventListener("cut", this.onCut);
       document.removeEventListener("mousedown", this.onMouseDown, true);
       document.removeEventListener("mousemove", this.onMouseMove, true);
       document.removeEventListener("mouseup", this.onMouseUp, true);
@@ -3575,12 +3600,9 @@ export class DocxEditor {
     // Chromium's whole-pixel pitch while the rest of the page does not (issue #1151).
     if (this.options.paginated && el.isConnected) applyUnroundedNormalLineHeights(el);
     if (!EDITABLE_TAGS.has(el.tagName)) return;
-    // A paragraph wholly in the code of a field begun in an earlier paragraph (the converter marks it) shows nothing,
-    // and typed there, text went into the field's code (issue #1886).
     if (
       el.closest("tr[class$='row-del'], tr[class*='row-del ']") ||
-      el.querySelector(":scope > del[class$='move-from'], :scope > del[class*='move-from ']") ||
-      el.hasAttribute("data-docx-field-code")
+      el.querySelector(":scope > del[class$='move-from'], :scope > del[class*='move-from ']")
     ) {
       el.setAttribute("contenteditable", "false");
       return;
@@ -4065,6 +4087,15 @@ export class DocxEditor {
     const alive = survivingFields(el, fields, old, next);
     const gone = fields.filter(([field]) => !alive.has(field));
     if (old === next && !gone.length) return null;
+    // A paragraph wholly in the code of a field begun in an earlier paragraph (the converter marks it) shows nothing, and
+    // text typed there replaced the field's code (issue #1886). Its text is refused, and the paragraph shown again as the
+    // document holds it; it stays editable, so the keys and selections beside it act as beside any paragraph.
+    if (el.hasAttribute("data-docx-field-code")) {
+      const refusal: EditResultLite = { success: false, error: { code: "unsupported_inline_boundary",
+        message: "This paragraph holds a field's code, which the editor does not edit", anchorId: fullId } };
+      this.reportEditFailure(refusal.error);
+      return refusal;
+    }
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
@@ -4733,47 +4764,46 @@ export class DocxEditor {
     }
   }
 
-  /** The selected text of a selection spanning blocks, a line for each block, each field the text it shows. An empty
-   *  paragraph is an empty line: the space it renders as is not its text (issue #1886). */
-  private crossBlockText(blocks: HTMLElement[]): string {
+  /** The selected text of a selection spanning blocks, a line for each block, each field the text it shows, and with
+   *  `numbers` a list item's number before it when the selection holds the item's start. An empty paragraph is an empty
+   *  line: the space it renders as is not its text (issue #1886). */
+  private crossBlockText(blocks: HTMLElement[], numbers = false): string {
     const range = window.getSelection()!.getRangeAt(0);
     return blocks.map((block) => {
       const part = document.createRange();
       part.selectNodeContents(block);
-      if (block.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      const startsHere = block.contains(range.startContainer);
+      if (startsHere) part.setStart(range.startContainer, range.startOffset);
       if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
       const text = blockContentText(cloneWithoutPlaceholders(part), true);
+      const marker = numbers ? block.querySelector<HTMLElement>(":scope > [data-list-marker]") : null;
+      const number = marker && (!startsHere || contentOffsetOf(block, range.startContainer, range.startOffset) === 0)
+        ? listNumberText(marker) : "";
       const id = trimSpaces(text) ? undefined : this.anchorIdOf(block);
-      return id && this.sessionTextOf(id) === "" ? "" : text;
+      return number + (id && this.sessionTextOf(id) === "" ? "" : text);
     }).join("\n");
   }
 
-  /** The HTML a copy or cut of `range` puts on the clipboard: its content, without the caret's placeholder breaks and
-   *  the text the page hides. */
-  private clipboardHtml(range: Range): string {
-    const holder = document.createElement("div");
-    holder.append(cloneWithoutPlaceholders(range));
-    return withoutHiddenText(holder).innerHTML;
-  }
-
-  /** Cut of a selection spanning blocks, or of a field: the browser's cut would remove the focused block's part only,
-   *  and would write a field's hidden code text into the clipboard HTML (issue #1886). The clipboard gets the selection
-   *  as copy gives it, then the selection goes: by the editor across the blocks it edits, a field's box with it in one
-   *  block, else by the browser's own deletion. */
+  /** Cut of a selection spanning blocks, or in a block holding a field: the browser's cut would remove the focused
+   *  block's part only, and would write the text the page hides into the clipboard HTML (issue #1886). The clipboard
+   *  gets the selection as a copy gives it, without list numbers, then the selection goes: by the editor across the
+   *  blocks it edits, a field's box with it in one block, else by the browser's own deletion. */
   private readonly onCut = (ev: ClipboardEvent): void => {
     if (this.closed || ev.defaultPrevented || !ev.clipboardData) return;
     const selection = window.getSelection();
     const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
-    const start = range ? this.editableBlockOf(range.startContainer) : null;
-    const blocks = this.crossBlockSelection();
-    if (!range || !start || (!blocks && !liveFields(start).some((field) => range.intersectsNode(field)))) return;
+    if (!range || !this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
+    const blocks = this.blocksInRange(range);
+    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0)) return;
     ev.preventDefault();
-    ev.clipboardData.setData("text/html", this.clipboardHtml(range));
-    ev.clipboardData.setData("text/plain", this.crossBlockText(blocks ?? [start]));
-    if (blocks && this.crossBlockEditable(blocks)) this.replaceCrossBlockSelection("");
-    else if (!blocks && takeSelectionHoldingFields(start)) {
-      start.dispatchEvent(new InputEvent("input", { inputType: "deleteByCut", bubbles: true, composed: true }));
-    } else start.ownerDocument.execCommand("delete");
+    const { text, html } = this.clipboardPayload(range, blocks, false);
+    ev.clipboardData.setData("text/html", html);
+    ev.clipboardData.setData("text/plain", text);
+    const spanning = this.crossBlockSelection();
+    if (spanning && this.crossBlockEditable(spanning)) this.replaceCrossBlockSelection("");
+    else if (blocks.length === 1 && takeSelectionHoldingFields(blocks[0])) {
+      blocks[0].dispatchEvent(new InputEvent("input", { inputType: "deleteByCut", bubbles: true, composed: true }));
+    } else blocks[0].ownerDocument.execCommand("delete");
   };
 
   /** Paste over a selection spanning blocks: the selection goes, and the clipboard's text takes
