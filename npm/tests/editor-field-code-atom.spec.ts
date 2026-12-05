@@ -968,7 +968,7 @@ for (const tracked of [false, true]) {
       // Nothing stands between the caret and the field (the placeholder is the caret's placeholder break, issue #1886),
       // so Backspace takes it, as beside any field that shows nothing: removed, or under tracking marked deleted.
       expect(await saved(page)).toEqual({ text: '', failures: [] });
-      if (tracked) expect(await savedXml(page)).toMatch(/<w:del\b[\s\S]*<w:fldChar\b/);
+      if (tracked) expect(await savedXml(page)).toMatch(/<w:del\b[^>]*>(?:(?!<\/w:del>)[\s\S])*<w:fldChar\b/);
       else expect(await savedXml(page)).not.toMatch(/<w:fldChar\b/);
     });
 }
@@ -1272,12 +1272,12 @@ test('native undo and redo after typing and bold in a paragraph that shows only 
 });
 
 // Backspace taking the only character shown beside a field that shows nothing leaves Chromium's caret placeholder before
-// the field; it is no line break.
+// the field; it is no line break, also once text is typed there.
 for (const [name, xml, options, counted] of [
   ['an atom whose result is empty', showsNothing, {}, 'Dr'],
   ['a page field with an empty result (page view)', field(code(' PAGE '), ''), { paginated: true }, ''],
-] as const) {
-  test(`Backspacing the only character shown beside ${name} writes no line break`, async ({ page }) => {
+] as const) for (const typed of ['', 'z']) {
+  test(`Backspacing the only character shown beside ${name}${typed ? ', then typing,' : ''} writes no line break`, async ({ page }) => {
     await openParagraph(page, run('x') + xml, options);
     await page.evaluate(() => {
       const block: HTMLElement = (window as any).block();
@@ -1288,10 +1288,12 @@ for (const [name, xml, options, counted] of [
       }
     });
     await page.keyboard.press('Backspace');
-    expect(await saved(page)).toEqual({ text: counted, failures: [] });
+    await page.keyboard.type(typed);
+    expect(await saved(page)).toEqual({ text: typed + counted, failures: [] });
     expect(await savedXml(page)).not.toMatch(/<w:br\b/);
   });
 }
+
 
 test('Shift+Enter before a field that shows nothing is a line break', async ({ page }) => {
   await openParagraph(page, showsNothing, {});

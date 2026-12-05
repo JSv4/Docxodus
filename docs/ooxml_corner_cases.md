@@ -10208,10 +10208,11 @@ holds the caret with on a line that shows nothing, which no offset or commit cou
 the session's from the start: a command right after typing there (bold, a font size, a comment, Tab, find and replace,
 a selection into the next paragraph) acts on the typed text, where it was refused or landed one character late, and
 nothing is taken out of the paragraph by script later, which had put the browser's own undo history out of step with
-the page. Backspace at the end of such a paragraph takes the field, as beside any field that shows nothing. A break
-Chromium puts before such fields, when Backspace takes the only character shown beside them, is that placeholder too,
-where it was saved as a line break; a break typed with Shift+Enter is marked, and is a line break. A field inside a
-rendered tracked deletion is not part of the paragraph's text.
+the page. Backspace at the end of such a paragraph takes the field, as beside any field that shows nothing. The break
+Chromium puts before such fields when a deletion leaves the paragraph showing nothing (Backspace taking the only
+character shown beside them) goes to the paragraph's end right after the deletion, where it is that placeholder too;
+before, it was saved as a line break, at once or once text was typed beside it. A field inside a rendered tracked
+deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's

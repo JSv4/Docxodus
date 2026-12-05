@@ -1185,25 +1185,32 @@ function isPlaceholderBreak(node: HTMLElement): boolean {
   if (node.tagName !== "BR" || node.hasAttribute("data-docx-break")) return false;
   let current: Node = node;
   while (current.parentElement) {
-    if (current.nextSibling) return holdsLineOfFieldsShowingNothing(node);
+    if (current.nextSibling) return false;
     if (current.parentElement.getAttribute("contenteditable") === "true") return true;
     current = current.parentElement;
   }
   return false;
 }
 
-/** Chromium also holds the caret with a BR before fields when nothing else in the paragraph shows, as when Backspace
- *  takes the only character shown beside a field that shows nothing (issue #1886); counted, it was a line break the
- *  session gained. A break typed with Shift+Enter is marked (see `insertLineBreakAtCaret`), so it is never this one. */
-function holdsLineOfFieldsShowingNothing(node: HTMLElement): boolean {
-  const block = node.parentElement?.closest<HTMLElement>('[contenteditable="true"]');
-  if (!block || node.hasAttribute("data-docx-typed-break") || block.querySelectorAll("br").length !== 1
-    || liveFields(block).length === 0) return false;
+/**
+ * A deletion that leaves a paragraph showing nothing but fields that show nothing makes Chromium hold the caret with a BR
+ * before them, as when Backspace takes the only character shown beside such a field; counted, it was a line break the
+ * session gained, then or once text was typed beside it (issue #1886). Right after such a deletion the BR goes to the
+ * paragraph's end, where it is the caret's placeholder break, the caret staying where it was in the text. Only a lone
+ * break moves: a line break the paragraph keeps comes with another.
+ */
+function keepPlaceholderBreakLast(block: HTMLElement, ev: Event): void {
+  if (!(ev as InputEvent).inputType?.startsWith("delete") || liveFields(block).length === 0) return;
+  const breaks = block.querySelectorAll("br");
+  const placeholder = breaks.length === 1 ? breaks[0] : null;
+  if (!placeholder || placeholder.hasAttribute("data-docx-break") || isPlaceholderBreak(placeholder)) return;
   const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-    if (!isInMarker(text) && stripBidi(text.textContent ?? "").trim()) return false;
+    if (!isInMarker(text) && stripBidi(text.textContent ?? "").trim()) return;
   }
-  return true;
+  const caret = caretOffsetIn(block);
+  block.append(placeholder);
+  if (caret !== null) placeCaretAtOffset(block, caret);
 }
 
 /** Native text of an atomic node, else null. Every offset and commit helper reads this rule. */
@@ -3511,9 +3518,10 @@ export class DocxEditor {
    * space out by script later, which put the browser's own undo history out of step with the page.
    */
   private placeholderSpaceToBreak(el: HTMLElement): void {
+    if (liveFields(el).length === 0) return;
     const fullId = this.anchorIdOf(el);
     const text = blockContentText(el);
-    if (!fullId || !/[\u00a0 ]$/.test(text) || liveFields(el).length === 0) return;
+    if (!fullId || !/[\u00a0 ]$/.test(text)) return;
     let space: Text | null = null;
     const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -3577,7 +3585,10 @@ export class DocxEditor {
       this.region?.noteFocus(el);
     });
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
-    el.addEventListener("input", (ev) => noteTypedSpace(el, ev));
+    el.addEventListener("input", (ev) => {
+      keepPlaceholderBreakLast(el, ev);
+      noteTypedSpace(el, ev);
+    });
     el.addEventListener("beforeinput", (ev) => {
       editSelectionHoldingFields(el, ev as InputEvent);
       guardChromeDeletion(el, ev as InputEvent);
@@ -3872,10 +3883,7 @@ export class DocxEditor {
       const before = blockContentText(block).length;
       const start = range ? contentOffsetOf(block, range.startContainer, range.startOffset) : 0;
       const end = range ? contentOffsetOf(block, range.endContainer, range.endOffset) : 0;
-      const earlier = new Set(Array.from(block.querySelectorAll("br")));
       document.execCommand("insertLineBreak");
-      // A typed break is a line break, also before fields that show nothing (see `holdsLineOfFieldsShowingNothing`).
-      block.querySelectorAll("br").forEach((br) => { if (!earlier.has(br)) br.setAttribute("data-docx-typed-break", ""); });
       // With pre-wrap, Chromium can append TWO literal LF text nodes instead of BRs:
       // one break and one caret placeholder. Normalize only that extra terminal character
       // to the same empty BR placeholder the shared text/offset helpers already skip.
