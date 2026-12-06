@@ -1509,9 +1509,9 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
   return segs.every((seg) => !seg.bold && !seg.italic && seg.href === null && seg.text !== "\n");
 }
 
-/** The text `part` of `block` shows, as a copy gives it (issue #1886): each field the text it shows and a symbol the
- *  glyph it shows, read from the page, so nothing it hides (hidden text, a field's hidden code), no generated chrome and
- *  no placeholder break. */
+/** The text `part` of `block` shows, as a copy gives it (issue #1886): each field the text it shows, a symbol the glyph
+ *  it shows and capitals as shown, read from the page, so nothing it hides (hidden text, a field's hidden code), no
+ *  generated chrome and no placeholder break. */
 function shownTextIn(block: HTMLElement, part: Range): string {
   const view = block.ownerDocument.defaultView!;
   let out = "";
@@ -1519,8 +1519,11 @@ function shownTextIn(block: HTMLElement, part: Range): string {
     if (!part.intersectsNode(node) || isInMarker(node)) return;
     if (node.nodeType === 3 /* TEXT_NODE */) {
       const text = node.textContent ?? "";
-      out += stripBidi(text.slice(node === part.startContainer ? part.startOffset : 0,
-        node === part.endContainer ? part.endOffset : text.length));
+      const shown = text.slice(node === part.startContainer ? part.startOffset : 0,
+        node === part.endContainer ? part.endOffset : text.length);
+      // Capitals the page shows (`w:caps` is `text-transform: uppercase`) are the text a copy gives.
+      const transform = node.parentElement ? view.getComputedStyle(node.parentElement).textTransform : "none";
+      out += stripBidi(transform === "uppercase" ? shown.toUpperCase() : transform === "lowercase" ? shown.toLowerCase() : shown);
       return;
     }
     if (node.nodeType !== 1) return;

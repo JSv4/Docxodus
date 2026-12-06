@@ -461,8 +461,8 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     expect((await saved(page))[3]).toBe('Plain! control text');
   });
   // Issue #1886, review on main: the editor's own copy across paragraphs writes the text the page shows. Hidden text and
-  // a symbol's stored character stay out of it, and a selection reaching a paragraph the editor does not edit (a moved
-  // paragraph's source) is left to the browser's copy, which keeps that paragraph's text.
+  // a symbol's stored character stay out of it, capitals are as shown, and a selection reaching a paragraph the editor
+  // does not edit (a moved paragraph's source) is left to the browser's copy, which keeps that paragraph's text.
   async function copyAcross(page: Page, first: string, last: string) {
     await page.evaluate(({ first, last }) => {
       const w = window as any;
@@ -493,6 +493,12 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     expect(glyph).toBeTruthy();
     expect(glyph).not.toBe('\uF0FE');
     expect(await copyAcross(page, 'Box', 'Next')).toBe(`Box ${glyph}\nNext`);
+  });
+
+  test('copy across paragraphs writes capitals as the page shows them', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:rPr><w:caps/></w:rPr><w:t>Alpha</w:t></w:r></w:p><w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toBe('ALPHA\nBeta');
   });
 
   test('copy across a moved paragraph\'s source keeps its text', async ({ page, context }) => {
