@@ -14,7 +14,9 @@ namespace Docxodus.Tests;
 /// its text as the paragraph's. The browser editor diffs a block's text against the session's and sends its offsets to the
 /// session, so the block must count what the session counts: in HTML an editor addresses, such a field renders as one atom,
 /// a field marker holding its result whose <c>data-field-cached</c> is the session's text for the whole field, as a stamped
-/// reference does. The editor counts that text, keeps the caret out of the marker and deletes it whole.</summary>
+/// reference does. The editor counts that text, keeps the caret out of the marker and deletes it whole. A link is no atom
+/// (issue #1899): its code renders as hidden code markers at the link's start, which count that text, and its display text
+/// is edited in place.</summary>
 public class WmlToHtmlConverterFieldCodeEditorTests
 {
     private static string Run(string text) => $"<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>";
@@ -45,8 +47,6 @@ public class WmlToHtmlConverterFieldCodeEditorTests
     public static TheoryData<string, string, string, string> Shapes() => new()
     {
         { "If", "If: First tail", "IF", Field(Code(" IF ") + Field(Code(" PAGE "), Run("1")) + Code(" &gt; 1 \"Later\" \"First\" "), Run("First")) },
-        { "Merge", "Merge: Visit tail", "HYPERLINK", Field(Code(" HYPERLINK \"") + Field(Code(" MERGEFIELD Url "), Run("https://example.test/merged"))
-            + Code("\" "), Run("Visit")) },
         { "Ref", "Ref: Yes tail", "IF", Field(Code(" IF ") + Field(Code(" REF Mark1 \\h "), Run("target")) + Code(" = \"target\" \"Yes\" \"No\" "),
             Run("Yes")) },
         { "Property", "Property: Yes tail", "IF", Field(Code(" IF ") + Field(Code(" DOCPROPERTY Company "), Run("Acme"))
@@ -176,13 +176,6 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                     var atom = Atom(block, kind);
                     Assert.Equal(Result(label, shown), atom.Value);
                     Assert.Equal(fieldText, (string?)atom.Attribute("data-field-cached"));
-                    // A link built from a nested field holds its atom: the link stays in the editable flow, where a
-                    // click does not follow it.
-                    if (kind == "HYPERLINK")
-                    {
-                        Assert.Equal("https://example.test/merged", (string?)atom.Ancestors(Xhtml.a).Single().Attribute("href"));
-                        Assert.Empty(atom.Descendants(Xhtml.a));
-                    }
                     // The full render stamps the body's and the notes' paragraphs; a running story is edited through
                     // its block render.
                     if (story != "Header ")
@@ -190,6 +183,52 @@ public class WmlToHtmlConverterFieldCodeEditorTests
                         var full = Block(DocxSessionOps.RenderEditorHtml(handle, profile), anchor);
                         Assert.Equal(counted, EditorText(full));
                         Atom(full, kind);
+                    }
+                });
+            }
+        }
+        finally
+        {
+            DocxSessionOps.CloseSession(handle);
+        }
+    }
+
+    private const string MergedAddress = "https://example.test/merged";
+
+    private static readonly string MergedLink = Field(Code(" HYPERLINK \"") + Field(Code(" MERGEFIELD Url "), Run(MergedAddress))
+        + Code("\" "), Run("Visit"));
+
+    // Issue #1899: a link built from a merged address is no atom. It is one ordinary link to the merged address, whose
+    // code renders as a hidden code marker at its start, counting the address the session counts, before its display
+    // text, which is no field's: the editor edits it in place, as any link's.
+    [Fact]
+    public void ALinkBuiltFromAMergedAddress_IsALinkWhoseCodeMarkerCountsTheAddress()
+    {
+        int handle = DocxSessionOps.OpenSession(Docx("Merge", MergedLink), null);
+        try
+        {
+            var session = SessionRegistry.Get(handle);
+            foreach (var story in Stories)
+            {
+                var anchor = AnchorOf(session, story, "Merge");
+                var counted = session.GetAnchorInfo(anchor)!.VisibleText;
+                Assert.Equal($"{story}Merge: {MergedAddress}Visit tail", counted);
+                ForEachProfile(profile =>
+                {
+                    var blocks = new List<XElement> { Block(DocxSessionOps.RenderEditorBlockHtml(handle, anchor, profile), anchor) };
+                    // The full render stamps the body's and the notes' paragraphs; a running story is edited through its
+                    // block render.
+                    if (story != "Header ") blocks.Add(Block(DocxSessionOps.RenderEditorHtml(handle, profile), anchor));
+                    foreach (var block in blocks)
+                    {
+                        Assert.Equal($"{story}Merge: Visit tail", block.Value);
+                        Assert.Equal(counted, EditorText(block));
+                        var link = Assert.Single(block.Descendants(Xhtml.a));
+                        Assert.Equal((MergedAddress, "Visit"), ((string?)link.Attribute("href"), link.Value));
+                        var marker = Assert.Single(block.Descendants(), e => e.Attribute("data-field") != null);
+                        Assert.Equal(("code", MergedAddress), ((string?)marker.Attribute("data-field"), (string?)marker.Attribute("data-field-cached")));
+                        Assert.Same(link, marker.Ancestors(Xhtml.a).Single());
+                        Assert.True(marker.IsBefore(link.DescendantNodes().OfType<XText>().First(t => t.Value.Length > 0)));
                     }
                 });
             }

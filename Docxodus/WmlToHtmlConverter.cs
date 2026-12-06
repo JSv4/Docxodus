@@ -12685,9 +12685,10 @@ namespace Docxodus
         }
 
         /// <summary>Hidden code content in HTML an editor addresses (<see cref="WmlToHtmlConverterSettings.StampAnchors"/>)
-        /// that no field atom (<see cref="FieldAtom"/>) holds, a safety net for content converted outside its field's
-        /// grouping. It renders as an empty field marker whose <c>data-field-cached</c> holds the session's text for it,
-        /// which the editor counts, so its offsets stay the session's (issue #1875). An atom drops these.</summary>
+        /// that no field atom (<see cref="FieldAtom"/>) holds: the code of a HYPERLINK field, which is no atom, as a merged
+        /// address is (issue #1899), and otherwise content converted outside its field's grouping. It renders as an empty
+        /// field marker whose <c>data-field-cached</c> holds the session's text for it, which the editor counts, so its
+        /// offsets stay the session's (issue #1875). An atom drops these.</summary>
         private static XElement? HiddenFieldCode(XElement hidden) =>
             HiddenCodeText(hidden) is { Length: > 0 } text
                 ? new XElement(Xhtml.span, new XAttribute("data-field", HiddenCodeKind), new XAttribute("data-field-cached", text), new XText(""))
@@ -13199,10 +13200,10 @@ namespace Docxodus
                     // Convert the field's own children, as a w:hyperlink does, so a tracked change,
                     // bookmark or comment range inside the link keeps its rendering, and its tabs too. The link
                     // goes where Word's does: to the address a field nested in the code gives (issue #1875).
-                    // The atom goes inside the link: a link in an editable block stays inert to a click, one
-                    // inside the atom's non-editable island would be followed.
-                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()),
-                        FieldAtom(settings, g, () => instrText, id => id == key, Nested(link: true)));
+                    // A link is no atom, even when its code holds hidden text (a merged address): that code
+                    // converts to the hidden code markers that count the text, at the link's start, and the
+                    // display text after them is edited in place, as any link's is (issue #1899).
+                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()), Nested(link: true));
                 })
                 .ToList();
 

@@ -10177,9 +10177,9 @@ field's text wherever the insertion left it (before #1886 the engine put text in
 the field when the field's begin character shared a run with the text before it). The editor keeps each atom's
 element with its place in the committed text (its length without the converter's direction marks). An atom is still
 there when its element is, or when an element nothing accounts for has its kind, type and counted text and the text
-before it or after it is as it was: Chromium swaps the element of the atom after a link built from a merged address
-for a copy during some key presses that change nothing (ArrowRight, then Delete), and an edit must not read that as a
-removed field (#1887). The editor commits a block's change part by part (#1886): each atom the edit left divides the committed text and
+before it or after it is as it was: Chromium swaps the element of the atom after a link holding only an atom (as a
+link built from a merged address was until #1899) for a copy during some key presses that change nothing (ArrowRight,
+then Delete), and an edit must not read that as a removed field (#1887). The editor commits a block's change part by part (#1886): each atom the edit left divides the committed text and
 the block's text, and each part between atoms that changed is one span, from its first changed character to its
 last (`editSpans`); the spans go to the session last first, in one undo step. As one span from the first changed
 character to the last, edits on both sides of an atom, made before the block committed, covered it and rewrote the
@@ -10227,9 +10227,11 @@ before, it was saved as a line break, at once or once text was typed beside it. 
 deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
-groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
-grouping would still be counted, by an empty `<span data-field="code" data-field-cached="…">`
-(`HiddenFieldCode`); no shape tested produces one. Other HTML leaves hidden content out with no marker.
+groups its fields when one hides code text. Hidden code text converted outside any field's grouping is still
+counted, by an empty `<span data-field="code" data-field-cached="…">` (`HiddenFieldCode`). A HYPERLINK field not
+inside a `w:hyperlink` is no atom (#1899): its code converts this way, so a link built from a merged address is a
+link whose start holds such markers for the address, one for each merged part, and its display text is edited in
+place. Other HTML leaves hidden content out with no marker.
 Anchor-stamped HTML therefore carries a field's hidden code text, such as a merged address or a nested PAGE
 result, in `data-field-cached`. A tab in a field's code is hidden with
 the rest of it and takes no part in tab layout (`HasShownTab`); a symbol there is hidden too.
@@ -10292,8 +10294,15 @@ Known limits:
   across it acts as for any paragraph.
 - A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
   paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
-- In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
-  link's text is replaced or deleted whole.
+- In the editor, an atom's result is not editable in place, as a stamped reference's is not. A link built from a
+  merged address is no atom (#1899): its display text is edited in place, after the hidden code markers that count
+  the address. Removed alone, a marker would take its part of the address from the field's code, and the browser
+  removes an empty element with the text beside it (a word deletion, a selection from before the link or from the
+  paragraph before). So the editor records each link's markers when it commits a block and, before reading the
+  next edit, puts back at the link's start, in their order, the markers of a link that still shows text; across
+  paragraphs, the parts of the selection beside the markers are replaced and the markers kept. Deleting all of the
+  display text removes the link's field whole. Text typed at the very start of the display text goes into the
+  link, after the markers, where Chromium types before an ordinary link's start.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

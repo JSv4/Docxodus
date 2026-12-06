@@ -425,7 +425,8 @@ public sealed partial class DocxSession
     /// where Word's next field update would discard them. The new run copies the formatting of
     /// the run it follows (or precedes, at offset 0), minus any revision marker, and lands
     /// OUTSIDE any field whose chrome surrounds the boundary — after the field's <c>end</c> run,
-    /// or before its <c>begin</c>. Interior insertion accepts runs of text and tabs,
+    /// or before its <c>begin</c> — except at a boundary inside a HYPERLINK field's shown text,
+    /// where it goes into that text (<see cref="PointInLinkText"/>). Interior insertion accepts runs of text and tabs,
     /// outside fields, directly in the paragraph or inside a tracked insertion the text is not to
     /// join (which is then cut around it), and must not split a UTF-16 surrogate pair. Inside a
     /// move destination it is refused.
@@ -475,8 +476,19 @@ public sealed partial class DocxSession
         }
         if (after is null && before is null && offset != 0 && map.FlatText.Length != 0)
             return EditResult.Fail(EditErrorCode.OffsetOutOfRange, "span resolved to no runs", anchorId);
-
+        // A boundary inside a link field's shown text, as right after a merged link's hidden address or between two runs
+        // of its display text, is no edge of the field: the text goes into the display text there, not past the field's
+        // end (issue #1899). `inLink` is the point, as the run child the text goes after; formatting comes from the run
+        // before the boundary unless that run is the field's code, as the address is. Only an edge is stepped out of.
+        LinkTextPoint? inLink = null;
         var rPrSource = (after ?? before)?.Element(W.rPr);
+        if (after is not null && !splitRun
+            && map.Segments.FirstOrDefault(seg => seg.Length > 0 && seg.StartOffsetInBlock == offset).Run is { } next
+            && PointInLinkText(element, after, next, deletedTextSide) is { } point)
+        {
+            inLink = point;
+            if (point.AfterInCode) rPrSource = next.Element(W.rPr);
+        }
         XElement? rPr = null;
         if (rPrSource is not null)
         {
@@ -503,8 +515,16 @@ public sealed partial class DocxSession
         // a side asked for, its run is cut the same way, so the side can put the text beside the picture (issue #1898).
         // `cutAt` is the run's first child past the boundary; the run is cut there once nothing can refuse the insertion.
         XElement? cutAt = null;
+        if (inLink is { Child: var child })
+        {
+            // Cut where the point is inside a run, as between a field character and the display text sharing its run;
+            // past a run's last child the text goes after the run, or after removed text the run ends.
+            if (child.ElementsAfterSelf().FirstOrDefault() is { } rest) (after, before, cutAt) = (null, child.Parent!, rest);
+            else (after, before) = (OutOfRemovedText(child.Parent!), null);
+            (afterBeforeFieldStep, beforeBeforeFieldStep) = (after, before);
+        }
         // A run being split straddles the boundary, so it is no container's edge.
-        if (after is not null && !splitRun)
+        else if (after is not null && !splitRun)
         {
             var pastText = after.Name == W.r ? after.Elements().LastOrDefault(HoldsText)?.ElementsAfterSelf().FirstOrDefault() : null;
             if (pastText is not null && OutsideEveryField(pastText)
@@ -523,7 +543,7 @@ public sealed partial class DocxSession
                 }
             }
         }
-        if (before is not null)
+        if (before is not null && inLink is null)
         {
             var text = before.Name == W.r ? before.Elements().FirstOrDefault(HoldsText) : null;
             if (text is not null && OutsideEveryField(text)
@@ -562,8 +582,9 @@ public sealed partial class DocxSession
             if (before is not null) before = beforeBeforeFieldStep = tail;
         }
 
-        // A boundary inside a run being split has nothing that takes no room beside it.
-        if (!splitRun && deletedTextSide is { } side)
+        // A boundary inside a run being split has nothing that takes no room beside it, and in a link's text the side
+        // has picked the point already.
+        if (!splitRun && inLink is null && deletedTextSide is { } side)
         {
             // Past the boundary, what takes no room can end in a run with the text after it, as `<w:fldChar
             // w:fldCharType="end"/><w:t> tail</w:t>` or a picture before its run's text. That run is cut before the text, so
@@ -845,6 +866,84 @@ public sealed partial class DocxSession
             else if (kind == "end" && --depth == 0) return mark;
         }
         return null;
+    }
+
+    /// <summary>A point in a link field's shown text (<see cref="PointInLinkText"/>): text goes right after
+    /// <paramref name="Child"/>, a run's child; <paramref name="AfterInCode"/> when the text before the boundary is a
+    /// field's code, as a merged link's address is.</summary>
+    private readonly record struct LinkTextPoint(XElement Child, bool AfterInCode);
+
+    /// <summary>
+    /// Where text inserted at the boundary between <paramref name="after"/>'s text and <paramref name="next"/>'s goes when
+    /// the boundary lies inside fields and is in a HYPERLINK field's shown result (issue #1899): right after a merged
+    /// link's hidden address (past the nested field's end and the link's separate character, before its display text),
+    /// between two runs of its display text, or beside a field nested in that text (before its begin, after its end).
+    /// The fields open at the boundary are read from every field character before it in the story, in document order,
+    /// through tracked insertions and other containers (a field in removed text counts for nothing), and those between the
+    /// two texts are walked run child by run child, a point after each. A point is in the link's shown result when no
+    /// open field is in its code and the innermost is a HYPERLINK. Of several such points (removed text or a picture
+    /// between them), <paramref name="side"/> <see cref="DeletedTextSide.After"/> picks the last, else the first: the one
+    /// before what lies between, or the one after it all. Null when the boundary is a field's edge (a point between the
+    /// texts is in no field) or no point is in a link's shown result, as inside a field's code or another field's result:
+    /// the caller steps out of the field there, as before. Null at once in a paragraph with no field character, which
+    /// holds no edge of a field to step out of.
+    /// </summary>
+    private static LinkTextPoint? PointInLinkText(XElement paragraph, XElement after, XElement next, DeletedTextSide? side)
+    {
+        if (!paragraph.Descendants(W.fldChar).Any()
+            || after.Elements().LastOrDefault(HoldsText) is not { } from || next.Elements().FirstOrDefault(HoldsText) is not { } to)
+            return null;
+        var root = paragraph.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent
+            || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
+            ?? paragraph.Ancestors().LastOrDefault() ?? paragraph;
+        // The fields open at a point, outermost first: each with whether the point is in its code, and its code so far.
+        var open = new List<(bool InCode, StringBuilder Code)>();
+        void Step(XElement child)
+        {
+            if (child.Name == W.instrText && open.Count > 0 && open[^1].InCode) open[^1].Code.Append(child.Value);
+            if (child.Name != W.fldChar) return;
+            switch ((string?)child.Attribute(W.fldCharType))
+            {
+                case "begin": open.Add((true, new StringBuilder())); break;
+                case "separate" when open.Count > 0: open[^1] = (false, open[^1].Code); break;
+                case "end" when open.Count > 0: open.RemoveAt(open.Count - 1); break;
+            }
+        }
+        bool InLinkText() => open.Count > 0 && open.All(f => !f.InCode)
+            && open[^1].Code.ToString().TrimStart().StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase);
+        // The state at the boundary's start: everything up to the end of `after`'s text.
+        foreach (var element in root.DescendantsTrimmed(e => e.Name == W.txbxContent || IsRemovedText(e)))
+        {
+            Step(element);
+            if (ReferenceEquals(element, from)) break;
+        }
+        if (open.Count == 0) return null;
+        var afterInCode = open.Any(f => f.InCode);
+        // Then each run child up to `next`'s text, a point after each.
+        var points = new List<XElement>();
+        var children = from.ElementsAfterSelf()
+            .Concat(paragraph.DescendantsTrimmed(e => e.Name == W.txbxContent || IsPicture(e)).Where(e => e.Name == W.r
+                && e.IsAfter(after) && e.IsBefore(next)).SelectMany(r => r.Elements()))
+            .Concat(to.ElementsBeforeSelf());
+        if (InLinkText()) points.Add(from);
+        foreach (var child in children)
+        {
+            Step(child);
+            if (open.Count == 0) return null;
+            if (InLinkText()) points.Add(child);
+        }
+        if (points.Count == 0) return null;
+        return new LinkTextPoint(side == DeletedTextSide.After ? points[^1] : points[0], afterInCode);
+    }
+
+    /// <summary><paramref name="run"/>, or the removed text (a tracked deletion or move source) it is the last content of,
+    /// climbing while it is: text placed after a run of removed text goes after the removal, not into it.</summary>
+    private static XElement OutOfRemovedText(XElement run)
+    {
+        var node = run;
+        while (node.Parent is { } parent && IsRemovedText(parent) && !node.ElementsAfterSelf().Any(e => !IsInlineMarker(e)))
+            node = parent;
+        return node;
     }
 
     /// <summary>Range markers and proofing marks — siblings that do not make a run anything but

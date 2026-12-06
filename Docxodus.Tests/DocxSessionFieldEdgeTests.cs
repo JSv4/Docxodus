@@ -234,6 +234,142 @@ public class DocxSessionFieldEdgeTests
         Assert.Equal("Pier", Assert.Single(html.Descendants(Xhtml.a)).Value);
     }
 
+    /// <summary>A boundary strictly inside a field's text is no edge of the field (issue #1899): text inserted right after
+    /// a merged link's hidden address, or between two runs of a link's display text, goes there, into the link's display
+    /// text, not past the field's end. At the field's end it still goes after the field (the control).</summary>
+    [Theory]
+    [InlineData("after the merged address", false, "XDock", "Gate #harborXDock wide")]
+    [InlineData("after the merged address", true, "XDock", "Gate #harborXDock wide")]
+    [InlineData("between display runs", false, "DoXck", "Gate DoXck wide")]
+    [InlineData("between display runs", true, "DoXck", "Gate DoXck wide")]
+    [InlineData("control: at the end", false, "Dock", "Gate #harborDockX wide")]
+    public void TextInsertedStrictlyInsideALinksText_GoesIntoItsDisplayText(string where, bool tracked, string linkText, string counted)
+    {
+        var merged = where != "between display runs";
+        var link = merged
+            ? Field(Code(" HYPERLINK \"") + Field(Code(" MERGEFIELD Site "), Run("#harbor")) + Code("\" "), Run("Dock"))
+            : Field(Code(" HYPERLINK \"#harbor\" "), Run("Do") + Run("ck"));
+        using var session = Open(Run("Gate ") + link + Run(" wide"), tracked);
+        var anchor = Anchor(session);
+        var at = "Gate ".Length + (where == "between display runs" ? "Do".Length : "#harbor".Length)
+            + (where == "control: at the end" ? "Dock".Length : 0);
+
+        Assert.True(session.ReplaceTextAtSpan(anchor, at, 0, "X").Success);
+
+        Assert.Equal(counted, session.GetAnchorInfo(anchor)!.VisibleText);
+        var accepted = WmlToHtmlConverter.ConvertToHtml(RevisionAccepter.AcceptRevisions(new WmlDocument("e.docx", session.Save())),
+            new WmlToHtmlConverterSettings());
+        var a = Assert.Single(accepted.Descendants(Xhtml.a));
+        Assert.Equal((linkText, "#harbor"), (a.Value, (string?)a.Attribute("href")));
+        Assert.Equal(merged ? 2 : 1, Body(session.Save()).Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
+        if (tracked)
+            Assert.Equal(("Gate Dock wide", merged ? 2 : 1), View(session.Save(), reject: true));
+    }
+
+    private const string Merged = " HYPERLINK \"";
+
+    /// <summary>A merged link to `#harbor` showing <paramref name="display"/>, its separate character in a run of its own,
+    /// or sharing the run of the display text's first characters.</summary>
+    private static string MergedLink(string display, bool sharedSeparate = false) => Char("begin") + Code(Merged)
+        + Field(Code(" MERGEFIELD Site "), Run("#harbor")) + Code("\" ")
+        + (sharedSeparate ? $"<w:r><w:fldChar w:fldCharType=\"separate\"/><w:t>{display}</w:t></w:r>" : Char("separate") + display)
+        + Char("end");
+
+    private const string Del = "<w:del w:id=\"91\" w:author=\"Other\" w:date=\"2026-01-01T00:00:00Z\">";
+    private const string Ins = "<w:ins w:id=\"90\" w:author=\"Other\" w:date=\"2026-01-01T00:00:00Z\">";
+
+    /// <summary>The cases of the review of issue #1899: the field, where in its counted text "X" is inserted, the side
+    /// asked for, the paragraph's text and deleted text in document order after it, the shown result of the field whose
+    /// code starts with the keyword, and the formatting the inserted text takes.</summary>
+    public static TheoryData<string, string, int, DeletedTextSide?, string, string, string, string?> InsideLinkCases() => new()
+    {
+        { "before a MERGEFIELD in a link's display text",
+            Field(Code(" HYPERLINK \"#harbor\" "), Run("Visit ") + Field(Code(" MERGEFIELD Name "), Run("Ann"))),
+            "Visit ".Length, null, "Gate Visit XAnn wide", "MERGEFIELD", "Ann", null },
+        { "control: after a PAGE field in a link's display text",
+            Field(Code(" HYPERLINK \"#harbor\" "), Run("Page ") + Field(Code(" PAGE "), Run("3")) + Run(" now")),
+            "Page 3".Length, null, "Gate Page 3X now wide", "PAGE", "3", null },
+        { "the display text sharing the separate character's run",
+            MergedLink("Dock", sharedSeparate: true), "#harbor".Length, null, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
+        { "the display text bold after a merged address",
+            MergedLink("<w:r><w:rPr><w:b/></w:rPr><w:t>Dock</w:t></w:r>"), "#harbor".Length, null, "Gate #harborXDock wide",
+            "HYPERLINK", "XDock", "b" },
+        { "between display runs, formatted as the run before",
+            Field(Code(" HYPERLINK \"#harbor\" "), "<w:r><w:rPr><w:b/></w:rPr><w:t>Do</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>ck</w:t></w:r>"),
+            "Do".Length, null, "Gate DoXck wide", "HYPERLINK", "DoXck", "b" },
+        { "after another author's insertion in a link's display text",
+            Field(Code(" HYPERLINK \"#harbor\" "), Ins + Run("Do") + "</w:ins>" + Run("ck")),
+            "Do".Length, null, "Gate DoXck wide", "HYPERLINK", "DoXck", null },
+        { "before a deletion starting a merged link's display text",
+            MergedLink(Del + "<w:r><w:delText>V</w:delText></w:r></w:del>" + Run("isit")), "#harbor".Length, DeletedTextSide.Before,
+            "Gate #harborXVisit wide", "HYPERLINK", "Xisit", null },
+        { "after a deletion starting a merged link's display text",
+            MergedLink(Del + "<w:r><w:delText>V</w:delText></w:r></w:del>" + Run("isit")), "#harbor".Length, DeletedTextSide.After,
+            "Gate #harborVXisit wide", "HYPERLINK", "Xisit", null },
+        { "control: between an IF field's code and its result",
+            Field(Code(" IF ") + Field(Code(" MERGEFIELD A "), Run("1")) + Code(" = \"1\" \"yes\" \"no\" "), Run("yes")),
+            "1".Length, null, "Gate 1yesX wide", "IF", "yes", null },
+        { "control: between two runs of a REF field's result",
+            Field(Code(" REF mark "), Run("Do") + Run("ck")), "Do".Length, null, "Gate DockX wide", "REF", "Dock", null },
+    };
+
+    /// <summary>Text inserted inside a link field's shown text goes into it at the point the boundary is in its shown
+    /// text (review of issue #1899): past a nested field's end and the link's separate character, before a nested field's
+    /// begin, through containers such as another author's insertion, cutting a run a field character shares with the
+    /// text, on the side asked for of a deletion there, formatted as the text before it unless that is the field's code.
+    /// A boundary in no link's shown text steps out of the field, as before (the controls).</summary>
+    [Theory]
+    [MemberData(nameof(InsideLinkCases))]
+    public void TextInsertedInsideALinksShownText_GoesWhereTheLinkShowsIt(string why, string field, int into,
+        DeletedTextSide? side, string order, string keyword, string result, string? format)
+    {
+        foreach (var tracked in new[] { false, true })
+        {
+            using var session = Open(Run("Gate ") + field + Run(" wide"), tracked);
+            var anchor = Anchor(session);
+            var at = "Gate ".Length + into;
+
+            var made = side is { } s ? session.ReplaceTextAtSpan(anchor, at, 0, "X", s) : session.ReplaceTextAtSpan(anchor, at, 0, "X");
+
+            Assert.True(made.Success, $"{why}, tracked {tracked}: {made.Error?.Message}");
+            var body = Body(session.Save());
+            Assert.Equal(order, string.Concat(body.Descendants().Where(e => e.Name == W.t || e.Name == W.delText).Select(e => e.Value)));
+            Assert.Equal(result, ShownResult(body, keyword));
+            var x = body.Descendants(W.t).Single(t => t.Value.Contains('X'));
+            Assert.DoesNotContain(x.Ancestors(W.ins), ins => (string?)ins.Attribute(W.author) == "Other");
+            Assert.Equal(format, x.Parent!.Element(W.rPr)?.Elements().Select(e => e.Name.LocalName).SingleOrDefault(n => n is "b" or "i"));
+        }
+    }
+
+    /// <summary>The text the first field whose code starts with <paramref name="keyword"/> shows: its result, fields
+    /// nested in it included, deleted text not.</summary>
+    private static string? ShownResult(XElement body, string keyword)
+    {
+        var open = new System.Collections.Generic.List<(System.Text.StringBuilder Code, bool InCode, System.Text.StringBuilder Shown)>();
+        foreach (var e in body.Descendants().Where(e => !e.Ancestors(W.del).Any()))
+        {
+            if (e.Name == W.instrText && open.Count > 0 && open[^1].InCode) open[^1].Code.Append(e.Value);
+            else if (e.Name == W.t)
+            {
+                for (var i = open.Count - 1; i >= 0 && !open[i].InCode; i--) open[i].Shown.Append(e.Value);
+            }
+            else if (e.Name == W.fldChar)
+            {
+                switch ((string?)e.Attribute(W.fldCharType))
+                {
+                    case "begin": open.Add((new(), true, new())); break;
+                    case "separate": open[^1] = (open[^1].Code, false, open[^1].Shown); break;
+                    case "end":
+                        var closed = open[^1];
+                        open.RemoveAt(open.Count - 1);
+                        if (closed.Code.ToString().TrimStart().StartsWith(keyword, System.StringComparison.Ordinal)) return closed.Shown.ToString();
+                        break;
+                }
+            }
+        }
+        return null;
+    }
+
     private const string FormText = "<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"Name\"/><w:enabled/>"
         + "<w:textInput/></w:ffData></w:fldChar></w:r>";
 

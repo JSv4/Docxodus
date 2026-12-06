@@ -7,8 +7,8 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 // Issue #1875: a field whose code holds another field's result shows only its own result. The session still counts
 // the hidden result as the paragraph's text, so in the editor the field is one atom, a field marker whose cached text is
 // the session's text for the whole field. Backspace or Delete beside it removes that text whole (not just the hidden
-// part), typing goes before or after the field, the arrow keys step over it, and a link built from a merged address
-// stays inert to a click, as every link in the editor is.
+// part), typing goes before or after the field, the arrow keys step over it, and a link around it stays inert to a
+// click, as every link in the editor is. A link built from a merged address is no atom (issue #1899): see below.
 
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const code = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
@@ -17,12 +17,17 @@ const field = (instruction: string, result: string) => char('begin') + instructi
 
 const fields = [
   // { IF { PAGE } > 1 "Later" "First" }: the nested PAGE's cached 1 is code.
-  { kind: 'IF', hidden: '1', shown: 'First',
+  { name: 'an IF atom', hidden: '1', shown: 'First', link: null,
     xml: field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "First" '), run('First')) },
-  // { HYPERLINK "{ MERGEFIELD Url }" }: the merged address is code, and the link's target.
-  { kind: 'HYPERLINK', hidden: '#merged', shown: 'Visit',
-    xml: field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Visit')) },
+  // The same in a link holding nothing else: the link is the atom's box, taken and stepped over with it.
+  { name: 'an IF atom alone in a link', hidden: '1', shown: 'Linked', link: '#linked',
+    xml: '<w:hyperlink w:anchor="linked">'
+      + field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Linked" '), run('Linked')) + '</w:hyperlink>' },
 ] as const;
+const linkedIf = fields[1].xml;
+
+// { HYPERLINK "{ MERGEFIELD Url }" }: the merged address is code, and the link's target. The link shows Visit.
+const mergedLink = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Visit'));
 
 /** Where the field's characters sit: in runs of their own, or the begin character in the run of the text before the
  *  field, or the end character in the run of the text after it, as generated documents often write them. */
@@ -101,8 +106,8 @@ async function shownText(page: Page) {
   });
 }
 
-for (const { kind, hidden, shown, xml } of fields) {
-  test.describe(`${kind} field whose code holds a nested result`, () => {
+for (const { name, hidden, shown, link, xml } of fields) {
+  test.describe(`${name}, a field whose code holds a nested result`, () => {
     test('renders one atom that counts the whole field', async ({ page }) => {
       await open(page, xml);
       const atom = await page.evaluate(() => {
@@ -120,8 +125,8 @@ for (const { kind, hidden, shown, xml } of fields) {
         };
       });
       expect(atom).toEqual({
-        count: 1, kind: 'atom', type: kind, cached: hidden + shown, editable: 'false',
-        inLink: kind === 'HYPERLINK' ? '#merged' : null, shown: `Lead ${shown} tail`, committed: `Lead ${hidden}${shown} tail`,
+        count: 1, kind: 'atom', type: 'IF', cached: hidden + shown, editable: 'false',
+        inLink: link, shown: `Lead ${shown} tail`, committed: `Lead ${hidden}${shown} tail`,
       });
     });
 
@@ -215,14 +220,14 @@ for (const { kind, hidden, shown, xml } of fields) {
   });
 }
 
-test('clicking a link built from a merged address does not follow it', async ({ page }) => {
-  await open(page, fields[1].xml);
+test('clicking a link around an atom does not follow it', async ({ page }) => {
+  await open(page, linkedIf);
   const before = page.url();
   await page.locator('p[data-anchor][contenteditable="true"] [data-field="atom"]').click();
   await page.waitForTimeout(200);
   expect(page.url()).toBe(before);
   expect(await page.evaluate(() => location.hash)).toBe('');
-  expect(await saved(page)).toEqual({ text: 'Lead #mergedVisit tail', failures: [] });
+  expect(await saved(page)).toEqual({ text: 'Lead 1Linked tail', failures: [] });
 });
 
 test('clicking a link in an atom\'s result does not follow it', async ({ page }) => {
@@ -235,6 +240,427 @@ test('clicking a link in an atom\'s result does not follow it', async ({ page })
   expect(page.url()).toBe(before);
   expect(await page.evaluate(() => location.hash)).toBe('');
   expect(await saved(page)).toEqual({ text: 'Lead 1Inner tail', failures: [] });
+});
+
+// Issue #1899: a link built from a merged address is an ordinary link whose display text is edited in place, not an atom.
+// A hidden code marker at the link's start counts the merged address, as the session does. It shows nothing: Backspace
+// and Delete act past it, and while the link shows text, an edit that takes it with the text beside it leaves it, which
+// would otherwise take the address from the field's code.
+
+/** Select [start, end) of the merged link's display text, Visit: a caret when they are equal. */
+async function inDisplayText(page: Page, start: number, end = start) {
+  await page.evaluate(({ start, end }) => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf('Visit');
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, at + start);
+      range.setEnd(n, at + end);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      return;
+    }
+    throw new Error('no display text');
+  }, { start, end });
+}
+
+/** The saved paragraph's link as the session renders it, without tracked deletions: its target and the text it shows. */
+async function savedLink(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      const a = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').querySelector('a[href]');
+      a?.querySelectorAll('del').forEach((deleted) => deleted.remove());
+      return a ? { href: a.getAttribute('href'), text: (a.textContent ?? '').replace(/[‎‏]/g, '') } : null;
+    } finally { s.close(); }
+  });
+}
+
+test.describe('a link built from a merged address', () => {
+  test('is a link whose start holds a code marker counting the address', async ({ page }) => {
+    await open(page, mergedLink);
+    expect(await page.evaluate(() => {
+      const w = window as any;
+      const block: HTMLElement = w.block();
+      const link = block.querySelector<HTMLElement>('a[href]')!;
+      const marker = link.querySelector<HTMLElement>('[data-field]')!;
+      const before = document.createRange();
+      before.setStart(link, 0);
+      before.setEndBefore(marker);
+      return {
+        href: link.getAttribute('href'), fields: block.querySelectorAll('[data-field]').length, kind: marker.dataset.field,
+        atStart: before.toString(), counted: w.editor.hiddenTextOf(marker),
+        shown: (link.textContent ?? '').replace(/[‎‏]/g, ''), committed: w.editor.hiddenTextOf(block),
+      };
+    })).toEqual({ href: '#merged', fields: 1, kind: 'code', atStart: '', counted: '#merged', shown: 'Visit',
+      committed: 'Lead #mergedVisit tail' });
+  });
+
+  // Typed at the display text's start or inside it, the text goes into the link, after the hidden address. Typed at its
+  // end, it goes after the link, where Chromium types at any link's end.
+  for (const shape of ['apart', 'lead', 'tail'] as const) {
+    for (const tracked of shape === 'apart' ? [false, true] : [false]) {
+      for (const [where, at, linkText, counted] of [
+        ['start', 0, 'XVisit', '#mergedXVisit'], ['middle', 2, 'ViXsit', '#mergedViXsit'], ['end', 5, 'Visit', '#mergedVisitX'],
+      ] as const) {
+        test(`text typed at the ${where} of the display text is saved where typed (${shape} runs${tracked ? ', tracked' : ''})`,
+          async ({ page }) => {
+            await open(page, mergedLink, tracked, shape);
+            await inDisplayText(page, at);
+            await page.keyboard.type('X');
+            expect(await saved(page)).toEqual({ text: `Lead ${counted} tail`, failures: [] });
+            expect(await savedLink(page)).toEqual({ href: '#merged', text: linkText });
+            expect((await outsideFields(page)).text).toBe(where === 'end' ? 'Lead X tail' : 'Lead  tail');
+            expect(await fieldCount(page)).toBe(2);
+            expect((await savedXml(page)).includes('<w:ins ')).toBe(tracked);
+          });
+      }
+    }
+  }
+
+  for (const tracked of [false, true]) {
+    const suffix = tracked ? ' (tracked)' : '';
+    for (const [name, act, text, linkText] of [
+      ['Backspace at the start of the display text takes the character before the link',
+        async (page: Page) => { await inDisplayText(page, 0); await page.keyboard.press('Backspace'); }, 'Lead#mergedVisit tail', 'Visit'],
+      ['Delete just before the link takes the first character of its display text',
+        async (page: Page) => { await caret(page, 'before'); await page.keyboard.press('Delete'); }, 'Lead #mergedisit tail', 'isit'],
+      ['deleting part of the display text keeps the link',
+        async (page: Page) => { await inDisplayText(page, 1, 4); await page.keyboard.press('Delete'); }, 'Lead #mergedVt tail', 'Vt'],
+      ['deleting from the text before the link into its display text keeps the link',
+        async (page: Page) => {
+          await page.evaluate(() => {
+            const block: HTMLElement = (window as any).block();
+            block.focus();
+            const lead = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+            const walker = document.createTreeWalker(block.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+            let shown = walker.nextNode() as Text;
+            while (!shown.data.includes('Visit')) shown = walker.nextNode() as Text;
+            const range = document.createRange();
+            range.setStart(lead, 1);
+            range.setEnd(shown, shown.data.indexOf('Visit') + 2);
+            window.getSelection()!.removeAllRanges();
+            window.getSelection()!.addRange(range);
+          });
+          await page.keyboard.press('Delete');
+        }, 'L#mergedsit tail', 'sit'],
+      ['typing over all of the display text keeps the link',
+        async (page: Page) => { await inDisplayText(page, 0, 5); await page.keyboard.type('Go'); }, 'Lead #mergedGo tail', 'Go'],
+    ] as const) {
+      test(`${name}${suffix}`, async ({ page }) => {
+        await open(page, mergedLink, tracked);
+        await act(page);
+        expect(await saved(page)).toEqual({ text, failures: [] });
+        expect(await savedLink(page)).toEqual({ href: '#merged', text: linkText });
+        expect(await fieldCount(page)).toBe(2);
+      });
+    }
+
+    // With nothing left to show, the link goes, and its field with it: its code alone would be text nobody sees.
+    for (const [how, act] of [
+      ['a selection', async (page: Page) => { await inDisplayText(page, 0, 5); await page.keyboard.press('Delete'); }],
+      ['Backspace', async (page: Page) => {
+        await inDisplayText(page, 5);
+        for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
+      }],
+    ] as const) {
+      test(`deleting all of the display text by ${how} removes the field, its address too${suffix}`, async ({ page }) => {
+        await open(page, mergedLink, tracked);
+        await act(page);
+        expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+        expect(await outsideFields(page)).toEqual({ text: 'Lead  tail', inserted: false });
+        if (tracked) {
+          // The field stays as a deletion, its address with it.
+          expect(await savedXml(page)).toMatch(/<w:delText[^>]*>#merged<\/w:delText>[\s\S]*<w:delText[^>]*>Visit<\/w:delText>/);
+        } else {
+          expect(await blockText(page)).toBe('Lead  tail');
+          expect(await fieldCount(page)).toBe(0);
+        }
+      });
+    }
+  }
+
+  test('a copy of part of the display text is that text', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, mergedLink);
+    await inDisplayText(page, 1, 4);
+    const { text, html } = await clipboardAfter(page, 'Control+C');
+    expect(text).toBe('isi');
+    expect(html).not.toMatch(/data-committed-text|data-field-cached|data-field-text/);
+  });
+
+  // The selection holds the code marker: the link goes whole, and the clipboard holds the text it showed.
+  test('a cut of the whole link takes the field and puts its display text on the clipboard', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, mergedLink);
+    await page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const range = document.createRange();
+      range.selectNode(block.querySelector('a[href]')!);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    const { text, html } = await clipboardAfter(page, 'Control+X');
+    expect(text).toBe('Visit');
+    expect(html).not.toMatch(/data-committed-text|data-field-cached|data-field-text/);
+    expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+    expect(await fieldCount(page)).toBe(0);
+  });
+
+  test('a click in the display text does not follow the link, and typing there edits it', async ({ page }) => {
+    await open(page, mergedLink);
+    const before = page.url();
+    // The left edge of the display text's "s".
+    const at = await page.evaluate(() => {
+      const walker = document.createTreeWalker((window as any).block().querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+      let shown = walker.nextNode() as Text;
+      while (!shown.data.includes('Visit')) shown = walker.nextNode() as Text;
+      const range = document.createRange();
+      range.setStart(shown, shown.data.indexOf('Visit') + 2);
+      range.setEnd(shown, shown.data.indexOf('Visit') + 3);
+      const box = range.getBoundingClientRect();
+      return { x: box.left + 1, y: box.top + box.height / 2 };
+    });
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(200);
+    expect(page.url()).toBe(before);
+    expect(await page.evaluate(() => location.hash)).toBe('');
+    await page.keyboard.type('Z');
+    expect(await saved(page)).toEqual({ text: 'Lead #mergedViZsit tail', failures: [] });
+    expect(await savedLink(page)).toEqual({ href: '#merged', text: 'ViZsit' });
+  });
+
+  // A drag would move the link's code marker as the browser's own markup, which the session never receives.
+  test('a drag of the whole link is not started', async ({ page }) => {
+    await open(page, mergedLink);
+    expect(await page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      const link = block.querySelector('a[href]')!;
+      const range = document.createRange();
+      range.selectNode(link);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+      link.dispatchEvent(event);
+      return event.defaultPrevented;
+    })).toBe(true);
+  });
+});
+
+// Whatever takes a link's hidden code markers with the text beside them, a word deletion, a selection from the paragraph
+// before or a key at the paragraph's start among them, the address stays in the field's code while the link shows text.
+
+// { HYPERLINK "{ MERGEFIELD Host }{ MERGEFIELD Path }" }: two merged parts, two code markers, the address in their order.
+const twoPartLink = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Host '), run('#host'))
+  + field(code(' MERGEFIELD Path '), run('-path')) + code('" '), run('Visit'));
+
+/** Select from `start` characters into the first paragraph to `end` characters into the merged link's display text. */
+async function fromFirstIntoDisplayText(page: Page, start: number, end: number) {
+  await page.evaluate(({ start, end }) => {
+    const [first, second] = (window as any).blocks() as HTMLElement[];
+    first.focus();
+    const walker = document.createTreeWalker(second.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+    let shown = walker.nextNode() as Text;
+    while (!shown.data.includes('Visit')) shown = walker.nextNode() as Text;
+    const range = document.createRange();
+    range.setStart(document.createTreeWalker(first, NodeFilter.SHOW_TEXT).nextNode()!, start);
+    range.setEnd(shown, shown.data.indexOf('Visit') + end);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  }, { start, end });
+}
+
+/** Each saved paragraph's text, and its link, if it has one, as `savedLink` gives it. */
+async function savedParagraphs(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:')).map((id) => {
+        const text = s.getAnchorInfo(id).visibleText as string;
+        // A paragraph whose mark is a tracked deletion renders with the next one, not on its own.
+        if (/<w:pPr\b[\s\S]*<w:rPr\b[\s\S]*<w:del\b[\s\S]*<\/w:pPr>/.test(s.raw.getXml(id))) return { text, link: null };
+        const a = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').querySelector('a[href]');
+        a?.querySelectorAll('del').forEach((deleted) => deleted.remove());
+        return { text,
+          link: a ? { href: a.getAttribute('href'), text: (a.textContent ?? '').replace(/[\u200e\u200f]/g, '') } : null };
+      });
+    } finally { s.close(); }
+  });
+}
+
+/** Saved paragraphs as one: their text run together and their links. Untracked, a join leaves one paragraph; tracked,
+ *  the join is only recorded, the paragraphs stay two, and a space is inserted at the join, as between any two. */
+function joined(paragraphs: { text: string, link: { href: string | null, text: string } | null }[], tracked: boolean) {
+  expect(paragraphs.length).toBe(tracked ? 2 : 1);
+  return { text: paragraphs.map((p) => p.text).join(''), links: paragraphs.flatMap((p) => (p.link ? [p.link] : [])) };
+}
+
+/** The text of two paragraphs joined, `kept` and `rest` the two ends: tracked, with the space recorded between them. */
+const joinOf = (kept: string, rest: string, tracked: boolean) => (tracked ? `${kept} ${rest}` : kept + rest);
+
+test.describe('a link built from a merged address keeps its address', () => {
+  for (const tracked of [false, true]) {
+    const suffix = tracked ? ' (tracked)' : '';
+
+    // With no space before the link, a word or a line deleted from inside the display text runs on into the text
+    // before it, past the markers; one deleted forward from the text before runs on into the display text.
+    const unspaced = (shown: string) =>
+      run('Lead') + field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run(shown)) + run(' tail');
+    const inLead = (page: Page) => page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      window.getSelection()!.collapse(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode()!, 2);
+    });
+    // A line deletion, as Cmd+Backspace on a Mac, through the browser's own editing command.
+    const deleteLineBackward = async (page: Page) => {
+      const cdp = await page.context().newCDPSession(page);
+      for (const type of ['rawKeyDown', 'keyUp'] as const) {
+        await cdp.send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8,
+          ...(type === 'rawKeyDown' ? { commands: ['deleteToBeginningOfLine'] } : {}) });
+      }
+    };
+    for (const [how, shown, place, act, text, linkText] of [
+      ['a word deleted backward from inside the display text', 'Visit', (page: Page) => inDisplayText(page, 2),
+        (page: Page) => page.keyboard.press('Control+Backspace'), '#mergedsit tail', 'sit'],
+      ['a line deleted backward from inside the display text', 'Visit', (page: Page) => inDisplayText(page, 2),
+        deleteLineBackward, '#mergedsit tail', 'sit'],
+      ['a word deleted forward from the text before the link', 'Visit now', inLead,
+        (page: Page) => page.keyboard.press('Control+Delete'), 'Le#merged now tail', ' now'],
+    ] as const) {
+      test(`${how}${suffix}`, async ({ page }) => {
+        await openBlocks(page, [unspaced(shown)], tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
+        await place(page);
+        await act(page);
+        expect(await saved(page)).toEqual({ text, failures: [] });
+        expect(await savedLink(page)).toEqual({ href: '#merged', text: linkText });
+      });
+    }
+
+    test(`two code markers taken with the text before the link come back in their order${suffix}`, async ({ page }) => {
+      await open(page, twoPartLink, tracked);
+      await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        block.focus();
+        const lead = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+        const walker = document.createTreeWalker(block.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+        let shown = walker.nextNode() as Text;
+        while (!shown.data.includes('Visit')) shown = walker.nextNode() as Text;
+        const range = document.createRange();
+        range.setStart(lead, 1);
+        range.setEnd(shown, shown.data.indexOf('Visit') + 2);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      });
+      await page.keyboard.press('Delete');
+      expect(await saved(page)).toEqual({ text: 'L#host-pathsit tail', failures: [] });
+      expect(await savedLink(page)).toEqual({ href: '#host-path', text: 'sit' });
+    });
+
+    for (const [where, end, rest, linkText] of [
+      ['into the display text', 2, '#mergedsit tail', 'sit'], ['to the display text\'s start', 0, '#mergedVisit tail', 'Visit'],
+    ] as const) {
+      test(`a selection from the paragraph before ${where}, deleted${suffix}`, async ({ page }) => {
+        await openBlocks(page, [run('First'), `<w:p>${paragraph(mergedLink, 'apart')}</w:p>`],
+          tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
+        await fromFirstIntoDisplayText(page, 2, end);
+        await page.keyboard.press('Delete');
+        expect(joined(await savedParagraphs(page), tracked))
+          .toEqual({ text: joinOf('Fi', rest, tracked), links: [{ href: '#merged', text: linkText }] });
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+      });
+    }
+
+    // The join takes out the space the engine puts between two paragraphs' texts: what follows the join is the address,
+    // even where the display text left after the selection starts with a space.
+    test(`a selection from the paragraph before up to a space in the display text, deleted${suffix}`, async ({ page }) => {
+      const spaced = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Go now'));
+      await openBlocks(page, [run('First'), `<w:p>${run('Lead ')}${spaced}${run(' tail')}</w:p>`],
+        tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
+      await page.evaluate(() => {
+        const [first, second] = (window as any).blocks() as HTMLElement[];
+        first.focus();
+        const walker = document.createTreeWalker(second.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+        let shown = walker.nextNode() as Text;
+        while (!shown.data.includes('Go now')) shown = walker.nextNode() as Text;
+        const range = document.createRange();
+        range.setStart(document.createTreeWalker(first, NodeFilter.SHOW_TEXT).nextNode()!, 2);
+        range.setEnd(shown, shown.data.indexOf('Go now') + 2);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      });
+      await page.keyboard.press('Delete');
+      expect(joined(await savedParagraphs(page), tracked))
+        .toEqual({ text: joinOf('Fi', '#merged now tail', tracked), links: [{ href: '#merged', text: ' now' }] });
+      expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+    });
+
+    test(`a selection from the paragraph before into the display text, typed over${suffix}`, async ({ page }) => {
+      await openBlocks(page, [run('First'), `<w:p>${paragraph(twoPartLink, 'apart')}</w:p>`],
+        tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
+      await fromFirstIntoDisplayText(page, 2, 2);
+      await page.keyboard.type('X');
+      expect(joined(await savedParagraphs(page), tracked))
+        .toEqual({ text: joinOf('FiX', '#host-pathsit tail', tracked), links: [{ href: '#host-path', text: 'sit' }] });
+      expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+    });
+
+    // A link showing nothing keeps its field however the text beside it is edited: only its code is there to take.
+    test(`a link that shows nothing, with text deleted beside it${suffix}`, async ({ page }) => {
+      const empty = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), '');
+      await open(page, empty, tracked);
+      await caret(page, 'after');
+      await page.keyboard.press('Delete');
+      await caret(page, 'before');
+      await page.keyboard.press('Backspace');
+      expect(await saved(page)).toEqual({ text: 'Lead#mergedtail', failures: [] });
+      expect(await fieldCount(page)).toBe(2);
+    });
+
+    // A key beside the markers acts past them: twice, it takes a second character, past what the first deleted (shown
+    // struck through when tracked, beside the link or at the start of its display text).
+    for (const [key, place, text, linkText] of [
+      ['Backspace', (page: Page) => inDisplayText(page, 0), 'Lea#mergedVisit tail', 'Visit'],
+      ['Delete', (page: Page) => caret(page, 'before'), 'Lead #mergedsit tail', 'sit'],
+    ] as const) {
+      test(`${key} twice beside the link's code markers takes two characters${suffix}`, async ({ page }) => {
+        await open(page, mergedLink, tracked);
+        for (let i = 0; i < 2; i++) {
+          await place(page);
+          await page.keyboard.press(key);
+        }
+        expect(await saved(page)).toEqual({ text, failures: [] });
+        expect(await savedLink(page)).toEqual({ href: '#merged', text: linkText });
+      });
+    }
+
+    // At the start of a paragraph the link opens, Backspace joins the paragraph to the one before, as at any start.
+    test(`Backspace at the display text's start of a link that opens its paragraph${suffix}`, async ({ page }) => {
+      await openBlocks(page, [run('First'), `<w:p>${mergedLink}${run(' tail')}</w:p>`],
+        tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
+      await page.evaluate(() => {
+        const second = ((window as any).blocks() as HTMLElement[])[1];
+        second.focus();
+        const walker = document.createTreeWalker(second.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+        let shown = walker.nextNode() as Text;
+        while (!shown.data.includes('Visit')) shown = walker.nextNode() as Text;
+        window.getSelection()!.collapse(shown, shown.data.indexOf('Visit'));
+      });
+      await page.keyboard.press('Backspace');
+      const { text, links } = joined(await savedParagraphs(page), tracked);
+      // (Backspace joins two paragraphs with a space between them, as Word does, tracked or not.)
+      expect(text).toBe('First #mergedVisit tail');
+      expect(links).toEqual([{ href: '#merged', text: 'Visit' }]);
+      expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+    });
+  }
 });
 
 // { IF { MERGEFIELD Title } = "" "" "" }, the merged Dr in its code: the field shows nothing, but counts "Dr".
@@ -306,8 +732,8 @@ test('a selection across blocks copies and cuts each field as the text it shows'
     w.failures = [];
     w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
     w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('p[data-anchor][contenteditable="true"]'));
-  }, [run('Lead ') + fields[0].xml + run(' tail'), run('Next ') + fields[1].xml + run(' end'), run('Paste:')]);
-  // From just before the IF atom to just after the HYPERLINK atom.
+  }, [run('Lead ') + fields[0].xml + run(' tail'), run('Next ') + mergedLink + run(' end'), run('Paste:')]);
+  // From just before the IF atom to just after the link built from a merged address.
   const select = () => page.evaluate(() => {
     const [first, second] = (window as any).blocks() as HTMLElement[];
     const text = (block: HTMLElement, wanted: string) => {
@@ -669,8 +1095,7 @@ for (const [name, options] of [
 // Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
 // put text typed at the field's start after the field, and the deletion follows it there.
 for (const shape of ['lead', 'tail', 'apart'] as const) {
-  for (const [name, xml, original] of [['IF', fields[0].xml, 'Lead 1First tail'], ['empty IF', showsNothing, 'Lead Dr tail'],
-    ['HYPERLINK', fields[1].xml, 'Lead #mergedVisit tail']] as const) {
+  for (const [name, xml, original] of [['IF', fields[0].xml, 'Lead 1First tail'], ['empty IF', showsNothing, 'Lead Dr tail']] as const) {
     for (const tracked of [false, true]) {
       test(`typing over a ${name} atom keeps the text (${shape} runs${tracked ? ', tracked' : ''})`, async ({ page }) => {
         await open(page, xml, tracked, shape);
@@ -701,10 +1126,9 @@ async function href(page: Page) {
 
 // Text typed beside an atom whose counted text begins (or ends) with the typed character stays beside it, not in the
 // field's hidden code; Backspace and Delete beside an atom take the character beside it.
-for (const { kind, hidden, shown, xml } of fields) {
+for (const { name, hidden, shown, link, xml } of fields) {
   const first = hidden[0], last = shown[shown.length - 1];
-  const link = kind === 'HYPERLINK' ? '#merged' : null;
-  test(`typing an atom's first character before it, and deleting it, leave the ${kind} field as it was`, async ({ page }) => {
+  test(`typing an atom's first character before it, and deleting it, leave ${name} as it was`, async ({ page }) => {
     await open(page, xml);
     await caret(page, 'before');
     await page.keyboard.type(first);
@@ -717,7 +1141,7 @@ for (const { kind, hidden, shown, xml } of fields) {
     expect(await href(page)).toBe(link);
   });
 
-  test(`typing an atom's last character after it, and Backspace and Delete beside it (${kind})`, async ({ page }) => {
+  test(`typing an atom's last character after it, and Backspace and Delete beside it (${name})`, async ({ page }) => {
     await open(page, xml);
     await caret(page, 'after');
     await page.keyboard.type(last);
@@ -775,7 +1199,7 @@ async function outsideFields(page: Page) {
 const counted = [
   { name: 'IF', xml: fields[0].xml, text: '1First' },
   { name: 'empty IF', xml: showsNothing, text: 'Dr' },
-  { name: 'HYPERLINK', xml: fields[1].xml, text: '#mergedVisit' },
+  { name: 'linked IF', xml: linkedIf, text: '1Linked' },
 ] as const;
 for (const { name, xml, text } of counted) {
   for (const tracked of [false, true]) {
@@ -1010,12 +1434,12 @@ test('typing beside a field inside a rendered tracked deletion', async ({ page }
 });
 
 // Issue #1887. Chromium re-creates the element of an atom beside the caret during some key presses that change nothing
-// (after a link built from a merged address, the atom that follows it). The editor must not read a field that survives
-// the edit as one the edit removed, or it rewrites that field as plain text, hidden code text and all.
+// (after a link holding only an atom, as a link built from a merged address was before issue #1899, the atom that follows
+// it). The editor must not read a field that survives the edit as one the edit removed, or it rewrites that field as
+// plain text, hidden code text and all.
 
 /** { IF { PAGE } > 1 "a" "b" }: counts 1b, shows b. */
 const ifB = field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "a" "b" '), run('b'));
-const mergedLink = fields[1].xml;
 
 /** How many field begin characters (a nested field's too) the saved paragraph's XML holds. The engine leaves an emptied
  *  field's characters when its text is deleted, so this cannot tell a removed field from a kept one; it only shows that
@@ -1031,14 +1455,14 @@ async function fieldCount(page: Page) {
   });
 }
 
-// Beside a merge-built link atom directly followed by another atom, Delete just before an atom and Backspace just after
+// Beside a link around an atom directly followed by another atom, Delete just before an atom and Backspace just after
 // the link take only the adjacent one (issue #1886).
 for (const [keys, text, taken, kept, shown] of [
-  [['ArrowRight', 'Delete'], 'ArrowRight, Delete', 'the next atom', 'Lead #mergedVisit tail', 'Lead Visit tail'],
+  [['ArrowRight', 'Delete'], 'ArrowRight, Delete', 'the next atom', 'Lead 1Linked tail', 'Lead Linked tail'],
   [['ArrowRight', 'ArrowRight', 'Backspace'], 'ArrowRight twice, Backspace', 'the link', 'Lead 1b tail', 'Lead b tail'],
 ] as const) {
-  test(`${text} beside a merge-built link atom takes only ${taken}`, async ({ page }) => {
-    await open(page, mergedLink + ifB);
+  test(`${text} beside a link around an atom takes only ${taken}`, async ({ page }) => {
+    await open(page, linkedIf + ifB);
     await caret(page, 'before');
     for (const key of keys) await page.keyboard.press(key);
     expect(await saved(page)).toEqual({ text: kept, failures: [] });
@@ -1050,30 +1474,30 @@ for (const [keys, text, taken, kept, shown] of [
 
 // The typed character may be lost, as the caret ends inside the next atom, which takes no text: only the atom is the
 // subject here.
-test('ArrowRight, Shift+ArrowRight and a typed character beside a merge-built link atom leave the next atom as it was',
+test('ArrowRight, Shift+ArrowRight and a typed character beside a link around an atom leave the next atom as it was',
   async ({ page }) => {
-    await open(page, mergedLink + ifB);
+    await open(page, linkedIf + ifB);
     await caret(page, 'before');
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('Shift+ArrowRight');
     await page.keyboard.type('x');
     const { text, failures } = await saved(page);
     expect(failures).toEqual([]);
-    expect(text).toMatch(/^Lead #mergedVisitx?1b tail$/);
-    expect(await shownText(page)).toMatch(/^Lead Visitx?b tail$/);
+    expect(text).toMatch(/^Lead 1Linkedx?1b tail$/);
+    expect(await shownText(page)).toMatch(/^Lead Linkedx?b tail$/);
     expect((await outsideFields(page)).text).toMatch(/^Lead x? tail$/);
     expect(await fieldCount(page)).toBe(4);
   });
 
-test('typing beside a merge-built link atom, an atom that shows nothing and another such link keeps all three fields',
+test('typing beside a link around an atom, an atom that shows nothing and another such link keeps all three fields',
   async ({ page }) => {
-    await open(page, mergedLink + showsNothing + mergedLink);
+    await open(page, linkedIf + showsNothing + linkedIf);
     await caret(page, 'before');
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('Shift+ArrowRight');
     await page.keyboard.type('x');
-    expect(await saved(page)).toEqual({ text: 'Lead #mergedVisitxDr#mergedVisit tail', failures: [] });
-    expect(await shownText(page)).toBe('Lead VisitxVisit tail');
+    expect(await saved(page)).toEqual({ text: 'Lead 1LinkedxDr1Linked tail', failures: [] });
+    expect(await shownText(page)).toBe('Lead LinkedxLinked tail');
     expect((await outsideFields(page)).text).toBe('Lead x tail');
     expect(await fieldCount(page)).toBe(6);
   });
@@ -1093,10 +1517,10 @@ async function editAtoms(page: Page, { replace = [], remove = [] }: Edit) {
 
 const ifC = field(code(' IF ') + field(code(' PAGE '), run('2')) + code(' &gt; 1 "c" "d" '), run('d'));
 for (const [name, content, edit, expected, shown] of [
-  ['every atom re-created', mergedLink + ifB + ifC, { replace: [0, 1, 2] }, 'Lead #mergedVisit1b2d tail', 'Lead Visitbd tail'],
-  ['one atom removed and the next re-created', mergedLink + ifB + ifC, { remove: [0], replace: [1] }, 'Lead 1b2d tail', 'Lead bd tail'],
-  ['one atom re-created and the next removed', mergedLink + ifB + ifC, { replace: [0], remove: [1] }, 'Lead #mergedVisit2d tail', 'Lead Visitd tail'],
-  ['the middle atom removed, its neighbours re-created', mergedLink + ifB + ifC, { replace: [0, 2], remove: [1] }, 'Lead #mergedVisit2d tail', 'Lead Visitd tail'],
+  ['every atom re-created', linkedIf + ifB + ifC, { replace: [0, 1, 2] }, 'Lead 1Linked1b2d tail', 'Lead Linkedbd tail'],
+  ['one atom removed and the next re-created', linkedIf + ifB + ifC, { remove: [0], replace: [1] }, 'Lead 1b2d tail', 'Lead bd tail'],
+  ['one atom re-created and the next removed', linkedIf + ifB + ifC, { replace: [0], remove: [1] }, 'Lead 1Linked2d tail', 'Lead Linkedd tail'],
+  ['the middle atom removed, its neighbours re-created', linkedIf + ifB + ifC, { replace: [0, 2], remove: [1] }, 'Lead 1Linked2d tail', 'Lead Linkedd tail'],
 ] as const) {
   test(`atoms matched by what they are: ${name}`, async ({ page }) => {
     await open(page, content);
@@ -1295,7 +1719,7 @@ const innerLink = field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' 
   field(code(' HYPERLINK "#inner" '), run('Inner')));
 
 test('clicking a link in an atom\'s result, in an atom replaced by a copy, does not follow it', async ({ page }) => {
-  await open(page, mergedLink + innerLink);
+  await open(page, linkedIf + innerLink);
   await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
     (window as any).atoms = Array.from(block.querySelectorAll('[data-field="atom"]'));
@@ -1458,10 +1882,10 @@ test('typing in the first paragraph after Enter, in a paragraph that shows only 
 // it left. As one span from the first changed character to the last, edits on both sides of an atom covered it and
 // rewrote the field as plain text, its hidden code with it; and deleting literal text alike the next atom's counted text
 // could take the atom's characters in its place.
-for (const { kind, hidden, shown, xml } of fields) {
+for (const { name, hidden, shown, xml } of fields) {
   for (const tracked of [false, true]) {
     const suffix = tracked ? ', tracked' : '';
-    test(`typing on both sides of a ${kind} atom before leaving the paragraph keeps the field${suffix}`, async ({ page }) => {
+    test(`typing on both sides of ${name} before leaving the paragraph keeps the field${suffix}`, async ({ page }) => {
       await open(page, xml, tracked);
       await caret(page, 'before');
       await page.keyboard.type('see ');
@@ -1472,7 +1896,7 @@ for (const { kind, hidden, shown, xml } of fields) {
       expect(await fieldCount(page)).toBe(2);
     });
 
-    test(`Backspace before and Delete after a ${kind} atom in one visit keep the field${suffix}`, async ({ page }) => {
+    test(`Backspace before and Delete after ${name} in one visit keep the field${suffix}`, async ({ page }) => {
       await open(page, xml, tracked);
       await caret(page, 'before');
       await page.keyboard.press('Backspace');
@@ -1741,12 +2165,12 @@ test('dragging a selected atom within its paragraph changes nothing', async ({ p
   expect(await fieldCount(page)).toBe(2);
 });
 
-test('a drag starting on a merge-built link atom is not started', async ({ page }) => {
-  await open(page, fields[1].xml);
+test('a drag starting on an atom in a link is not started', async ({ page }) => {
+  await open(page, linkedIf);
   const prevented = await page.evaluate(() => {
     const link = (window as any).block().querySelector('a[href]') as HTMLElement;
     const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
-    link.querySelector('[data-field] span:last-child')!.dispatchEvent(event);
+    link.querySelector('[data-field="atom"]')!.dispatchEvent(event);
     return event.defaultPrevented;
   });
   expect(prevented).toBe(true);
@@ -1770,20 +2194,20 @@ test('a drag of text beside an atom is left to the browser', async ({ page }) =>
 });
 
 // Issue #1886: Backspace just after, or Delete just before, a field atom takes that atom and nothing else, beside other
-// atoms and links built from merged addresses, and in a right-to-left paragraph, where the converter writes an
-// invisible direction mark beside a field.
+// atoms and links around atoms, and in a right-to-left paragraph, where the converter writes an invisible direction mark
+// beside a field.
 test('Delete after ArrowRight over the first of three atoms takes only the second', async ({ page }) => {
-  await open(page, fields[0].xml + ifB + mergedLink);
+  await open(page, fields[0].xml + ifB + linkedIf);
   await caret(page, 'before');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('Delete');
-  expect(await saved(page)).toEqual({ text: 'Lead 1First#mergedVisit tail', failures: [] });
-  expect(await shownText(page)).toBe('Lead FirstVisit tail');
+  expect(await saved(page)).toEqual({ text: 'Lead 1First1Linked tail', failures: [] });
+  expect(await shownText(page)).toBe('Lead FirstLinked tail');
   expect(await fieldCount(page)).toBe(4);
 });
 
-test('Backspace after a merge-built link atom that follows two atoms takes only the link', async ({ page }) => {
-  await open(page, fields[0].xml + ifB + mergedLink);
+test('Backspace after a link around an atom that follows two atoms takes only the link', async ({ page }) => {
+  await open(page, fields[0].xml + ifB + linkedIf);
   await caret(page, 'after');
   await page.keyboard.press('Backspace');
   expect(await saved(page)).toEqual({ text: 'Lead 1First1b tail', failures: [] });
@@ -1832,9 +2256,9 @@ test('typing after a double click on an atom replaces the field', async ({ page 
 // Issue #1886: an edit of a selected atom between two links built around atoms takes that atom only. Chromium's own
 // edit took everything after the atom in the paragraph and inserted nothing.
 for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', ''], ['paste', 'pp'], ['cut', '']] as const) {
-  test(`${gesture} over an atom selected between two merge-built links takes only that atom`, async ({ page, context }) => {
+  test(`${gesture} over an atom selected between two links around atoms takes only that atom`, async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    await open(page, mergedLink + ifB + mergedLink);
+    await open(page, linkedIf + ifB + linkedIf);
     await caret(page, 'before');
     for (const key of ['ArrowRight', 'ArrowRight', 'Shift+ArrowRight']) await page.keyboard.press(key);
     // The shape under test: the selection holds the middle atom and nothing else.
@@ -1845,7 +2269,7 @@ for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', '']
       await page.keyboard.press('Control+V');
     } else if (gesture === 'cut') await page.keyboard.press('Control+X');
     else await page.keyboard.press(gesture);
-    expect(await saved(page)).toEqual({ text: `Lead #mergedVisit${added}#mergedVisit tail`, failures: [] });
+    expect(await saved(page)).toEqual({ text: `Lead 1Linked${added}1Linked tail`, failures: [] });
     expect(await fieldCount(page)).toBe(4);
   });
 }
@@ -2025,26 +2449,26 @@ test('text typed after a shown deletion, with text typed before an atom too, is 
 
 // Issue #1886, review: edits on both sides of an atom that Chromium then replaces with a copy keep the field.
 test('edits on both sides of an atom replaced by a copy keep the field', async ({ page }) => {
-  await open(page, mergedLink + ifB);
+  await open(page, linkedIf + ifB);
   await caret(page, 'before');
   await page.keyboard.type('X');
   await caret(page, 'after');
   await page.keyboard.type('.');
   await editAtoms(page, { replace: [1] });
-  expect(await saved(page)).toEqual({ text: 'Lead X#mergedVisit1b. tail', failures: [] });
+  expect(await saved(page)).toEqual({ text: 'Lead X1Linked1b. tail', failures: [] });
   expect(await fieldCount(page)).toBe(4);
 });
 
-// Issue #1886: after ArrowRight over a merge-built link, Shift+ArrowRight selects only the link's edge, and the character
-// typed over that selection was lost. It goes after the link.
-test('a character typed after ArrowRight and Shift+ArrowRight over a merge-built link atom goes after the link', async ({ page }) => {
-  await open(page, mergedLink + ifB);
+// Issue #1886: after ArrowRight over a link around an atom, Shift+ArrowRight selects only the link's edge, and the
+// character typed over that selection was lost. It goes after the link.
+test('a character typed after ArrowRight and Shift+ArrowRight over a link around an atom goes after the link', async ({ page }) => {
+  await open(page, linkedIf + ifB);
   await caret(page, 'before');
   for (const key of ['ArrowRight', 'Shift+ArrowRight']) await page.keyboard.press(key);
   // The shape under test: a selection that holds nothing.
   expect(await page.evaluate(() => { const s = window.getSelection()!; return [s.isCollapsed, s.toString()]; })).toEqual([false, '']);
   await page.keyboard.type('x');
-  expect(await saved(page)).toEqual({ text: 'Lead #mergedVisitx1b tail', failures: [] });
+  expect(await saved(page)).toEqual({ text: 'Lead 1Linkedx1b tail', failures: [] });
   expect(await fieldCount(page)).toBe(4);
 });
 
@@ -2235,8 +2659,8 @@ test('a replacement that cannot be cancelled over a selected atom is left to the
 // Issue #1886, review on main of #1902: a link built around an atom is the atom's box only when it holds nothing else.
 // With a picture before the atom in the link (or another field that shows nothing, which text alone cannot tell),
 // Backspace after the link takes the atom, not the whole link.
-test('Backspace after a merge-built link that also holds a picture takes only the atom', async ({ page }) => {
-  await open(page, mergedLink);
+test('Backspace after a link around an atom that also holds a picture takes only the atom', async ({ page }) => {
+  await open(page, linkedIf);
   await page.evaluate(() => {
     const link = (window as any).block().querySelector('a[href]')!;
     const img = document.createElement('img');
