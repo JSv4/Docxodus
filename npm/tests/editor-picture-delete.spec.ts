@@ -16,7 +16,7 @@ const PICTURE = Array.from(fs.readFileSync(path.join(
  *  last offset first), their widths in points, text alternative and title. */
 interface Shape {
   vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean;
-  widths?: number[]; altText?: string; titles?: string[];
+  widths?: readonly number[]; altText?: string; titles?: readonly string[];
 }
 
 const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
