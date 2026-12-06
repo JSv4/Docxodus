@@ -12,7 +12,8 @@ namespace Docxodus.Tests;
 /// <summary>
 /// A tab or line break in a paragraph does not change how <see cref="DocxCompare"/> diffs the text around it
 /// (issue #1759). The reference compare treats either like a space, so each tabbed pair below draws the same
-/// revisions as its plain control.
+/// revisions as its plain control. A tab or break added or removed beside ones the paragraph keeps is marked
+/// alone, so Reject All gives the original back (issue #1896).
 /// </summary>
 public class DocxDiffTabBreakTests
 {
@@ -20,6 +21,8 @@ public class DocxDiffTabBreakTests
     private const string Space = "<w:r><w:t xml:space=\"preserve\"> </w:t></w:r>";
     private const string Tab = "<w:r><w:tab/></w:r>";
     private const string LineBreak = "<w:r><w:br/></w:r>";
+    private const string TwoTabsInOneRun = "<w:r><w:tab/><w:tab/></w:r>";
+    private const string TabAndBreakInOneRun = "<w:r><w:tab/><w:br/></w:r>";
 
     private static string R(string text) => $"<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>";
 
@@ -79,15 +82,72 @@ public class DocxDiffTabBreakTests
         AssertRoundTrip(result, left, right);
     }
 
+    /// <summary>
+    /// Tabs and line breaks a paragraph keeps, then one or two inserted or removed right after them, in runs of
+    /// their own or sharing one, with and without an edit to the text that follows (issue #1896). Before #1427 the
+    /// deletion or insertion also claimed the kept ones, so Reject All doubled them; Accept All was always right.
+    /// The kinds need not match, and no text edit is needed.
+    /// </summary>
+    public static TheoryData<string, string, bool, bool> TabsAndBreaksBesideKeptOnes()
+    {
+        var kept = new[] { Tab, Tab + Tab, LineBreak, Tab + LineBreak, Tab + Tab + LineBreak, LineBreak + LineBreak, LineBreak + Tab,
+            TwoTabsInOneRun };
+        var changed = new[] { Tab, LineBreak, Tab + Tab, LineBreak + Tab, TabAndBreakInOneRun };
+        var data = new TheoryData<string, string, bool, bool>();
+        foreach (var k in kept)
+            foreach (var c in changed)
+                foreach (var removed in new[] { true, false })
+                    foreach (var textEdited in new[] { true, false })
+                        data.Add(k, c, removed, textEdited);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(TabsAndBreaksBesideKeptOnes))]
+    public void Tab_or_break_added_or_removed_beside_kept_ones_is_marked_alone_and_round_trips(
+        string kept, string changed, bool removed, bool textEdited)
+    {
+        var shorter = Doc(R("A:") + kept + R(textEdited ? "Name: Jane Roe" : "Jane Roe"));
+        var longer = Doc(R("A:") + kept + changed + R(textEdited ? "Jane Roe, President" : "Jane Roe"));
+        var (left, right) = removed ? (longer, shorter) : (shorter, longer);
+
+        var result = DocxCompare.Compare(left, right);
+
+        AssertRoundTrip(result, left, right);
+        var counts = TabsAndBreaks(result);
+        Assert.True(counts == (Plain(kept).Length, Plain(changed).Length),
+            $"expected only the added or removed tabs and breaks marked, got {counts} (kept, changed): {Paragraphs(result).Single()}");
+    }
+
+    [Fact]
+    public void Tab_moved_from_before_a_name_to_after_it_round_trips()
+    {
+        // The shape issue #1896 was reported downstream with: a signature line whose tab moves past an edited name.
+        var left = Doc(R("By:") + Tab + Tab + LineBreak + Tab + R("Jane Roe, President"));
+        var right = Doc(R("By:") + Tab + Tab + LineBreak + R("Name: Jane Roe") + Tab);
+
+        AssertRoundTrip(DocxCompare.Compare(left, right), left, right);
+    }
+
+    /// <summary>How many tabs and line breaks <paramref name="doc"/>'s body keeps unmarked, and how many it marks
+    /// inserted or deleted.</summary>
+    private static (int Kept, int Changed) TabsAndBreaks(WmlDocument doc)
+    {
+        var atoms = Body(doc).Descendants().Where(e => (e.Name == W + "tab" || e.Name == W + "br") && e.Parent!.Name == W + "r").ToList();
+        var changed = atoms.Count(e => e.Ancestors().Any(a => a.Name == W + "ins" || a.Name == W + "del"));
+        return (atoms.Count - changed, changed);
+    }
+
     /// <summary>The text of <paramref name="runs"/>, as <see cref="Marked"/> writes it.</summary>
     private static string Plain(string runs) => Marked(XElement.Parse($"<w:p xmlns:w=\"{W}\">{runs}</w:p>"));
 
-    private static string[] Paragraphs(WmlDocument doc)
+    private static string[] Paragraphs(WmlDocument doc) => Body(doc).Elements(W + "p").Select(Marked).ToArray();
+
+    private static XElement Body(WmlDocument doc)
     {
         using var stream = new MemoryStream(doc.DocumentByteArray);
         using var package = WordprocessingDocument.Open(stream, false);
-        return XDocument.Load(package.MainDocumentPart!.GetStream()).Root!.Element(W + "body")!
-            .Elements(W + "p").Select(Marked).ToArray();
+        return XDocument.Load(package.MainDocumentPart!.GetStream()).Root!.Element(W + "body")!;
     }
 
     /// <summary>A paragraph's text, a tab as <c>\t</c> and a break as <c>\n</c>, with each inserted span written
