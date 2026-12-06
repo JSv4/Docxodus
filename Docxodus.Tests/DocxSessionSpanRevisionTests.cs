@@ -737,6 +737,165 @@ public class DocxSessionSpanRevisionTests
         Assert.Equal(version, session.Version);
     }
 
+    // ─── The side of other content that takes no room in the offsets: a picture, a field that counts no text (issue #1898) ───
+
+    private static object[] EmptyPageField() => new object[]
+    {
+        FieldChar("begin"), new XElement(W.r, new XElement(W.instrText, " PAGE ")), FieldChar("separate"), FieldChar("end"),
+    };
+
+    private static XElement Picture() => new(W.r, new XElement(W.drawing));
+
+    [Theory]
+    [InlineData(TrackedChangeMode.Accept, null, "Pg x{ PAGE |}")]
+    [InlineData(TrackedChangeMode.Accept, DeletedTextSide.Before, "Pg x{ PAGE |}")]
+    [InlineData(TrackedChangeMode.Accept, DeletedTextSide.After, "Pg { PAGE |}x")]
+    [InlineData(TrackedChangeMode.RenderInline, null, "Pg +[x]{ PAGE |}")]
+    [InlineData(TrackedChangeMode.RenderInline, DeletedTextSide.Before, "Pg +[x]{ PAGE |}")]
+    [InlineData(TrackedChangeMode.RenderInline, DeletedTextSide.After, "Pg { PAGE |}+[x]")]
+    public void InsertionBesideAFieldThatCountsNoText_GoesOnTheRequestedSide(
+        TrackedChangeMode tracking, DeletedTextSide? side, string flat)
+    {
+        var (session, p) = Open(tracking, "Pat", [Run("Pg "), .. EmptyPageField()]);
+
+        var edit = side is { } s ? session.ReplaceTextAtSpan(p, 3, 0, "x", s) : session.ReplaceTextAtSpan(p, 3, 0, "x");
+
+        Assert.True(edit.Success, edit.Error?.Message);
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    [Theory]
+    [InlineData(TrackedChangeMode.Accept, DeletedTextSide.Before, "Lead x▣ tail")]
+    [InlineData(TrackedChangeMode.Accept, DeletedTextSide.After, "Lead ▣x tail")]
+    [InlineData(TrackedChangeMode.RenderInline, DeletedTextSide.Before, "Lead +[x]▣ tail")]
+    [InlineData(TrackedChangeMode.RenderInline, DeletedTextSide.After, "Lead ▣+[x] tail")]
+    public void InsertionBesideAPicture_GoesOnTheRequestedSide(TrackedChangeMode tracking, DeletedTextSide side, string flat)
+    {
+        var (session, p) = Open(tracking, "Pat", Run("Lead "), Picture(), Run(" tail"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    [Theory]
+    [InlineData(DeletedTextSide.Before, "Lead x▣-[old ]{ PAGE |} tail")]
+    [InlineData(DeletedTextSide.After, "Lead ▣-[old ]{ PAGE |}x tail")]
+    public void AnInsertionGoesBesideAllTheContentThatTakesNoRoomAtTheOffset(DeletedTextSide side, string flat)
+    {
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat",
+            [Run("Lead "), Picture(), Del("A", 1, "old "), .. EmptyPageField(), Run(" tail")]);
+
+        Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    [Theory]
+    [InlineData(DeletedTextSide.Before, "x{ PAGE |}tail")]
+    [InlineData(DeletedTextSide.After, "{ PAGE |}xtail")]
+    public void AtTheStartOfAParagraph_TheSideOfAFieldThatCountsNoText_KeepsTheParagraphProperties(
+        DeletedTextSide side, string flat)
+    {
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat",
+            [new XElement(W.pPr, new XElement(W.jc, new XAttribute(W.val, "center"))), .. EmptyPageField(), Run("tail")]);
+
+        Assert.True(session.ReplaceTextAtSpan(p, 0, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+        Assert.Equal(W.pPr, XElement.Parse(session.Raw.GetXml(p)).Elements().First().Name);
+    }
+
+    [Theory]
+    [InlineData(DeletedTextSide.Before, "x{ PAGE |}")]
+    [InlineData(DeletedTextSide.After, "{ PAGE |}x")]
+    public void InAParagraphHoldingOnlyAFieldThatCountsNoText_TheInsertionGoesOnTheRequestedSide(DeletedTextSide side, string flat)
+    {
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", EmptyPageField());
+
+        Assert.True(session.ReplaceTextAtSpan(p, 0, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    [Theory]
+    [InlineData(DeletedTextSide.Before)]
+    [InlineData(DeletedTextSide.After)]
+    public void Control_AFieldWhoseResultHasText_IsNotSteppedInto(DeletedTextSide side)
+    {
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat",
+            Run("Pg "), FieldChar("begin"), new XElement(W.r, new XElement(W.instrText, " PAGE ")), FieldChar("separate"),
+            Run("1"), FieldChar("end"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, 3, 0, "x", side).Success);
+
+        Assert.Equal("Pg x{ PAGE |1}", Flat(session, p));
+    }
+
+    // A field's characters can share a run with the text beside it, as generated documents write them, and so can a
+    // picture (python-docx's add_picture): the side still puts the insertion beside the field or picture.
+    [Theory]
+    [InlineData("begin in the text's run", DeletedTextSide.Before, "Pg x{ PAGE |} tail")]
+    [InlineData("begin in the text's run", DeletedTextSide.After, "Pg { PAGE |}x tail")]
+    [InlineData("end in the text's run", DeletedTextSide.Before, "Pg x{ PAGE |} tail")]
+    [InlineData("end in the text's run", DeletedTextSide.After, "Pg { PAGE |}x tail")]
+    public void TheSideOfAFieldThatCountsNoText_HoldsWhenItsCharactersShareARunWithText(string shape, DeletedTextSide side, string flat)
+    {
+        static XElement Text(string text) => new(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), text);
+        static XElement Mark(string kind) => new(W.fldChar, new XAttribute(W.fldCharType, kind));
+        var code = new object[] { new XElement(W.r, new XElement(W.instrText, " PAGE ")), FieldChar("separate") };
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", shape == "begin in the text's run"
+            ? new object[] { new XElement(W.r, Text("Pg "), Mark("begin")), code, FieldChar("end"), Run(" tail") }
+            : new object[] { Run("Pg "), FieldChar("begin"), code, new XElement(W.r, Mark("end"), Text(" tail")) });
+
+        Assert.True(session.ReplaceTextAtSpan(p, 3, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    [Theory]
+    [InlineData("after the text", DeletedTextSide.Before, "Lead x▣ tail")]
+    [InlineData("after the text", DeletedTextSide.After, "Lead ▣x tail")]
+    [InlineData("before the text", DeletedTextSide.Before, "Lead x▣ tail")]
+    [InlineData("before the text", DeletedTextSide.After, "Lead ▣x tail")]
+    public void TheSideOfAPicture_HoldsWhenItSharesARunWithText(string shape, DeletedTextSide side, string flat)
+    {
+        static XElement Text(string text) => new(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), text);
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", shape == "after the text"
+            ? new object[] { new XElement(W.r, Text("Lead "), new XElement(W.drawing)), Run(" tail") }
+            : new object[] { Run("Lead "), new XElement(W.r, new XElement(W.drawing), Text(" tail")) });
+
+        Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    // Only removed text, pictures and fields that count no text are passed: a note or comment reference shows its mark, and
+    // a move destination's range marker bounds the moved text, so the insertion stops beside them, as it did before.
+    [Theory]
+    [InlineData("footnote reference", "Lead -[old]x^fn tail")]
+    [InlineData("comment reference", "Lead -[old]x^cm tail")]
+    [InlineData("move destination", "Lead -[old]x⟨MT[moved]⟩ tail")]
+    public void AfterRemovedText_AnInsertionStopsAtContentThatShowsSomething(string shape, string flat)
+    {
+        object[] next = shape switch
+        {
+            "footnote reference" => new object[] { new XElement(W.r, new XElement(W.footnoteReference, new XAttribute(W.id, 1))) },
+            "comment reference" => new object[] { new XElement(W.r, new XElement(W.commentReference, new XAttribute(W.id, 1))) },
+            _ => new object[]
+            {
+                new XElement(W.moveToRangeStart, Stamp("Alex", 10), new XAttribute(W.name, "move1")),
+                new XElement(W.moveTo, Stamp("Alex", 11), Run("moved")),
+                new XElement(W.moveToRangeEnd, new XAttribute(W.id, 10)),
+            },
+        };
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", [Run("Lead "), Del("A", 1, "old"), .. next, Run(" tail")]);
+
+        Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", DeletedTextSide.After).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
     // ─── Untracked whole-paragraph replacement keeps pending removed text (issue #1292) ───
 
     [Fact]
@@ -923,6 +1082,23 @@ public class DocxSessionSpanRevisionTests
             ? "\"" + string.Concat(e.Elements().Select(t => t.Name == W.t || t.Name == W.delText ? t.Value
                 : t.Name == W.tab ? "⇥" : t.Name == W.br ? "↵" : "")) + "\""
             : $"{e.Name.LocalName}{(e.Attribute(W.author) is { } a ? ":" + a.Value : "")}[{Shape(e)}]"));
+
+    /// <summary>The paragraph in document order: its text, a field as <c>{code|result}</c>, a picture as <c>▣</c>, and
+    /// tracked insertions and deletions as <c>+[…]</c> and <c>-[…]</c>.</summary>
+    private static string Flat(DocxSession session, string anchor) => Flat(XElement.Parse(session.Raw.GetXml(anchor)));
+
+    private static string Flat(XElement container) => string.Concat(container.Elements().Select(e =>
+        e.Name == W.ins ? "+[" + Flat(e) + "]"
+        : e.Name == W.del ? "-[" + Flat(e) + "]"
+        : e.Name == W.moveTo ? "MT[" + Flat(e) + "]"
+        : e.Name == W.moveToRangeStart ? "⟨" : e.Name == W.moveToRangeEnd ? "⟩"
+        : e.Name == W.r ? string.Concat(e.Elements().Select(c =>
+            c.Name == W.t || c.Name == W.delText || c.Name == W.instrText ? c.Value
+            : c.Name == W.drawing ? "▣"
+            : c.Name == W.footnoteReference ? "^fn" : c.Name == W.commentReference ? "^cm"
+            : c.Name == W.fldChar ? (string?)c.Attribute(W.fldCharType) switch { "begin" => "{", "separate" => "|", _ => "}" }
+            : ""))
+        : e.Name == W.pPr ? "" : Flat(e)));
 
     private static string[] Revisions(DocxSession session) =>
         session.ListRevisions().Select(r => $"{r.Type}:{r.Author}:{r.Text}").ToArray();

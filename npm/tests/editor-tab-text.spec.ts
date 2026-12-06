@@ -348,7 +348,7 @@ test.describe('a tab is one character of the session text (#1387)', () => {
   test('the committed baseline holds the tab', async ({ page }) => {
     await openEditor(page);
     const baselines = await page.evaluate(() => ['Alpha', 'Lead', 'Plain'].map((t) =>
-      (window as any).block(t).dataset.committedText));
+      (window as any).editor.hiddenTextOf((window as any).block(t))));
     expect(baselines).toEqual(['1.2\tAlpha', '\tLead', 'Plain control text']);
   });
 
@@ -437,7 +437,7 @@ test.describe('a tab is one character of the session text (#1387)', () => {
         let withTabs = 0;
         const mismatches: string[] = [];
         for (const block of Array.from(container.querySelectorAll<HTMLElement>('[data-anchor]'))) {
-          const committed = block.dataset.committedText;
+          const committed = editor.hiddenTextOf(block);
           const id = editor.unidToFullId.get(block.getAttribute('data-anchor'));
           if (committed === undefined || !id) continue;
           const info = JSON.parse(editor.exports.DocxSessionBridge.GetAnchorInfo(editor.handle, id));

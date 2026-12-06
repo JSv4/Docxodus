@@ -243,10 +243,11 @@ class Position(str, Enum):
 
 
 class DeletedTextSide(str, Enum):
-    """Which side of tracked deleted text a zero-length span insertion goes on.
+    """Which side of content that takes no room in the offsets a zero-length span insertion goes on.
 
-    Deleted text takes no room in a paragraph's offsets, so an offset next to it names both
-    of its sides. With no deleted text at the offset the side has no effect.
+    Tracked deleted text, a picture and a field that counts no text take no room in a
+    paragraph's offsets, so an offset next to them names both of their sides. With none of
+    them at the offset the side has no effect.
     """
 
     BEFORE = "before"

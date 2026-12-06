@@ -790,15 +790,14 @@ test.describe('DocxEditor — block editor end-to-end', () => {
       ).find((e) => norm((e as HTMLElement).textContent || '').length > 10) as HTMLElement;
 
       // Inject a leading + trailing RLM into the block's first text node, exactly as the
-      // converter would for a directional paragraph, and align the editor's committed-text
-      // bookkeeping so the marks are treated as already-present (not a user edit).
+      // converter would for a directional paragraph. The editor's committed text leaves bidi
+      // marks out, so they are not a user edit.
       const tn = (function f(n: Node): Text | null {
         if (n.nodeType === 3) return n as Text;
         for (const c of Array.from(n.childNodes)) { const r = f(c); if (r) return r; }
         return null;
       })(target)!;
       tn.textContent = '\u200F' + tn.textContent + '\u200F';
-      (target as any).dataset.committedText = target.textContent;
 
       const blockCountBefore = container.querySelectorAll('[data-anchor]').length;
 

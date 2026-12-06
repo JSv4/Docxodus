@@ -155,7 +155,7 @@ public sealed partial class DocxSession
 
     /// <summary>
     /// <see cref="ReplaceTextAtSpanWithFormat(string, int, int, string, FormatOp)"/> with the side
-    /// of tracked deleted text a zero-length insertion goes on; see
+    /// of content that takes no room in the offsets a zero-length insertion goes on; see
     /// <see cref="ReplaceTextAtSpan(string, int, int, string, DeletedTextSide)"/>.
     /// </summary>
     public EditResult ReplaceTextAtSpanWithFormat(
@@ -205,12 +205,12 @@ public sealed partial class DocxSession
         ReplaceTextAtSpan(anchorId, spanStart, spanLength, replace, null);
 
     /// <summary>
-    /// <see cref="ReplaceTextAtSpan(string, int, int, string)"/> for a zero-length span next to tracked
-    /// deleted text, which takes no room in the offsets: <paramref name="deletedTextSide"/> puts the
-    /// insertion immediately before or after that deleted text, so it lands on the side an editor's
-    /// caret was on (issue #1290). Range markers between the deleted text and the live text beside
-    /// it stay with the live text. With no deleted text at the offset, or a non-empty span, the side
-    /// has no effect.
+    /// <see cref="ReplaceTextAtSpan(string, int, int, string)"/> for a zero-length span next to content
+    /// that takes no room in the offsets: tracked deleted text (issue #1290), a picture or a field that
+    /// counts no text (issue #1898). <paramref name="deletedTextSide"/> puts the insertion immediately
+    /// before or after all such content at the offset, a field whole, so it lands on the side an
+    /// editor's caret was on. Range markers between that content and the live text beside it stay
+    /// with the live text. With none of it at the offset, or a non-empty span, the side has no effect.
     /// </summary>
     public EditResult ReplaceTextAtSpan(
         string anchorId, int spanStart, int spanLength, string replace, DeletedTextSide deletedTextSide) =>
@@ -499,16 +499,18 @@ public sealed partial class DocxSession
         // A run can hold a field character beside text, as generated documents write `<w:t>Page </w:t><w:fldChar
         // w:fldCharType="begin"/>` or `<w:fldChar w:fldCharType="end"/><w:t> of</w:t>`. A boundary at that text's edge
         // is then inside the run and outside the field, and stepped out of the field whole, the run would carry the text
-        // to the field's far side (issue #1886). `cutAt` is the run's first child past the boundary; the run is cut there
-        // once nothing can refuse the insertion.
+        // to the field's far side (issue #1886). A picture can share a run with text too, as python-docx writes one; with
+        // a side asked for, its run is cut the same way, so the side can put the text beside the picture (issue #1898).
+        // `cutAt` is the run's first child past the boundary; the run is cut there once nothing can refuse the insertion.
         XElement? cutAt = null;
         // A run being split straddles the boundary, so it is no container's edge.
         if (after is not null && !splitRun)
         {
             var pastText = after.Name == W.r ? after.Elements().LastOrDefault(HoldsText)?.ElementsAfterSelf().FirstOrDefault() : null;
             if (pastText is not null && OutsideEveryField(pastText)
-                && pastText.ElementsAfterSelf().Prepend(pastText).FirstOrDefault(e => e.Name == W.fldChar) is { } opens
-                && (string?)opens.Attribute(W.fldCharType) == "begin")
+                && ((pastText.ElementsAfterSelf().Prepend(pastText).FirstOrDefault(e => e.Name == W.fldChar) is { } opens
+                    && (string?)opens.Attribute(W.fldCharType) == "begin")
+                    || (deletedTextSide is not null && IsPicture(pastText))))
                 cutAt = pastText;
             else
             {
@@ -524,7 +526,8 @@ public sealed partial class DocxSession
         if (before is not null)
         {
             var text = before.Name == W.r ? before.Elements().FirstOrDefault(HoldsText) : null;
-            if (text is not null && text.ElementsBeforeSelf(W.fldChar).Any() && OutsideEveryField(text))
+            if (text is not null && OutsideEveryField(text)
+                && (text.ElementsBeforeSelf(W.fldChar).Any() || (deletedTextSide is not null && text.ElementsBeforeSelf().Any(IsPicture))))
                 cutAt = text;
             else
             {
@@ -548,27 +551,40 @@ public sealed partial class DocxSession
                 "text cannot be inserted inside a simple field's result; type before or after the field", anchorId);
         if (after is not null && after.Name == W.moveTo) after = PastMoveRangeMarker(after, forward: true);
         if (before is not null && before.Name == W.moveTo) before = PastMoveRangeMarker(before, forward: false);
-        // Nothing deleted lies inside a run, so a boundary there has no deleted text beside it.
-        if (!splitRun && cutAt is null && deletedTextSide is { } side)
-        {
-            if (BesideDeletedText(element, after, before, side) is not { } beside)
-                return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
-                    "the requested side of a move source is outside this paragraph; resolve the move first", anchorId);
-            if (!ReferenceEquals(beside.After, after) || !ReferenceEquals(beside.Before, before))
-            {
-                // A run reached this way was not stepped to out of a field, so it may be extended.
-                (after, before) = beside;
-                (afterBeforeFieldStep, beforeBeforeFieldStep) = beside;
-            }
-        }
 
-        // The cut belongs to the insertion's undo step: the snapshot is taken before it.
+        // The cut belongs to the insertion's undo step: the snapshot is taken before it. It comes before the side is
+        // looked for, so what takes no room past the cut is beside the boundary.
         DocumentSnapshot? preOp = null;
         if (cutAt is not null)
         {
             preOp = TakeSnapshot();
             var tail = CutRunBefore(cutAt);
             if (before is not null) before = beforeBeforeFieldStep = tail;
+        }
+
+        // A boundary inside a run being split has nothing that takes no room beside it.
+        if (!splitRun && deletedTextSide is { } side)
+        {
+            // Past the boundary, what takes no room can end in a run with the text after it, as `<w:fldChar
+            // w:fldCharType="end"/><w:t> tail</w:t>` or a picture before its run's text. That run is cut before the text, so
+            // what takes no room is passed whole.
+            if (side == DeletedTextSide.After && after is not null && TextSharingARunPastContentTakingNoRoom(after) is { } shared)
+            {
+                preOp ??= TakeSnapshot();
+                CutRunBefore(shared);
+            }
+            if (BesideContentTakingNoRoom(element, after, before, side) is not { } beside)
+            {
+                if (preOp is not null) RestoreSnapshot(preOp);
+                return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
+                    "the requested side of a move source is outside this paragraph; resolve the move first", anchorId);
+            }
+            if (!ReferenceEquals(beside.After, after) || !ReferenceEquals(beside.Before, before))
+            {
+                // A run reached this way was not stepped to out of a field, so it may be extended.
+                (after, before) = beside;
+                (afterBeforeFieldStep, beforeBeforeFieldStep) = beside;
+            }
         }
 
         // Tracked text typed inside the session author's own pending insertion extends it.
@@ -674,25 +690,41 @@ public sealed partial class DocxSession
     }
 
     /// <summary>
-    /// Re-anchor a zero-length insertion so it sits immediately on <paramref name="side"/> of the
-    /// tracked deleted text (<c>w:del</c>, <c>w:moveFrom</c>) found among the zero-width siblings
-    /// between <paramref name="after"/> (the content ending at the offset) and the next content,
-    /// or before <paramref name="before"/>, or in a paragraph with no text at all. Range markers
-    /// passed over stay beside the live text. Unchanged when no deleted text is there.
+    /// Re-anchor a zero-length insertion so it sits immediately on <paramref name="side"/> of the content
+    /// that takes no room in the offsets, found among the siblings between <paramref name="after"/> (the
+    /// content ending at the offset) and the next content, or before <paramref name="before"/>, or in a
+    /// paragraph with no text at all: tracked deleted text (<c>w:del</c>, <c>w:moveFrom</c>), a picture,
+    /// a field that counts no text (issue #1898). A field goes whole or not at all. Range markers passed
+    /// over stay beside the live text. Unchanged when nothing of the kind is there.
     /// </summary>
-    private static (XElement? After, XElement? Before)? BesideDeletedText(
+    private static (XElement? After, XElement? Before)? BesideContentTakingNoRoom(
         XElement paragraph, XElement? after, XElement? before, DeletedTextSide side)
     {
-        var zeroWidth = (after is not null ? after.ElementsAfterSelf()
-                : before is not null ? before.ElementsBeforeSelf().Reverse()
-                : paragraph.Elements().Where(e => e.Name != W.pPr))
-            .TakeWhile(e => IsInlineMarker(e) || IsRemovedText(e)
-                || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd);
-        var removed = zeroWidth.Where(IsRemovedText).ToList();
-        if (removed.Count == 0) return (after, before);
+        // Read away from the offset: forward after `after`, backward before `before`.
+        bool forward = after is not null || before is null;
+        var siblings = after is not null ? after.ElementsAfterSelf()
+            : before is not null ? before.ElementsBeforeSelf().Reverse()
+            : paragraph.Elements().Where(e => e.Name != W.pPr);
+        var content = new List<XElement>();
+        var inField = new List<XElement>();
+        int depth = 0;
+        foreach (var e in siblings)
+        {
+            if (IsInlineMarker(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
+            if (!TakesNoRoom(e)) break;
+            inField.Add(e);
+            var marks = e.Descendants(W.fldChar).Select(mark => (string?)mark.Attribute(W.fldCharType));
+            foreach (var kind in forward ? marks : marks.Reverse())
+                depth += kind == (forward ? "begin" : "end") ? 1 : kind == (forward ? "end" : "begin") ? -1 : 0;
+            if (depth < 0) break;
+            if (depth > 0) continue;
+            content.AddRange(inField);
+            inField.Clear();
+        }
+        if (content.Count == 0) return (after, before);
         // In document order, whichever direction the siblings were read in.
-        var first = before is not null && after is null ? removed[^1] : removed[0];
-        var last = before is not null && after is null ? removed[0] : removed[^1];
+        var first = forward ? content[0] : content[^1];
+        var last = forward ? content[^1] : content[0];
         // Accepting a native move deletes everything between its source range markers, even
         // plain text outside w:moveFrom. Stay outside that range, as for a move destination.
         if (side == DeletedTextSide.Before && first.Name == W.moveFrom)
@@ -719,6 +751,35 @@ public sealed partial class DocxSession
     }
 
     private static bool IsRemovedText(XElement e) => e.Name == W.del || e.Name == W.moveFrom;
+
+    /// <summary>
+    /// Whether <paramref name="e"/>, a paragraph's child, takes no room in the offsets and shows nothing an insertion's
+    /// side passes (<see cref="BesideContentTakingNoRoom"/>): removed text, or a run (or a tracked insertion or simple
+    /// field of runs) holding only pictures and a field's characters and code. A note or comment reference shows its
+    /// mark, and a content control, math or a move destination's range marker is not passed either.
+    /// </summary>
+    private static bool TakesNoRoom(XElement e) => IsRemovedText(e)
+        || (e.Name == W.r ? e.Elements().All(TakesNoRoomInARun)
+            : (e.Name == W.ins || e.Name == W.fldSimple)
+                && e.Elements().All(c => c.Name == W.rPr || c.Name == W.fldData || IsInlineMarker(c) || (c.Name == W.r && TakesNoRoom(c))));
+
+    private static bool TakesNoRoomInARun(XElement c) => c.Name == W.rPr || IsPicture(c) || c.Name == W.fldChar
+        || c.Name == W.instrText || c.Name == W.delInstrText || c.Name == W.lastRenderedPageBreak;
+
+    /// <summary>
+    /// The text in the first of <paramref name="after"/>'s following siblings that does not take no room, when that sibling
+    /// is a run whose text follows content taking no room in it, outside every field; else null.
+    /// </summary>
+    private static XElement? TextSharingARunPastContentTakingNoRoom(XElement after) =>
+        after.ElementsAfterSelf().FirstOrDefault(e => !(IsInlineMarker(e) || e.Name == W.moveFromRangeStart
+            || e.Name == W.moveFromRangeEnd || TakesNoRoom(e))) is { } next && next.Name == W.r
+        && next.Elements().FirstOrDefault(c => !TakesNoRoomInARun(c)) is { } text
+        && text.ElementsBeforeSelf().Any(c => c.Name != W.rPr) && OutsideEveryField(text) ? text : null;
+
+    /// <summary>Whether a run's child <paramref name="e"/> is a picture: a drawing, VML, an embedded object, or markup
+    /// compatibility content holding one.</summary>
+    private static bool IsPicture(XElement e) =>
+        e.Name == W.drawing || e.Name == W.pict || e.Name == W._object || e.Name == MC.AlternateContent;
 
     /// <summary>
     /// True when <paramref name="run"/> is an ordinary text run — a <c>w:r</c> carrying only its

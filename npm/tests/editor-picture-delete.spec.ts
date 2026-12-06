@@ -245,17 +245,16 @@ test('a picture the session will not remove stays, on the page and in the docume
   expect(await page.evaluate(() => (window as any).shownWhenTold)).toEqual([1]);
 });
 
-test('text typed beside the only picture of a paragraph is saved with the picture, not over it', async ({ page }) => {
-  await openWithPictures(page, '', [0]);
-  await caretBeside(page, 0, 'after');
-  await page.keyboard.type('Caption');
+for (const side of ['before', 'after'] as const) {
+  test(`text typed ${side} the only picture of a paragraph is saved ${side} it, not over it`, async ({ page }) => {
+    await openWithPictures(page, '', [0]);
+    await caretBeside(page, 0, side);
+    await page.keyboard.type('Caption');
 
-  const doc = await saved(page);
-  // Which side of the picture the text is saved on is issue #1907.
-  expect(doc.content).toMatch(/^(\[Picture 1\]Caption|Caption\[Picture 1\])$/);
-  expect(doc.failures).toEqual([]);
-  await expect(shownPictures(page)).toHaveCount(1);
-});
+    expect(await saved(page)).toMatchObject({ content: side === 'after' ? '[Picture 1]Caption' : 'Caption[Picture 1]', failures: [] });
+    await expect(shownPictures(page)).toHaveCount(1);
+  });
+}
 
 // Review of issue #1906: the session lists a paragraph's DrawingML pictures before its VML ones, which is not their
 // order in the paragraph, so a picture is told by what the paragraph shows once it is removed, not by its place.
@@ -541,4 +540,20 @@ for (const spans of [1, 2]) {
 
     expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, shown: 1 }]);
   });
+}
+
+// Issue #1907: a picture takes no offset, so the offset of text typed just after it is also the offset just before it,
+// and the session put the text before it. The editor now says which side the text was typed on.
+for (const tracked of [false, true]) {
+  for (const side of ['before', 'after'] as const) {
+    test(`text typed just ${side} a picture is saved ${side} it${tracked ? ', tracked' : ''}`, async ({ page }) => {
+      await openWithPictures(page, 'Lead  tail', [5], tracked ? { trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' } : {});
+      await caretBeside(page, 0, side);
+      await page.keyboard.type('x');
+
+      expect(await saved(page)).toMatchObject({
+        content: side === 'after' ? 'Lead [Picture 1]x tail' : 'Lead x[Picture 1] tail', failures: [],
+      });
+    });
+  }
 }

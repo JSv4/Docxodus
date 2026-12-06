@@ -22,6 +22,7 @@ import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
 import { HeaderFooterRegion } from "./editor-headerfooter.js";
+import { countedText, keepCountedText, keepCountedTextIn } from "./field-text.js";
 import type { BandWhich } from "./editor-headerfooter.js";
 import { CommentGutter, COMMENT_GUTTER_CSS } from "./editor-comments.js";
 import type { CommentTarget } from "./editor-comments.js";
@@ -1179,11 +1180,15 @@ function eachClonedElement(range: Range, clone: ParentNode,
   clone.querySelectorAll<HTMLElement>("*").forEach(copy => visit(copy, source.nextNode() as HTMLElement));
 }
 
-/** Attributes that hold text the page does not show: a block's committed text, a field's counted text, its hidden
- *  code text included (a merged address, a nested result), and a heading's whole text, which a running STYLEREF reads.
- *  They stay out of the clipboard (issue #1886): an editor receiving the HTML that keeps `data-*` attributes would get
- *  the hidden merge values, or the part of a heading the selection left out. */
-const HIDDEN_TEXT_ATTRIBUTES = ["data-committed-text", "data-field-cached", "data-styleref-text"] as const;
+/** Attributes that hold text the page does not show, or a key to it: a field's counted text, its hidden code text
+ *  included (a merged address, a nested result), which a field the editor has not adopted still holds, the key an
+ *  adopted one holds instead (see `keepCountedText`), and a heading's whole text, which a running STYLEREF reads. They
+ *  stay out of the clipboard (issue #1886): an editor receiving the HTML that keeps `data-*` attributes would get the
+ *  hidden merge values, or the part of a heading the selection left out. */
+const HIDDEN_TEXT_ATTRIBUTES = ["data-field-cached", "data-field-text", "data-styleref-text"] as const;
+
+/** What the editor's field-text keeper watches: every element added under the container, and a `data-field-cached` set. */
+const FIELD_TEXT_KEEPER_SCOPE: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ["data-field-cached"] };
 
 /** A list marker's text, its tab a tab character. */
 function listNumberText(marker: HTMLElement): string {
@@ -1251,14 +1256,12 @@ function atomText(node: Node): string | null {
 }
 
 /** The text a field counts for: the cached result the session holds, else what it shows. */
-function fieldText(field: HTMLElement): string {
-  return field.dataset.fieldCached ?? field.textContent ?? "";
-}
+const fieldText = countedText;
 
-/** Freeze a field's rendered result as its cached text (once) and keep the caret out of it. */
+/** Freeze a field's rendered result as its cached text (once), off the DOM, and keep the caret out of it. */
 function adoptFields(block: HTMLElement): void {
   for (const field of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
-    if (field.dataset.fieldCached === undefined) field.dataset.fieldCached = field.textContent ?? "";
+    keepCountedText(field);
     field.setAttribute("contenteditable", "false");
   }
 }
@@ -1355,9 +1358,13 @@ function removedPictures(el: HTMLElement, committed: [Element, number][]): [Elem
   });
 }
 
+/** A block's committed text (`markCommitted`), off the DOM, where a copy the browser makes would carry the hidden code
+ *  text in it (issue #1898). */
+const committedTexts = new WeakMap<HTMLElement, string>();
+
 /** Record `el`'s text as committed, with where each field atom's counted text and each picture lies in it. */
 function markCommitted(el: HTMLElement): void {
-  el.dataset.committedText = blockContentText(el);
+  committedTexts.set(el, blockContentText(el));
   committedFields.set(el, liveFields(el).map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
   committedPictures.set(el, livePictures(el).map((picture) => [picture, elementOffset(el, picture)]));
 }
@@ -1529,23 +1536,28 @@ function caretOffsetIn(block: HTMLElement): number | null {
 }
 
 /**
- * Which side of a rendered tracked deletion the text the user typed sits on, for an insertion of
- * `length` characters at content offset `start` of the block's current text. Deleted text takes no
- * room in the content offsets, so the offset alone names both sides of it, and the commit runs on
- * blur, when the caret is gone; where the typed characters landed in the DOM still says (issue
- * #1290). Undefined when no deletion touches the insertion, or one touches each side.
+ * Which side of content that takes no room in the content offsets the text the user typed sits on, for an insertion of
+ * `length` characters at content offset `start` of the block's current text: a rendered tracked deletion (issue #1290),
+ * a picture or a field that counts no text (issue #1898), each of which the session's `deletedTextSide` places beside.
+ * The offset alone names both sides of such content, and the commit runs on blur, when the caret is gone; where the
+ * typed characters landed in the DOM still says. Undefined when none touches the insertion, or one touches each side.
  */
 function deletedTextSideOf(block: HTMLElement, start: number, length: number): "before" | "after" | undefined {
   let before = false;
   let after = false;
-  // Only whitespace may separate the deletion from the typed text: an empty paragraph's
+  // Only whitespace may separate the content from the typed text: an empty paragraph's
   // placeholder space can sit between them, on either side.
   const text = blockContentText(block);
   const blank = (from: number, to: number) => from <= to && trimSpaces(text.slice(from, to)).length === 0;
-  for (const deletion of Array.from(block.querySelectorAll(RENDERED_TEXT_DELETION_SELECTOR))) {
-    const parent = deletion.parentNode;
+  const noRoom = [
+    ...Array.from(block.querySelectorAll(RENDERED_TEXT_DELETION_SELECTOR)),
+    ...livePictures(block),
+    ...liveFields(block).filter((field) => !stripBidi(fieldText(field)).length),
+  ];
+  for (const node of noRoom) {
+    const parent = node.parentNode;
     if (!parent) continue;
-    const at = contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, deletion));
+    const at = contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, node));
     if (blank(at, start)) after = true;
     else if (blank(start + length, at)) before = true;
   }
@@ -1612,13 +1624,36 @@ function blockContentText(block: Node, shown = false): string {
     if (atom !== null && !isInMarker(node)) {
       out += stripBidi(atom);
     } else if (node.nodeType === 3 /* TEXT_NODE */) {
-      if (!isInMarker(node)) out += stripBidi(node.textContent ?? "");
+      if (!isInMarker(node)) out += stripBidi(typedText(node));
     } else {
       node.childNodes.forEach(walk);
     }
   };
   walk(block);
   return out;
+}
+
+/** Blocks the user typed or pasted a U+00A0 into, whose non-breaking spaces all stay as they are. */
+const enteredNbsp = new WeakSet<Element>();
+
+/** Record a U+00A0 the user enters, typed or pasted: see {@link typedText}. */
+function noteEnteredNbsp(block: HTMLElement, event: Event): void {
+  const input = event as InputEvent;
+  if ((input.data ?? input.dataTransfer?.getData("text/plain") ?? "").includes("\u00a0")) enteredNbsp.add(block);
+}
+
+/**
+ * A text node's text, its typed spaces as spaces. The document's text is all in runs' spans, which keep spaces as they
+ * are; text typed outside them, as after a field at the paragraph's end, is in the paragraph's own context, which
+ * collapses spaces, so Chromium writes U+00A0 for a typed space there to show it (issue #1898). The two are the same
+ * length, so offsets hold. A block the user entered a U+00A0 into keeps every one.
+ */
+function typedText(node: Node): string {
+  const text = node.textContent ?? "";
+  if (!text.includes("\u00a0")) return text;
+  const holder = node.parentElement?.closest('span, [contenteditable="true"]');
+  if (!holder || holder.tagName === "SPAN" || enteredNbsp.has(holder)) return text;
+  return text.replace(/\u00a0/g, " ");
 }
 
 /**
@@ -2131,6 +2166,7 @@ export class DocxEditor {
     container.addEventListener("copy", this.onCopy);
     container.addEventListener("cut", this.onCut);
     container.addEventListener("paste", this.onPasteOverBlocks);
+    this.fieldTextKeeper?.observe(container, FIELD_TEXT_KEEPER_SCOPE);
     this.viewport = new DocumentViewport(container, {
       columnWidth: options.columnWidth,
       fitToWidth: options.fitToWidth,
@@ -2147,6 +2183,17 @@ export class DocxEditor {
       document.addEventListener("mouseup", this.onMouseUp, true);
     }
   }
+
+  /** Every field marker that lands in the container, in a block the editor wires or not (a read-only editor's, a header or
+   *  footer a page shows, a move's source), keeps its counted text off the DOM from the first task it is there (issue
+   *  #1898). A copy, which is an event, comes after that. */
+  private readonly fieldTextKeeper = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.type === "attributes" ? [record.target] : Array.from(record.addedNodes)) {
+        if (node.nodeType === 1) keepCountedTextIn(node as Element);
+      }
+    }
+  });
 
   /** Native copy treats flex tab-layout wrappers as line boundaries and omits their empty tab.
    *  Normalize only the clipboard clone; retain inline formatting in the rich representation. */
@@ -2700,6 +2747,7 @@ export class DocxEditor {
     this.gutter = null;
     this.region?.detachPages();
     this.viewport.dispose();
+    this.fieldTextKeeper?.disconnect();
     this.exports.DocxSessionBridge.CloseSession(this.handle);
   }
 
@@ -2735,8 +2783,10 @@ export class DocxEditor {
     previous.removeEventListener("copy", this.onCopy);
     previous.removeEventListener("cut", this.onCut);
     previous.removeEventListener("paste", this.onPasteOverBlocks);
+    this.fieldTextKeeper?.disconnect();
     container.replaceChildren(...Array.from(previous.childNodes));
     this.container = container;
+    this.fieldTextKeeper?.observe(container, FIELD_TEXT_KEEPER_SCOPE);
     container.addEventListener("copy", this.onCopy);
     container.addEventListener("cut", this.onCut);
     container.addEventListener("paste", this.onPasteOverBlocks);
@@ -3737,6 +3787,7 @@ export class DocxEditor {
     });
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
     el.addEventListener("input", (ev) => {
+      noteEnteredNbsp(el, ev);
       keepPlaceholderBreakLast(el, ev);
       noteTypedSpace(el, ev);
     });
@@ -4030,14 +4081,32 @@ export class DocxEditor {
       const before = blockContentText(block).length;
       const start = range ? contentOffsetOf(block, range.startContainer, range.startOffset) : 0;
       const end = range ? contentOffsetOf(block, range.endContainer, range.endOffset) : 0;
+      const breaks = new Set(Array.from(block.querySelectorAll("br")));
+      // What follows the caret: the text fields that show nothing count, and whether anything shows.
+      const hidden = liveFields(block).filter((field) => !stripBidi(field.textContent ?? "") && elementOffset(block, field) >= end)
+        .reduce((n, field) => n + stripBidi(fieldText(field)).length, 0);
+      const tail = block.ownerDocument.createRange();
+      tail.selectNodeContents(block);
+      if (range) tail.setStart(range.endContainer, range.endOffset);
+      const showsNothingAfter = !stripBidi(tail.toString()).trim();
       document.execCommand("insertLineBreak");
-      // With pre-wrap, Chromium can append TWO literal LF text nodes instead of BRs:
-      // one break and one caret placeholder. Normalize only that extra terminal character
-      // to the same empty BR placeholder the shared text/offset helpers already skip.
-      if (end !== before || blockContentText(block).length !== before - (end - start) + 2) return;
-      const { node, offset } = contentPositionIn(block, start + 2);
-      if (node.nodeType !== 3 || node.textContent?.[offset - 1] !== "\n") return;
-      (node as Text).splitText(offset - 1).replaceWith(block.ownerDocument.createElement("br"));
+      // On a line that then shows nothing, as at the paragraph's end, Chromium inserts a second break to hold the caret: a
+      // BR, or with pre-wrap a literal LF. That break is the caret's placeholder, which the paragraph's end holds, so a
+      // terminal LF becomes a BR. Before fields that show nothing it was counted as another line break (issue #1898), so
+      // it goes. Before content that takes no text but shows, as a tracked deletion, the caret still needs it there.
+      if (end + hidden !== before || blockContentText(block).length !== before - (end - start) + 2) return;
+      const added = Array.from(block.querySelectorAll("br")).filter((br) => !breaks.has(br) && !br.hasAttribute("data-docx-break"));
+      let extra: ChildNode = added[1];
+      if (added.length !== 2) {
+        const { node, offset } = contentPositionIn(block, start + 2);
+        if (node.nodeType !== 3 || node.textContent?.[offset - 1] !== "\n") return;
+        extra = (node as Text).splitText(offset - 1);
+        extra.replaceWith(extra = block.ownerDocument.createElement("br"));
+      }
+      if (showsNothingAfter && !isPlaceholderBreak(extra as HTMLElement)) {
+        extra.remove();
+        if (!Array.from(block.querySelectorAll("br")).some(isPlaceholderBreak)) block.append(block.ownerDocument.createElement("br"));
+      }
       placeCaretAtOffset(block, start + 1);
     }
   }
@@ -4153,6 +4222,12 @@ export class DocxEditor {
     this.options.onEdit?.({ anchorId: merged.id, unid: merged.unid });
   }
 
+  /** The text the editor keeps off the page for `node` (issue #1898): a field marker's counted text, or a block's
+   *  committed text. Tests read it here. */
+  private hiddenTextOf(node: HTMLElement): string | undefined {
+    return node.matches("[data-field]") ? countedText(node) : committedTexts.get(node);
+  }
+
   /**
    * Apply the block's pending edit to the session with full inline-formatting fidelity: the pictures it took out (issue
    * #1906), then its text.
@@ -4164,16 +4239,14 @@ export class DocxEditor {
    * empty run text) are rebuilt via ReplaceText — there is no inline formatting to preserve there.
    */
   private commitTextChange(el: HTMLElement, fullId: string): EditResultLite | null {
-    // `old` mirrors the session's flat run-text: strip bidi marks (blockContentText strips them,
-    // but wireBlock may have stored textContent before this Task 2 change, and the bidi test
-    // explicitly stores textContent). Using stripBidi keeps the baseline consistent with the
-    // session's offset space regardless of how committedText was stored.
+    // `old` mirrors the session's flat run-text: bidi marks stripped, as blockContentText strips
+    // them, so the baseline stays in the session's offset space.
     // contenteditable keeps a typed trailing space as U+00A0 so it stays visible; the document
     // wants an ordinary space there (Word's own), and the two are the same length, so the
     // offset space is unchanged. Both sides are normalized the same way, so an untouched
     // placeholder (the NBSP an empty paragraph renders as) never reads as an edit \u2014 a blur that
     // committed "" over a paragraph another op just filled would wipe that op's work.
-    const old = stripBidi(el.dataset.committedText ?? "").replace(/\u00a0$/, " ");
+    const old = stripBidi(committedTexts.get(el) ?? "").replace(/\u00a0$/, " ");
     const next = blockContentText(el).replace(/\u00a0$/, " ");
     // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
     const fields = committedFields.get(el) ?? [];
@@ -7074,6 +7147,9 @@ export class DocxEditor {
       // The live node stays wired, so only its signature stamp needs refreshing. Any
       // other difference (or a border-wrapper change) falls through to the swap below.
       const leaf = freshRoot.hasAttribute("data-anchor");
+      // A live field keeps its counted text off the DOM, under a key equal texts share: take the render's the same way,
+      // so an unchanged field is no difference.
+      freshRoot.querySelectorAll<HTMLElement>("[data-field]").forEach(keepCountedText);
       const imagePairs = imageOnlyDelta(leaf ? oldNodes[oi] : oldWrapper, freshRoot);
       if (imagePairs) {
         for (const [live, next] of imagePairs) patchImageAttributes(live, next);

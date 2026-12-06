@@ -779,8 +779,8 @@ internal static class DocxSessionOps
             SessionRegistry.Get(handle).ReplaceTextRange(anchorId, find, replace, options));
     }
 
-    /// <summary><paramref name="deletedTextSide"/> places a zero-length insertion beside tracked
-    /// deleted text (see <see cref="DeletedTextSide"/>); null keeps the engine's own placement.</summary>
+    /// <summary><paramref name="deletedTextSide"/> places a zero-length insertion beside content that
+    /// takes no room in the offsets (see <see cref="DeletedTextSide"/>); null keeps the engine's own placement.</summary>
     public static string ReplaceTextAtSpan(int handle, string anchorId, int spanStart, int spanLength,
         string replace, MutationPreconditions? preconditions = null, DeletedTextSide? deletedTextSide = null) =>
         Mutate(handle, preconditions, anchorId,
