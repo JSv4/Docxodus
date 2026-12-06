@@ -95,6 +95,10 @@ internal sealed class IrBlockSimilarity
         _ => 0,
     };
 
+    /// <summary>A paragraph's text as the tokenizer reads it, the text of fields' results and of links included.</summary>
+    public string Text(IrParagraph paragraph) => string.Concat(Bag(paragraph).Tokens
+        .Where(t => t.Kind is IrDiffTokenKind.Word or IrDiffTokenKind.Separator).Select(t => t.Text));
+
     // The tokenizer splits a word at a formatting boundary so the diff can track both
     // runs. For paragraph anchoring it is still one word. CJK elements remain separate.
     public bool HasAnchorWords(IrParagraph paragraph, int minimum)

@@ -951,10 +951,56 @@ Inside an edited label the desktop word processor writes the deletion before the
 Docxodus writes the insertion first for every replacement, with or without this setting.
 Accepting and rejecting are unaffected.
 
+### An edited entry beside the renumbering (#1892)
+
+Keeping the labels off the spine was not enough when an entry is added or removed and a later
+entry's text is also edited. The edited text is not exact, so it is not an anchor either, and
+the gap around it holds, for an entry added before it:
+
+| Original | Revised |
+| --- | --- |
+| `R3` | `R4` |
+| Slate protects the wall. | Slate covers the wall. |
+| `R4` | `R5` |
+
+The gap fill pairs the identical `R4` labels first, then the edited texts by similarity. The
+two pairs cross: `R4` comes after the text in the original and before it in the revision. The
+crossing cut that keeps the in-place pairs in order (`EnforceInPlaceOrderMonotonicity`)
+weighed an exact pair above an edited one, so it kept the labels and released the text, which
+was then deleted whole and inserted again. The leftover `R3` labels became a move. This held
+for an entry removed before the edited one too, in either comparison direction and inside a
+table cell.
+
+Under the minimum, a paragraph below it is weaker evidence of where the documents line up, as
+the caller has said. In that cut a pair of two labels (paragraphs with words, but fewer than
+the minimum) now counts as one block instead of two, so one label pair never outweighs a pair
+of real content, an edited one included, while several still outweigh one paragraph that moved
+past them; a pair of two blank lines between entries counts for no blocks, as an unchanged pair
+of blank spacers already did. The edited text keeps its pair and the label pair is released.
+Then each part of a gap, between two in-place pairs, that holds a label left deleted and one
+left inserted that differ only in their numbers (each run of digits read as one numeral, in the
+text the tokenizer reads, so a SEQ field's result counts) is
+filled again by the ordinary gap fill: `R3` meets `R4` there and `R4` meets `R5`, and each is
+edited in place as it is beside an unchanged entry. The same refill places the labels when two
+adjacent entries are added or removed together and no label crossed anything. Labels that
+differ in more than their numbers are not renumbered: a one-word heading that moved past an
+edited paragraph keeps its move, and one renamed to a new word stays a deletion and an
+insertion.
+
+Without the minimum nothing changes. Under it, the repository's `DiffFuzzer` comparisons
+(seeds 1–1500 at minimums 2 and 3) and the 184 comparisons of the `TestFiles/WC` pairs at
+minimum 2 gave byte-identical redlines. A label can still show as moved where entries were
+both added and removed, or removed on both sides of a kept one, in the same stretch: the kept
+entry's label is then the same paragraph in a new position. Lettered and roman-numeral labels
+(`(a)`, `iv.`) are not read as numbers, and a label that is only a number (`12`, `12.`) whose
+digits are formatted differently (one bold, one not) still shows as moved, as before.
+
 ### Relevant code
 
 - `Docxodus/Ir/Diff/IrBlockAligner.cs`: the minimum check in `CollectAnchors` and the pass
-  before `DetectCrossGapMoves` that turns a recorded exact pair into a move.
+  before `DetectCrossGapMoves` that turns a recorded exact pair into a move;
+  `EnforceInPlaceOrderMonotonicity`, which weighs a pair of short paragraphs like a blank
+  spacer under the minimum, and `RefillShortLeftovers`.
 - `Docxodus/Ir/Diff/IrBlockSimilarity.cs`: `HasAnchorWords` counts a word split across
   formatting runs once.
 
