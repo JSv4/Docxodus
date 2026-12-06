@@ -3326,8 +3326,7 @@ namespace Docxodus
         /// <summary>
         /// Whether <see cref="AcceptRevisions(WmlDocument)"/> has anything to resolve in
         /// <paramref name="document"/>: a tracked revision in a part <see cref="HasTrackedRevisions(WordprocessingDocument)"/>
-        /// reads, or a formatting change in the style definitions, which the accept also removes. A
-        /// strict-conformance package must be normalized to transitional first.
+        /// reads, or a formatting change in the style definitions, which the accept also removes.
         /// </summary>
         internal static bool HasRevisionsToAccept(WmlDocument document)
         {

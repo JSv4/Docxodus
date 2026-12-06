@@ -106,7 +106,17 @@ public class DocxCompareTests
         Assert.Equal(source.DocumentByteArray, engine.DocumentByteArray);
         Assert.NotEmpty(SchemaErrors(engine));
         Assert.Empty(AllRevisionElementNames(frontDoor));
-        Assert.Equal(AllScopesText(AcceptAll(source)), AllScopesText(frontDoor));
+        // The revision is inside the equation, so its text is what the accept must keep.
+        Assert.NotEmpty(MathText(frontDoor));
+        Assert.Equal(MathText(AcceptAll(source)), MathText(frontDoor));
+    }
+
+    /// <summary>The text of every Office Math run in the main document.</summary>
+    private static string MathText(WmlDocument document)
+    {
+        using var stream = new MemoryStream(document.DocumentByteArray);
+        using var package = WordprocessingDocument.Open(stream, false);
+        return string.Concat(package.MainDocumentPart!.GetXDocument().Descendants(M.t).Select(t => t.Value));
     }
 
     [Fact]
@@ -249,7 +259,7 @@ public class DocxCompareTests
     [Fact]
     public void ByteIdenticalStrictInputs_WithPendingChanges_ReturnTheAcceptedView()
     {
-        // A strict package's revisions are in the strict namespace until the package is normalized.
+        // A strict package comes back transitional (see ExactNoOpResult), and its pending changes are accepted too.
         var source = DocxDiffStrictConformanceTests.AsStrict(WithPendingChanges());
 
         var result = DocxCompare.Compare(source, new WmlDocument(source));

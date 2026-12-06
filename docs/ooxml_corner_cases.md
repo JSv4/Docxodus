@@ -1550,7 +1550,7 @@ stateless `RevisionProcessor` reverses `w:del` only under `w:p`, `w:hyperlink`, 
 deletions are written per run inside their carriers and never as `w:del > w:sdt` or under
 `w:customXml`.
 
-## Office Math: revision wrappers nested inside `m:r` are invalid, and Docxodus preserves them
+## Office Math: revision wrappers nested inside `m:r` are invalid, and the engine preserves them
 
 **Status:** Deliberate — not repaired (decided 2026-09-02, issue #642)
 
@@ -1599,8 +1599,9 @@ document from its own model — the same whole-package reserialization that made
 elsewhere (it also took this document's validator findings from 80 to 29 on unrelated markup). That
 is not a property worth reconstructing deliberately.
 
-The consequence is stated rather than implicit: an invalid input stays invalid on the way out, and
-Docxodus is not a document-repair tool. A caller that needs the shape normalized should validate its
+The consequence is stated rather than implicit: an invalid input the engine passes through stays
+invalid on the way out (the front door's accept resolves this one only because it is a pending
+revision), and Docxodus is not a document-repair tool. A caller that needs the shape normalized should validate its
 inputs before feeding them in. If a consumer is ever found that genuinely fails on this markup, the
 right home for a repair is `StrictOoxmlNormalizer`, so every entry point benefits rather than only
 comparison.
