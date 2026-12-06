@@ -193,10 +193,12 @@ const budgetsKiB = {
   // they cannot be, page view's floating pictures, refusals reported once the paragraph is put back) adds 311/326/307
   // bytes: 168.717/168.825/147.619 KiB, and its second review (a picture's key without the style beside pictures gives it,
   // look-alike pictures refused unless all go, pictures kept from a drag) takes back 18/32/24: 168.699/168.793/147.595
-  // KiB. The editor's field follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's
-  // caret break, a typed space after a field, hidden text kept off the page in every block) add 624/614/623 bytes:
-  // 169.309/169.393/148.203 KiB. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 169.4,
+  // KiB, and its third (pictures compared where they stand, look-alikes the session will not remove counted, a refusal
+  // across paragraphs reported once rolled back) adds 129/143/106: 168.825/168.933/147.701 KiB. The editor's field
+  // follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's caret break, a typed
+  // space after a field, hidden text kept off the page in every block) bring them to 169.468/169.532/148.323 KiB. Raise
+  // the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 169.6,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -227,7 +229,7 @@ const budgetsKiB = {
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above).
-  'embed.iife.js': 169.5,
+  'embed.iife.js': 169.6,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -245,7 +247,7 @@ const budgetsKiB = {
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
   // The editor's field follow-ups (#1898): see the embed budget.
-  'editor.bundle.js': 148.3,
+  'editor.bundle.js': 148.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
