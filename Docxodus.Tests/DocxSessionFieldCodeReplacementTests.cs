@@ -165,7 +165,7 @@ public class DocxSessionFieldCodeReplacementTests
                 var text = Assert.Single(paragraph.Descendants(W.t), t => t.Value == "R");
                 Assert.Equal(tracked, text.Ancestors(W.ins).Any());
                 var chars = paragraph.Descendants(W.fldChar).ToList();
-                Assert.Equal(tracked, chars.Count > 0);
+                Assert.Equal(tracked ? field.Split("<w:fldChar").Length - 1 : 0, chars.Count);
                 Assert.All(chars, c => Assert.True(c.Ancestors(W.del).Any() && text.IsBefore(c)));
             }
     }

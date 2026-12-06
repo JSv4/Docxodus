@@ -167,6 +167,19 @@ public class DocxSessionFieldEdgeTests
             Assert.Equal(($"Gate {shown} wide", FieldCount(xml)), View(session.Save(), reject: true));
     }
 
+    // Control: under tracking, a field whose text goes one deletion at a time goes whole with the last, the text deleted
+    // before being no content the field holds.
+    [Fact]
+    public void DeletingAFieldsTextInTwoTrackedEdits_RemovesTheWholeField()
+    {
+        using var session = Open(Paragraph(Field(Code(" PAGE "), Run("78")), "apart"), tracked: true);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 1, "").Success);
+        Assert.Equal(("Gate 8 wide", 1), View(session.Save()));
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 1, "").Success);
+        Assert.Equal(("Gate  wide", 0), View(session.Save()));
+        Assert.Equal(("Gate 78 wide", 1), View(session.Save(), reject: true));
+    }
+
     [Theory]
     [MemberData(nameof(CodeFieldsTracked))]
     public void ReplacingAFieldsWholeTextFromItsCode_PutsTheTextWhereTheFieldWas(string name, bool tracked)
@@ -238,11 +251,13 @@ public class DocxSessionFieldEdgeTests
         Assert.Equal($"Name: {value} end", session.GetAnchorInfo(Anchor(session))!.VisibleText);
     }
 
-    // What an edit leaves of a field's result other than text, a comment or note reference, stays where it was.
+    // A field whose result holds more than text, a comment or note reference, keeps its field when an edit takes its text,
+    // which goes alone: taken whole, the field would leave its characters deleted on both sides of the reference, which
+    // review restores one side at a time.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void DeletingAFieldsText_KeepsAReferenceInItsResult(bool tracked)
+    public void DeletingTheTextOfAFieldHoldingAReference_KeepsTheField(bool tracked)
     {
         using var session = Open(Paragraph(Field(Code(" PAGE "), Run("78")), "apart"), tracked);
         Assert.True(session.AddComment(Anchor(session), new CharSpan(5, 1), "Rev", "Check the page.").Success);
@@ -254,9 +269,40 @@ public class DocxSessionFieldEdgeTests
         var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", session.Save())).DocumentByteArray);
         Assert.Single(body.Descendants(W.commentReference));
         Assert.Single(body.Descendants(W.footnoteReference));
-        Assert.Empty(body.Descendants(W.fldChar));
-        if (tracked)
-            DocxBackendReconciliationTests.NoNewValidationErrors(before, session.Save());
+        Assert.Equal(3, body.Descendants(W.fldChar).Count());
+        if (!tracked)
+            return;
+        DocxBackendReconciliationTests.NoNewValidationErrors(before, session.Save());
+        var first = session.ListRevisions().First(r => r.Text == "7");
+        Assert.True(session.RejectRevision(first.Id).Success);
+        Assert.DoesNotContain(Body(session.Save()).Descendants(W.fldChar), c => c.Ancestors(W.del).Any());
+    }
+
+    // The same, for a field character in the run of the reference, as a generated document can write it.
+    [Fact]
+    public void DeletingTheTextOfAFieldWhoseSeparatorSharesARunWithAReference_KeepsTheField()
+    {
+        using var session = Open(Run("Gate ") + Char("begin") + Code(" PAGE ")
+            + "<w:r><w:fldChar w:fldCharType=\"separate\"/><w:footnoteReference w:id=\"1\"/></w:r>" + Run("78") + Char("end")
+            + Run(" wide"), tracked: false);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 2, "").Success);
+        var body = Body(session.Save());
+        Assert.Single(body.Descendants(W.footnoteReference));
+        Assert.Equal(3, body.Descendants(W.fldChar).Count());
+    }
+
+    // A replacement wholly in the code of a field that shows nothing, a merge field's result in an IF's condition, stays
+    // in that code, so the field keeps the edit's text and stays (issue #1875).
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacingTextInTheCodeOfAFieldThatShowsNothing_KeepsTheField(bool tracked)
+    {
+        var field = Field(Code(" IF ") + Field(Code(" MERGEFIELD Title "), Run("Dr")) + Code(" = \"Dr\" \"Dear Sir\" \"\" "), "");
+        using var session = Open(Paragraph(field, "apart"), tracked);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, "Dr".Length, "Ms").Success);
+        Assert.Equal(("Gate  wide", 2), View(session.Save()));
+        Assert.Equal("Gate Ms wide", session.GetAnchorInfo(Anchor(session))!.VisibleText);
     }
 
     // A field nested in the code of a field begun in an earlier paragraph is part of that code, edited in place.
@@ -313,13 +359,19 @@ public class DocxSessionFieldEdgeTests
         }
     }
 
-    // A simple field whose text an untracked deletion takes goes whole, as a complex one does.
-    [Fact]
-    public void DeletingASimpleFieldsText_RemovesTheSimpleField()
+    // A simple field whose text an untracked deletion takes goes whole, as a complex one does, its result's tracked
+    // insertion included.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeletingASimpleFieldsText_RemovesTheSimpleField(bool inserted)
     {
-        using var session = Open(Run("Gate ") + "<w:fldSimple w:instr=\" PAGE \">" + Run("7") + "</w:fldSimple>" + Run(" wide"), tracked: false);
+        var result = inserted ? $"<w:ins w:id=\"9\" w:author=\"Rev\" w:date=\"2026-01-01T00:00:00Z\">{Run("7")}</w:ins>" : Run("7");
+        using var session = Open(Run("Gate ") + "<w:fldSimple w:instr=\" PAGE \">" + result + "</w:fldSimple>" + Run(" wide"), tracked: false);
         Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 1, "").Success);
-        Assert.Empty(Body(session.Save()).Descendants(W.fldSimple));
+        var body = Body(session.Save());
+        Assert.Empty(body.Descendants(W.fldSimple));
+        Assert.Empty(body.Descendants(W.ins));
         Assert.Equal("Gate  wide", session.GetAnchorInfo(Anchor(session))!.VisibleText);
     }
 

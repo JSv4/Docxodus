@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- An edit that takes all of a complex field's text now takes the whole field, its code and field characters included (marked deleted under tracking, so a reject brings it back): a deletion of the field's text, or a replacement whose text goes before the field (#1886). The emptied field used to stay and showed its result again at the next field update, so a deleted page number came back. A replacement written into a field's result (a page number, a link's display text) keeps the field, a form field is never taken, an edit wholly inside a field's code (part of a merged address) still edits the code in place, and a comment or note reference in the field's result stays. An untracked deletion of a `w:fldSimple`'s whole text removes the simple field too.
+- An edit that takes all of a complex field's text now takes the whole field, its code and field characters included (marked deleted under tracking, so a reject brings it back): a deletion of the field's text, or a replacement whose text goes before the field (#1886). The emptied field used to stay and showed its result again at the next field update, so a deleted page number came back. A replacement written into a field's result (a page number, a link's display text) keeps the field, a form field is never taken, an edit wholly inside a field's code (part of a merged address) still edits the code in place, and a field holding anything besides its text and code (a comment or note reference, a picture) keeps its field: only its text goes. An untracked deletion of a `w:fldSimple`'s whole text removes the simple field too.
 
 ### Fixed
 

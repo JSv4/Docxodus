@@ -955,10 +955,12 @@ public sealed partial class DocxSession
     /// and end characters among the paragraph's field characters (issue #1886). An edit takes a field whole when the span
     /// holds all of its text and the field keeps none of the edit's text: the edit is a deletion (not
     /// <paramref name="replacing"/>), or its text goes before the field because the span starts before the field's text or
-    /// in its code (<see cref="OutsideFieldCode(XElement, XElement, XElement)"/>). A replacement written into a field's
-    /// result (a link's display text, a page number) keeps the field. The field must begin and end in the paragraph, and
-    /// not be in another field's code, so a span wholly in a field's code (part of a merged address) is edited in place
-    /// (issue #1875). A form field is never taken: its result is the form's value.
+    /// in its code and reaches past it (<see cref="OutsideFieldCode(XElement, XElement, XElement)"/>). A replacement
+    /// written into a field's result (a link's display text, a page number) or wholly in its code keeps the field. The
+    /// field must begin and end in the paragraph, and not be in another field's code, so a span wholly in a field's code
+    /// (part of a merged address) is edited in place (issue #1875). A form field is never taken: its result is the form's
+    /// value. Nor is a field holding anything besides its text and code (a note or comment reference, a picture): only its
+    /// text goes, so no reference is left between field characters that review would restore one side at a time.
     /// </summary>
     private static List<(int Begin, int End)> WholeFieldsIn(XElement paragraph, int start, int length, bool replacing)
     {
@@ -978,20 +980,27 @@ public sealed partial class DocxSession
                             break;
                         case "separate" when open.Count > 0:
                             open[^1].InCode = false;
+                            open[^1].CodeEnd = offset;
                             break;
                         case "end" when open.Count > 0:
                             var field = open[^1];
                             open.RemoveAt(open.Count - 1);
-                            if (!field.InOthersCode && field.Begin.Element(W.ffData) is null && field.First >= 0
-                                && field.First >= start && field.Last <= start + length
-                                && (!replacing || start < field.First || field.FirstInCode))
+                            if (field.CodeEnd < 0) field.CodeEnd = offset;
+                            if (!field.InOthersCode && !field.HoldsOther && field.Begin.Element(W.ffData) is null
+                                && field.First >= 0 && field.First >= start && field.Last <= start + length
+                                && (!replacing || start < field.First || (field.FirstInCode && start + length > field.CodeEnd)))
                                 whole.Add((chars.IndexOf(field.Begin), chars.IndexOf(child)));
                             break;
                     }
                     continue;
                 }
                 int textLength = TextOf(child).Length;
-                if (textLength == 0) continue;
+                if (textLength == 0)
+                {
+                    if (!IsFieldChrome(child))
+                        open.ForEach(field => field.HoldsOther = true);
+                    continue;
+                }
                 foreach (var field in open)
                 {
                     if (field.First < 0)
@@ -1006,7 +1015,8 @@ public sealed partial class DocxSession
         return whole.Where(f => !whole.Exists(o => o.Begin < f.Begin && f.End < o.End)).ToList();
     }
 
-    /// <summary>A field being read by <see cref="WholeFieldsIn"/>: where its text starts and ends so far.</summary>
+    /// <summary>A field being read by <see cref="WholeFieldsIn"/>: where its text starts and ends so far, where its code's
+    /// text ends, and whether it holds anything besides text and code.</summary>
     private sealed class FieldText(XElement begin, bool inOthersCode)
     {
         public XElement Begin { get; } = begin;
@@ -1015,6 +1025,8 @@ public sealed partial class DocxSession
         public int First { get; set; } = -1;
         public bool FirstInCode { get; set; }
         public int Last { get; set; } = -1;
+        public int CodeEnd { get; set; } = -1;
+        public bool HoldsOther { get; set; }
     }
 
     /// <summary>The simple fields (<c>w:fldSimple</c>) of <paramref name="paragraph"/> an edit of the span takes whole, by the rule of
@@ -1037,26 +1049,29 @@ public sealed partial class DocxSession
     }
 
     /// <summary>Remove each simple field of <paramref name="paragraph"/> named by its position among them (see
-    /// <see cref="WholeSimpleFieldsIn"/>) whose runs the edit has emptied; one still holding other content (a note
-    /// reference) stays.</summary>
+    /// <see cref="WholeSimpleFieldsIn"/>) whose runs the edit has emptied, in a tracked insertion or link too; one still
+    /// holding other content (a note reference) stays.</summary>
     private static void RemoveWholeSimpleFields(XElement paragraph, IReadOnlyList<int> fields)
     {
         var simple = paragraph.Descendants(W.fldSimple).ToList();
         foreach (var field in fields.Select(i => simple[i]))
-            if (field.Elements().All(e => e.Name == W.r && IsFieldChrome(e)))
+            if (field.Elements().All(Emptied))
                 field.Remove();
+
+        static bool Emptied(XElement e) => e.Name == W.r ? e.Elements().All(IsFieldChrome)
+            : (e.Name == W.ins || e.Name == W.del || e.Name == W.hyperlink) && e.Elements().All(Emptied);
     }
 
-    /// <summary>A run holding nothing but field characters, field code and empty text: what is left of a field's runs once
-    /// an edit took its text.</summary>
-    private static bool IsFieldChrome(XElement run) => run.Elements().All(e => e.Name == W.rPr || e.Name == W.fldChar
-        || e.Name == W.instrText || e.Name == W.delInstrText || (e.Name == W.t && e.Value.Length == 0));
+    /// <summary>A field character, field code, empty text or a run's properties: what is left of a field's runs once an
+    /// edit took its text. A run holding only these is the field's to take.</summary>
+    private static bool IsFieldChrome(XElement e) => e.Name == W.rPr || e.Name == W.fldChar || e.Name == W.instrText
+        || e.Name == W.delInstrText || e.Name == W.lastRenderedPageBreak || (e.Name == W.t && e.Value.Length == 0);
 
     /// <summary>Take out whole each field of <paramref name="paragraph"/> named by the positions of its begin and end
     /// characters (see <see cref="WholeFieldsIn"/>): every run from the begin character to the end character that holds
     /// only field characters and code (<see cref="IsFieldChrome"/>) goes, or with <paramref name="stamp"/> is deleted as a
-    /// tracked change, once a run holding text beside either character is cut there so the text stays. A run holding a
-    /// note or comment reference, a picture or other content stays where it was.</summary>
+    /// tracked change, once a run holding text beside either character is cut there so the text stays. A field holding
+    /// other content is never taken (<see cref="WholeFieldsIn"/>).</summary>
     private void RemoveWholeFields(XElement paragraph, IReadOnlyList<(int Begin, int End)> fields, RevisionStamp? stamp)
     {
         var chars = paragraph.Descendants(W.fldChar).ToList();
@@ -1068,8 +1083,7 @@ public sealed partial class DocxSession
             var story = begin.Ancestors(W.p).First();
             var runs = paragraph.Descendants(W.r).Where(r => ReferenceEquals(r.Ancestors(W.p).First(), story))
                 .SkipWhile(r => !ReferenceEquals(r, begin.Parent)).ToList();
-            // Only what is left of the field goes: a note or comment reference in its result stays in place.
-            foreach (var run in runs.Take(runs.IndexOf(end.Parent!) + 1).Where(IsFieldChrome))
+            foreach (var run in runs.Take(runs.IndexOf(end.Parent!) + 1).Where(run => run.Elements().All(IsFieldChrome)))
             {
                 if (stamp is { } revision)
                 {
