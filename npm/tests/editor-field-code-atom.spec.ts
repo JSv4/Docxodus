@@ -373,6 +373,222 @@ test('a selection across blocks copies and cuts each field as the text it shows'
   expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
 });
 
+// Issue #1886: a copy or cut puts no text the page hides on the clipboard, in the HTML's attributes either, and a copy
+// across paragraphs is the text a cut of it gives: a line for each paragraph, an empty paragraph an empty line.
+async function clipboardAfter(page: Page, key: 'Control+C' | 'Control+X') {
+  await page.keyboard.press(key);
+  return page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return { text: await navigator.clipboard.readText(), html: await (await item.getType('text/html')).text() };
+  });
+}
+
+/** Select from the start of block `from` to the end of block `to`. */
+const selectAcross = (page: Page, from: number, to: number) => page.evaluate(([from, to]) => {
+  const blocks: HTMLElement[] = (window as any).blocks();
+  blocks[from].focus();
+  const range = document.createRange();
+  range.setStart(blocks[from], 0);
+  range.setEnd(blocks[to], blocks[to].childNodes.length);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+}, [from, to]);
+
+for (const key of ['Control+C', 'Control+X'] as const) {
+  for (const [name, to] of [['in one paragraph', 0], ['across paragraphs', 1]] as const) {
+    test(`${key} of fields ${name} writes no hidden text into the clipboard HTML`, async ({ page, context }) => {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await openBlocks(page, [run('Lead ') + fields[0].xml + mergedLink, `<w:p>${run('Next')}</w:p>`]);
+      await selectAcross(page, 0, to);
+      const { text, html } = await clipboardAfter(page, key);
+      expect(text).toBe(to === 0 ? 'Lead FirstVisit' : 'Lead FirstVisit\nNext');
+      expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+    });
+  }
+}
+
+test('a copy across paragraphs is the text a cut of them gives, an empty paragraph an empty line', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('First ') + fields[0].xml, '<w:p/>', `<w:p>${run('Third')}</w:p>`]);
+  await selectAcross(page, 0, 2);
+  const copied = await clipboardAfter(page, 'Control+C');
+  await selectAcross(page, 0, 2);
+  const cut = await clipboardAfter(page, 'Control+X');
+  expect(copied.text).toBe('First First\n\nThird');
+  expect(cut.text).toBe(copied.text);
+});
+
+// Issue #1886: a paragraph wholly in the code of a field begun in an earlier paragraph takes no typed text: typed there,
+// text replaced the field's code. The paragraph stays editable, so the keys and selections beside it act as beside any.
+const codeParagraphs = [run('Mesa ') + char('begin') + code(' IF 1 = 1 '), `<w:p>${code('"Shown" "Other" ')}</w:p>`,
+  `<w:p>${char('separate')}${run('Shown')}${char('end')}${run(' canyon')}</w:p>`];
+
+/** The saved document's paragraphs' XML, joined. */
+async function savedDocumentXml(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:')).map((id) => s.raw.getXml(id)).join('');
+    } finally { s.close(); }
+  });
+}
+
+const caretInBlock = (page: Page, index: number, end: boolean) => page.evaluate(([index, end]) => {
+  const block: HTMLElement = (window as any).blocks()[index];
+  block.focus();
+  window.getSelection()!.selectAllChildren(block);
+  if (end) window.getSelection()!.collapseToEnd(); else window.getSelection()!.collapseToStart();
+}, [index, end] as const);
+
+test('text typed in a paragraph wholly in a field\'s code is refused, and the code stays', async ({ page }) => {
+  await openBlocks(page, codeParagraphs);
+  await expect(page.locator('p[data-docx-field-code]')).toHaveAttribute('contenteditable', 'true');
+  await caretInBlock(page, 1, true);
+  await page.keyboard.type('Q');
+  const { texts, failures } = await paragraphTexts(page);
+  expect(texts).toEqual(['Mesa ', '', 'Shown canyon']);
+  expect(failures).toEqual([expect.objectContaining({ code: 'unsupported_inline_boundary' })]);
+  expect(await savedDocumentXml(page)).toContain('"Shown" "Other" ');
+});
+
+for (const [name, act] of [
+  ['Tab', async (page: Page) => {
+    await caretInBlock(page, 1, true);
+    await page.keyboard.press('Tab');
+  }],
+  ['Enter', async (page: Page) => {
+    await caretInBlock(page, 1, true);
+    await page.keyboard.press('Enter');
+  }],
+  ['Typing over a selection from it into the next paragraph', async (page: Page) => {
+    await page.evaluate(() => {
+      const blocks: HTMLElement[] = (window as any).blocks();
+      blocks[1].focus();
+      const range = document.createRange();
+      range.setStart(blocks[1], 0);
+      range.setEnd(blocks[2].querySelector('span')!.firstChild!, 2);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await page.keyboard.type('Z');
+  }],
+] as const) {
+  test(`${name} in a paragraph wholly in a field's code is refused, and the code stays`, async ({ page }) => {
+    await openBlocks(page, codeParagraphs);
+    await act(page);
+    const { texts, failures } = await paragraphTexts(page);
+    expect(texts).toEqual(['Mesa ', '', 'Shown canyon']);
+    expect(failures).toEqual([expect.objectContaining({ code: 'unsupported_inline_boundary' })]);
+    const xml = await savedDocumentXml(page);
+    expect(xml).toMatch(/<w:instrText[^>]*>"Shown" "Other" <\/w:instrText>/);
+    expect(xml).not.toMatch(/<w:tab\b|>Z</);
+  });
+}
+
+for (const [name, act] of [
+  ['Backspace at the start of the paragraph after it', async (page: Page) => {
+    await caretInBlock(page, 2, false);
+    await page.keyboard.press('Backspace');
+  }],
+  ['Delete at the end of the paragraph before it', async (page: Page) => {
+    await caretInBlock(page, 0, true);
+    await page.keyboard.press('Delete');
+  }],
+] as const) {
+  test(`${name} joins it as beside any paragraph, keeping the field's code`, async ({ page }) => {
+    await openBlocks(page, codeParagraphs);
+    await act(page);
+    expect(await paragraphTexts(page)).toEqual({ texts: ['Mesa ', 'Shown canyon'], failures: [] });
+    expect(await savedDocumentXml(page)).toContain('"Shown" "Other" ');
+  });
+}
+
+test('typing over a selection across a paragraph wholly in a field\'s code replaces it as across any', async ({ page }) => {
+  await openBlocks(page, codeParagraphs);
+  await page.evaluate(() => {
+    const blocks: HTMLElement[] = (window as any).blocks();
+    blocks[0].focus();
+    const range = document.createRange();
+    range.setStart(blocks[0].querySelector('span')!.firstChild!, 2);
+    range.setEnd(blocks[2].querySelector('span')!.firstChild!, 2);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.type('x');
+  expect(await paragraphTexts(page)).toEqual({ texts: ['Mexown canyon'], failures: [] });
+});
+
+// Issue #1886: a copy across paragraphs keeps each list item's number, carries its formatting in each element's style
+// also where the editor styles by class, and is the editor's also when the selection starts in the editor outside
+// every paragraph (such a copy is fired at the document).
+test('a copy across list items keeps each item\'s number, a line for each', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('One'), `<w:p>${run('Two')}</w:p>`, `<w:p>${run('Three')}</w:p>`]);
+  for (let i = 0; i < 3; i++) {
+    await caretInBlock(page, i, false);
+    await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+    await page.waitForTimeout(300);
+  }
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).blocks().every((block: HTMLElement) => block.querySelector(':scope > [data-list-marker]')))).toBe(true);
+  await selectAcross(page, 0, 2);
+  expect((await clipboardAfter(page, 'Control+C')).text).toBe('1.\tOne\n2.\tTwo\n3.\tThree');
+});
+
+// Issue #1886, review on main: a selection that ends where the next list item starts holds none of that item, so its
+// number is not copied.
+test('a copy that ends where a list item starts leaves that item\'s number out', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('One'), `<w:p>${run('Two')}</w:p>`]);
+  for (let i = 0; i < 2; i++) {
+    await caretInBlock(page, i, false);
+    await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+    await page.waitForTimeout(300);
+  }
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).blocks().every((block: HTMLElement) => block.querySelector(':scope > [data-list-marker]')))).toBe(true);
+  await page.evaluate(() => {
+    const blocks: HTMLElement[] = (window as any).blocks();
+    blocks[0].focus();
+    const range = document.createRange();
+    range.setStart(blocks[0], 0);
+    range.setEnd(blocks[1], 0);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  expect((await clipboardAfter(page, 'Control+C')).text).toBe('1.\tOne\n');
+});
+
+test('a copy across paragraphs styled by class carries their formatting', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, ['<w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t>Bold</w:t></w:r>', `<w:p>${run('Next')}</w:p>`],
+    { fabricateClasses: true });
+  await selectAcross(page, 0, 1);
+  const { text, html } = await clipboardAfter(page, 'Control+C');
+  expect(text).toBe('Bold\nNext');
+  expect(html).toMatch(/font-weight: (bold|700)/);
+  expect(html).toMatch(/color: rgb\(255, 0, 0\)/);
+});
+
+test('a copy that starts outside every paragraph writes no hidden text, a line for each paragraph', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('Lead ') + fields[0].xml + run(' tail'), `<w:p>${run('Next')}</w:p>`]);
+  await page.evaluate(() => {
+    const blocks: HTMLElement[] = (window as any).blocks();
+    blocks[0].focus();
+    const host = blocks[0].parentNode!;
+    const range = document.createRange();
+    range.setStart(host, Array.prototype.indexOf.call(host.childNodes, blocks[0]));
+    range.setEnd(blocks[1], blocks[1].childNodes.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const { text, html } = await clipboardAfter(page, 'Control+C');
+  expect(text).toBe('Lead First tail\nNext');
+  expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+});
+
 // Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
 // put text typed at the field's start after the field, and the deletion follows it there.
 for (const shape of ['lead', 'tail', 'apart'] as const) {
