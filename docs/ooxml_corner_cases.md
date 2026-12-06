@@ -10300,9 +10300,15 @@ Known limits:
   removes an empty element with the text beside it (a word deletion, a selection from before the link or from the
   paragraph before). So the editor records each link's markers when it commits a block and, before reading the
   next edit, puts back at the link's start, in their order, the markers of a link that still shows text; across
-  paragraphs, the parts of the selection beside the markers are replaced and the markers kept. Deleting all of the
-  display text removes the link's field whole. Text typed at the very start of the display text goes into the
-  link, after the markers, where Chromium types before an ordinary link's start.
+  paragraphs, the parts of the selection beside the markers are replaced and the markers kept, unless it starts at
+  the display text's start and so holds all the link shows. Deleting all of the display text removes the link's
+  field whole. Text typed at the very start of the display text, or between two markers, goes into the link, after
+  the markers, where Chromium types before an ordinary link's start. Backspace, Delete and Enter beside the markers
+  act past them, so Enter at the display text's start splits before the link; as for any HYPERLINK field, Enter
+  inside the display text is refused, since the split would cut the field. Chromium composed an IME's first text
+  twice right after an empty non-editable element with text before it, so the editor gives each empty field box an
+  empty child element, after which it composes once. Still: from just before the link one ArrowRight passes the
+  markers without moving the caret visibly, and Shift+ArrowLeft at the display text's start selects nothing.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

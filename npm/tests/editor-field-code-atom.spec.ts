@@ -660,6 +660,91 @@ test.describe('a link built from a merged address keeps its address', () => {
       expect(links).toEqual([{ href: '#merged', text: 'Visit' }]);
       expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
     });
+
+    // Enter at the start of the display text splits the paragraph before the link, as at any link's start: the split
+    // goes past the markers, never between the address and the display text, which would cut the field.
+    test(`Enter at the display text's start splits the paragraph before the link${suffix}`, async ({ page }) => {
+      await open(page, mergedLink, tracked);
+      await inDisplayText(page, 0);
+      await page.keyboard.press('Enter');
+      expect((await savedParagraphs(page)).map(({ text, link }) => ({ text: text.trim(), link })))
+        .toEqual([{ text: 'Lead', link: null }, { text: '#mergedVisit tail', link: { href: '#merged', text: 'Visit' } }]);
+      expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+    });
+
+    // A selection from the start of the display text, or from between two markers, to the next paragraph holds all the
+    // link shows: the field goes whole, its address too, as when the same selection is in one paragraph.
+    for (const [from, linkXml] of [['the display text\'s start', mergedLink], ['between the code markers', twoPartLink]] as const) {
+      test(`a selection from ${from} into the next paragraph, deleted, takes the field whole${suffix}`, async ({ page }) => {
+        await openBlocks(page, [run('Lead ') + linkXml, `<w:p>${run('Next')}</w:p>`],
+          tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
+        await page.evaluate((between) => {
+          const [first, second] = (window as any).blocks() as HTMLElement[];
+          first.focus();
+          const link = first.querySelector('a[href]')!;
+          const range = document.createRange();
+          if (between) range.setStartAfter(link.querySelector('[data-field="code"]')!);
+          else {
+            const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+            let shown = walker.nextNode() as Text;
+            while (!shown.data.includes('Visit')) shown = walker.nextNode() as Text;
+            range.setStart(shown, shown.data.indexOf('Visit'));
+          }
+          range.setEnd(document.createTreeWalker(second, NodeFilter.SHOW_TEXT).nextNode()!, 2);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        }, linkXml === twoPartLink);
+        await page.keyboard.press('Delete');
+        const { text, links } = joined(await savedParagraphs(page), tracked);
+        // (The text kept before the selection ends in a space, so a tracked join adds none.)
+        expect(text).toBe('Lead xt');
+        expect(links.filter((link) => link.text)).toEqual([]);
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+      });
+    }
+
+    // Text typed between two markers shows in the link, so it goes into the display text, at its start. Before the only
+    // marker, the caret is at the link's start, where the browser types outside the link: the text goes before it, where
+    // the page shows it (the control).
+    for (const [where, linkXml, address, text, linkText] of [
+      ['between two code markers', twoPartLink, '#host-path', 'Lead #host-pathXVisit tail', 'XVisit'],
+      ['before the only code marker', mergedLink, '#merged', 'Lead X#mergedVisit tail', 'Visit'],
+    ] as const) {
+      test(`text typed ${where} goes where the page shows it${suffix}`, async ({ page }) => {
+        await open(page, linkXml, tracked);
+        await page.evaluate((between) => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const marker = block.querySelector('a[href] [data-field="code"]')!;
+          const range = document.createRange();
+          if (between) range.setStartAfter(marker);
+          else range.setStartBefore(marker);
+          range.collapse(true);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        }, linkXml === twoPartLink);
+        await page.keyboard.type('X');
+        const onPage = await page.evaluate(() => {
+          const link = (window as any).block().querySelector('a[href]') as HTMLElement;
+          return (link.textContent ?? '').replace(/[\u200e\u200f]/g, '');
+        });
+        expect(onPage).toBe(linkText);
+        expect(await saved(page)).toEqual({ text, failures: [] });
+        expect(await savedLink(page)).toEqual({ href: address, text: linkText });
+      });
+    }
+
+    // An IME composition at the start of the display text is composed once, as anywhere else in it.
+    test(`an IME composition at the display text's start${suffix}`, async ({ page }) => {
+      await open(page, mergedLink, tracked);
+      await inDisplayText(page, 0);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', { text: 'か', selectionStart: 1, selectionEnd: 1 });
+      await cdp.send('Input.imeSetComposition', { text: 'かな', selectionStart: 2, selectionEnd: 2 });
+      await cdp.send('Input.insertText', { text: '仮名' });
+      expect(await saved(page)).toEqual({ text: 'Lead #merged仮名Visit tail', failures: [] });
+      expect(await savedLink(page)).toEqual({ href: '#merged', text: '仮名Visit' });
+    });
   }
 });
 

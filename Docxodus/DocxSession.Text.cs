@@ -878,62 +878,76 @@ public sealed partial class DocxSession
     /// the boundary lies inside fields and is in a HYPERLINK field's shown result (issue #1899): right after a merged
     /// link's hidden address (past the nested field's end and the link's separate character, before its display text),
     /// between two runs of its display text, or beside a field nested in that text (before its begin, after its end).
-    /// The fields open at the boundary are read from every field character before it in the story, in document order,
-    /// through tracked insertions and other containers (a field in removed text counts for nothing), and those between the
-    /// two texts are walked run child by run child, a point after each. A point is in the link's shown result when no
-    /// open field is in its code and the innermost is a HYPERLINK. Of several such points (removed text or a picture
-    /// between them), <paramref name="side"/> <see cref="DeletedTextSide.After"/> picks the last, else the first: the one
-    /// before what lies between, or the one after it all. Null when the boundary is a field's edge (a point between the
-    /// texts is in no field) or no point is in a link's shown result, as inside a field's code or another field's result:
-    /// the caller steps out of the field there, as before. Null at once in a paragraph with no field character, which
-    /// holds no edge of a field to step out of.
+    /// The fields open at the boundary are read from the field characters before it, in document order, through tracked
+    /// insertions and other containers, removed text skipped; those between the two texts are walked run child by run
+    /// child, a point after each but a run's properties. A point is in the link's shown result when every open field shows
+    /// its result and is a HYPERLINK: a link in another field's result, as an entry in a table of contents or an IF's
+    /// result, is in text that updating the field replaces. Of several such points (removed text or a picture between
+    /// them), <paramref name="side"/> <see cref="DeletedTextSide.After"/> picks the last, else the first: the one before
+    /// what lies between, or the one after it all. Null when the boundary is a field's edge (a point between the texts is
+    /// in no field) or no point is in a link's shown result, as inside a field's code or another field's result: the
+    /// caller steps out of the field there, as before. The paragraph is read first, and only a point found there is checked
+    /// against the fields open from earlier paragraphs, so the story is walked only for a boundary in a link's text; a
+    /// link field begun in an earlier paragraph is not seen, and stepped out of. Null at once in a paragraph with no field
+    /// character.
     /// </summary>
     private static LinkTextPoint? PointInLinkText(XElement paragraph, XElement after, XElement next, DeletedTextSide? side)
     {
         if (!paragraph.Descendants(W.fldChar).Any()
             || after.Elements().LastOrDefault(HoldsText) is not { } from || next.Elements().FirstOrDefault(HoldsText) is not { } to)
             return null;
-        var root = paragraph.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent
-            || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
-            ?? paragraph.Ancestors().LastOrDefault() ?? paragraph;
-        // The fields open at a point, outermost first: each with whether the point is in its code, and its code so far.
-        var open = new List<(bool InCode, StringBuilder Code)>();
-        void Step(XElement child)
-        {
-            if (child.Name == W.instrText && open.Count > 0 && open[^1].InCode) open[^1].Code.Append(child.Value);
-            if (child.Name != W.fldChar) return;
-            switch ((string?)child.Attribute(W.fldCharType))
-            {
-                case "begin": open.Add((true, new StringBuilder())); break;
-                case "separate" when open.Count > 0: open[^1] = (false, open[^1].Code); break;
-                case "end" when open.Count > 0: open.RemoveAt(open.Count - 1); break;
-            }
-        }
-        bool InLinkText() => open.Count > 0 && open.All(f => !f.InCode)
-            && open[^1].Code.ToString().TrimStart().StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase);
-        // The state at the boundary's start: everything up to the end of `after`'s text.
-        foreach (var element in root.DescendantsTrimmed(e => e.Name == W.txbxContent || IsRemovedText(e)))
-        {
-            Step(element);
-            if (ReferenceEquals(element, from)) break;
-        }
-        if (open.Count == 0) return null;
-        var afterInCode = open.Any(f => f.InCode);
-        // Then each run child up to `next`'s text, a point after each.
-        var points = new List<XElement>();
+        // Each run child from `after`'s text up to `next`'s, but a run's properties: a point after them would cut the run
+        // before its first content, leaving an empty run.
         var children = from.ElementsAfterSelf()
             .Concat(paragraph.DescendantsTrimmed(e => e.Name == W.txbxContent || IsPicture(e)).Where(e => e.Name == W.r
                 && e.IsAfter(after) && e.IsBefore(next)).SelectMany(r => r.Elements()))
-            .Concat(to.ElementsBeforeSelf());
-        if (InLinkText()) points.Add(from);
-        foreach (var child in children)
+            .Concat(to.ElementsBeforeSelf())
+            .Where(e => e.Name != W.rPr)
+            .ToList();
+        if (PointFrom(paragraph) is null) return null;
+        var root = paragraph.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent
+            || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
+            ?? paragraph.Ancestors().LastOrDefault() ?? paragraph;
+        return PointFrom(root);
+
+        // The point, reading the fields open at the boundary from the start of `scope`.
+        LinkTextPoint? PointFrom(XElement scope)
         {
-            Step(child);
+            // The fields open at a point, outermost first: each with whether the point is in its code, and its code so far.
+            var open = new List<(bool InCode, StringBuilder Code)>();
+            void Step(XElement child)
+            {
+                if (child.Name == W.instrText && open.Count > 0 && open[^1].InCode) open[^1].Code.Append(child.Value);
+                if (child.Name != W.fldChar) return;
+                switch ((string?)child.Attribute(W.fldCharType))
+                {
+                    case "begin": open.Add((true, new StringBuilder())); break;
+                    case "separate" when open.Count > 0: open[^1] = (false, open[^1].Code); break;
+                    case "end" when open.Count > 0: open.RemoveAt(open.Count - 1); break;
+                }
+            }
+            bool InLinkText() => open.Count > 0 && open.All(f => !f.InCode
+                && f.Code.ToString().TrimStart().StartsWith("HYPERLINK", StringComparison.OrdinalIgnoreCase));
+            // The state at the boundary's start: everything up to the end of `after`'s text.
+            foreach (var element in scope.DescendantsTrimmed(e => e.Name == W.txbxContent || IsRemovedText(e)))
+            {
+                Step(element);
+                if (ReferenceEquals(element, from)) break;
+            }
             if (open.Count == 0) return null;
-            if (InLinkText()) points.Add(child);
+            var afterInCode = open.Any(f => f.InCode);
+            // Then each run child up to `next`'s text, a point after each.
+            var points = new List<XElement>();
+            if (InLinkText()) points.Add(from);
+            foreach (var child in children)
+            {
+                Step(child);
+                if (open.Count == 0) return null;
+                if (InLinkText()) points.Add(child);
+            }
+            if (points.Count == 0) return null;
+            return new LinkTextPoint(side == DeletedTextSide.After ? points[^1] : points[0], afterInCode);
         }
-        if (points.Count == 0) return null;
-        return new LinkTextPoint(side == DeletedTextSide.After ? points[^1] : points[0], afterInCode);
     }
 
     /// <summary><paramref name="run"/>, or the removed text (a tracked deletion or move source) it is the last content of,

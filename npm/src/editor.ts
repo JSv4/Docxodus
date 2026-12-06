@@ -1001,14 +1001,20 @@ function linkShows(link: HTMLElement): boolean {
  * Keep the code markers of a link that still shows text, whatever took them (issue #1899): removed alone, a marker takes
  * the link's merged address from its field's code. A key, a word or line deletion, a selection from before the link into
  * its display text or a drag can each take the hidden marker with the text beside it, so the markers a link lost are put
- * back at its start, in their order, before the edit is read. A link whose shown text the edit took, all it had, or
- * which the edit took itself, loses its markers too, and the edit takes its field whole, as any link's.
+ * back at its start, in their order, before the edit is read. So are markers with text typed before or between them,
+ * which shows in the link and so goes at the start of its display text. A link whose shown text the edit took, all it
+ * had, or which the edit took itself, loses its markers too, and the edit takes its field whole, as any link's.
  */
 function keepCodeMarkers(el: HTMLElement): void {
   for (const [link, markers, showed] of committedCodeLinks.get(el) ?? []) {
     const linked = link.isConnected && el.contains(link);
     if (linked && (linkShows(link) || !showed)) {
-      if (markers.every((marker) => link.contains(marker))) continue;
+      if (markers.every((marker) => link.contains(marker))) {
+        const head = link.ownerDocument.createRange();
+        head.setStart(link, 0);
+        head.setEndAfter(markers[markers.length - 1]);
+        if (!showsAnything(head.cloneContents())) continue;
+      }
       for (const marker of markers) marker.remove();
       link.prepend(...markers);
     } else {
@@ -1019,10 +1025,11 @@ function keepCodeMarkers(el: HTMLElement): void {
 }
 
 /**
- * Backspace (`backward`) or Delete with the caret beside a link's code markers, nothing shown between, acts past them
- * (issue #1899), as at any link's edge: the markers show nothing, and the browser would delete one as a character. The
- * caret moves on the key press, before the browser reads the selection for its deletion (and its target ranges, which a
- * tracked deletion beside the link is guarded by).
+ * Backspace (`backward`), Enter or Delete with the caret beside a link's code markers, nothing shown between, acts past
+ * them (issue #1899), as at any link's edge: the markers show nothing, the browser would delete one as a character, and
+ * a split between the address and the display text would cut the field, so Enter at the start of the display text
+ * splits before the link. The caret moves on the key press, before the browser reads the selection for its deletion
+ * (and its target ranges, which a tracked deletion beside the link is guarded by).
  */
 function stepOverCodeMarkers(block: HTMLElement, backward: boolean): void {
   const selection = block.ownerDocument.defaultView?.getSelection();
@@ -1042,6 +1049,19 @@ function stepOverCodeMarkers(block: HTMLElement, backward: boolean): void {
   collapseTo(block, past);
 }
 
+/** The links of `block` whose field's code its code markers hold, by offsets in its text: where their markers start
+ *  (`from`) and end (`to`), and where the link ends. */
+function codeLinkSpans(block: HTMLElement): { from: number; to: number; end: number }[] {
+  const links = new Set(liveFields(block).filter(isCodeMarker).map((marker) => linkOfCode(block, marker)));
+  return Array.from(links).flatMap((link) => {
+    if (!link) return [];
+    const markers = liveFields(link).filter(isCodeMarker);
+    const last = markers[markers.length - 1];
+    return [{ from: elementOffset(block, markers[0]), to: elementOffset(block, last) + stripBidi(fieldText(last)).length,
+      end: elementOffset(block, link) + blockContentText(link).length }];
+  });
+}
+
 /**
  * The parts of `[start, end)` of `block`'s text that an edit across blocks replaces: all of it but the code markers of a
  * link whose shown text is not all in it (issue #1899), which stay with the text the link keeps. Ascending; a part can be
@@ -1049,19 +1069,20 @@ function stepOverCodeMarkers(block: HTMLElement, backward: boolean): void {
  */
 function partsOutsideKeptCode(block: HTMLElement, start: number, end: number): [number, number][] {
   const parts: [number, number][] = [[start, end]];
-  const links = new Set(liveFields(block).filter(isCodeMarker).map((marker) => linkOfCode(block, marker)));
-  for (const link of links) {
-    if (!link) continue;
-    const markers = liveFields(link).filter(isCodeMarker);
-    const from = elementOffset(block, markers[0]);
-    const to = elementOffset(block, markers[markers.length - 1]) + stripBidi(fieldText(markers[markers.length - 1])).length;
-    const linkEnd = elementOffset(block, link) + blockContentText(link).length;
+  for (const { from, to, end: linkEnd } of codeLinkSpans(block)) {
     if (to <= start || from >= end || (start <= from && end >= linkEnd)) continue;
     const [first, last] = [Math.max(start, from), Math.min(end, to)];
     const k = parts.findIndex(([a, b]) => a <= first && last <= b);
     if (k >= 0) parts.splice(k, 1, [parts[k][0], first], [last, parts[k][1]]);
   }
   return parts;
+}
+
+/** Where an edit of `[start, end)` of `block`'s text starts: at a link's code markers when it starts among them or just
+ *  after them, at the start of the display text, and holds all the link shows (issue #1899), so the field goes whole, as
+ *  when the edit starts before the link; else at `start`. */
+function startTakingWholeLinks(block: HTMLElement, start: number, end: number): number {
+  return codeLinkSpans(block).reduce((at, { from, to, end: linkEnd }) => (from < at && at <= to && end >= linkEnd ? from : at), start);
 }
 
 /**
@@ -1360,6 +1381,9 @@ function adoptFields(block: HTMLElement): void {
   for (const field of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
     keepCountedText(field);
     field.setAttribute("contenteditable", "false");
+    // Right after an empty non-editable box, as a link's code marker is (issue #1899), the browser composed an IME's
+    // first text twice; after one holding an element, even an empty one, it composes as anywhere else.
+    if (!field.firstChild) field.append(block.ownerDocument.createElement("span"));
   }
 }
 
@@ -4058,8 +4082,11 @@ export class DocxEditor {
       return;
     }
     // Beside a link's code markers the key acts past them: at the start of the display text of a link that opens the
-    // paragraph, Backspace is then at the paragraph's start.
-    if ((ev.key === "Backspace" || ev.key === "Delete") && !ev.isComposing) stepOverCodeMarkers(el, ev.key === "Backspace");
+    // paragraph, Backspace is then at the paragraph's start, and Enter at the start of any link's display text splits
+    // before the link. (Shift+Enter, above, is a line break in the display text.)
+    if ((ev.key === "Backspace" || ev.key === "Delete" || ev.key === "Enter") && !ev.isComposing) {
+      stepOverCodeMarkers(el, ev.key !== "Delete");
+    }
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       // Splits at the caret — in a cell this stacks a second paragraph within the same
@@ -5103,7 +5130,10 @@ export class DocxEditor {
     const first = targets[0], last = targets[targets.length - 1];
     // Text that would go into a paragraph wholly in a field's code is refused there as typing is; the selection stays.
     if (text && this.refusesText(first.block)) return true;
-    const firstSpan = first.span ?? { start: 0, length: blockContentText(first.block).length };
+    let firstSpan = first.span ?? { start: 0, length: blockContentText(first.block).length };
+    // A selection starting at a link's display text, all of which it holds, takes the link's field whole (#1899).
+    const wholeFrom = startTakingWholeLinks(first.block, firstSpan.start, firstSpan.start + firstSpan.length);
+    firstSpan = { start: wholeFrom, length: firstSpan.length + firstSpan.start - wholeFrom };
     const lastSpan = last.span ?? { start: 0, length: blockContentText(last.block).length };
     const firstIndex = this.editableList().indexOf(first.block);
     const lines = text.split(/\r\n|\r|\n/);

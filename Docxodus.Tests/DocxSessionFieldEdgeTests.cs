@@ -311,7 +311,24 @@ public class DocxSessionFieldEdgeTests
             "1".Length, null, "Gate 1yesX wide", "IF", "yes", null },
         { "control: between two runs of a REF field's result",
             Field(Code(" REF mark "), Run("Do") + Run("ck")), "Do".Length, null, "Gate DockX wide", "REF", "Dock", null },
+        { "control: between display runs of a link in an IF field's result",
+            Field(Code(" IF 1 = 1 \"yes\" \"no\" "), Field(Code(" HYPERLINK \"#harbor\" "), Run("Do") + Run("ck"))),
+            "Do".Length, null, "Gate DockX wide", "HYPERLINK", "Dock", null },
+        { "control: between display runs of a link in a REF field's result",
+            Field(Code(" REF mark "), Field(Code(" HYPERLINK \"#harbor\" "), Run("Do") + Run("ck"))),
+            "Do".Length, null, "Gate DockX wide", "HYPERLINK", "Dock", null },
+        { "control: between display runs of a link in a TOC field's result",
+            Field(Code(" TOC \\o \"1-3\" "), Field(Code(" HYPERLINK \\l \"_Toc1\" "), Run("Do") + Run("ck"))),
+            "Do".Length, null, "Gate DockX wide", "HYPERLINK", "Dock", null },
+        { "after a merged address, on the side after, the display text styled",
+            MergedLink(StyledRun("Dock")), "#harbor".Length, DeletedTextSide.After, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
+        { "after a deletion starting a merged link's styled display text",
+            MergedLink(Del + "<w:r><w:delText>V</w:delText></w:r></w:del>" + StyledRun("isit")), "#harbor".Length, DeletedTextSide.After,
+            "Gate #harborVXisit wide", "HYPERLINK", "Xisit", null },
     };
+
+    /// <summary>A run of display text in the Hyperlink character style.</summary>
+    private static string StyledRun(string text) => $"<w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>{text}</w:t></w:r>";
 
     /// <summary>Text inserted inside a link field's shown text goes into it at the point the boundary is in its shown
     /// text (review of issue #1899): past a nested field's end and the link's separate character, before a nested field's
@@ -338,7 +355,29 @@ public class DocxSessionFieldEdgeTests
             var x = body.Descendants(W.t).Single(t => t.Value.Contains('X'));
             Assert.DoesNotContain(x.Ancestors(W.ins), ins => (string?)ins.Attribute(W.author) == "Other");
             Assert.Equal(format, x.Parent!.Element(W.rPr)?.Elements().Select(e => e.Name.LocalName).SingleOrDefault(n => n is "b" or "i"));
+            // A run cut where the text goes leaves no empty piece behind.
+            Assert.DoesNotContain(body.Descendants(W.r), r => r.Elements().All(e => e.Name == W.rPr));
         }
+    }
+
+    /// <summary>A link in the result of a field begun in an earlier paragraph, as a table of contents' entry, is in that
+    /// field's result too (review of issue #1899): text inserted between two runs of the link's display text is not put
+    /// into it, where updating the table would lose it, but after the link's end, as before.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TextInsertedInALinkInATableOfContentsBegunEarlier_GoesAfterTheLink(bool tracked)
+    {
+        var first = Char("begin") + Code(" TOC \\o \"1-3\" ") + Char("separate") + Run("Harbor 1");
+        var second = Field(Code(" HYPERLINK \\l \"_Toc1\" "), Run("Do") + Run("ck")) + Char("end") + Run(" wide");
+        using var session = Open(first + "</w:p><w:p>" + second, tracked);
+        var anchor = session.ListBlocks().Body.Skip(1).First().Id;
+
+        Assert.True(session.ReplaceTextAtSpan(anchor, "Do".Length, 0, "X").Success);
+
+        var body = Body(session.Save());
+        Assert.Equal("Harbor 1DockX wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal("Dock", ShownResult(body, "HYPERLINK"));
     }
 
     /// <summary>The text the first field whose code starts with <paramref name="keyword"/> shows: its result, fields
