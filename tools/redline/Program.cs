@@ -185,7 +185,7 @@ class Program
             Console.WriteLine($"Redline complete: {revisions.Count} revision(s) found");
             Console.WriteLine($"  Output: {outputFilePath}");
 
-            if (DocxCompare.PreAcceptsInputRevisions(originalDocument, modifiedDocument, settings))
+            if (DocxCompare.PreAcceptsInputRevisions(settings))
             {
                 NoteAcceptedRevisions(originalFilePath, originalDocument);
                 NoteAcceptedRevisions(modifiedFilePath, modifiedDocument);
