@@ -17,7 +17,7 @@
  * full fidelity, and save() is lossless for them.
  */
 
-import { paginateHtml } from "./pagination.js";
+import { DRAWING_HOST_ATTRIBUTE, paginateHtml } from "./pagination.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
@@ -1322,9 +1322,17 @@ function livePictures(el: HTMLElement): Element[] {
     .filter((object) => !object.parentElement!.closest(EMBEDDED_OBJECT_SELECTOR) && !isInMarker(object));
 }
 
-/** What a picture shows, to tell it from another: its element, image and text alternative. */
-const pictureKey = (picture: Element): string =>
-  [picture.localName, picture.getAttribute("src") ?? picture.getAttribute("data") ?? "", picture.getAttribute("alt") ?? ""].join(" ");
+/** What a picture shows, to tell it from another: its element, image, size and text alternative. */
+const pictureKey = (picture: Element): string => JSON.stringify([picture.localName,
+  ...["src", "data", "alt", "aria-label", "width", "height", "style"].map((name) => picture.getAttribute(name))]);
+
+/** A floating picture the paginator moved out of its paragraph into the page (see `DRAWING_HOST_ATTRIBUTE`). */
+const PROMOTED_DRAWING_SELECTOR = '[data-docx-drawing-anchor="true"]';
+
+/** What the session says of a picture besides which one it is and where. */
+const IMAGE_IDENTITY = new Set(["id", "span", "relationshipId", "targetPartUri", "mediaFileName", "linkedRelationshipId"]);
+const describeImage = (image: ImageOccurrence): string =>
+  JSON.stringify(image, (key, value) => IMAGE_IDENTITY.has(key) ? undefined : value);
 
 /**
  * The recorded pictures (`committed`) the edit took out of `el`. An element can be swapped for a copy of itself during an
@@ -3786,12 +3794,8 @@ export class DocxEditor {
     const fullId = this.anchorIdOf(el);
     if (!fullId) return;
 
-    const result = this.commitTextChange(el, fullId);
-    if (!result) return; // no change
-    if (!result.success) {
-      this.restoreBlock(el, fullId);
-      return;
-    }
+    const result = this.commitOrRestore(el, fullId);
+    if (!result?.success) return; // no change, or refused and restored
 
     const newAnchor = result.modified?.[0]?.id ?? fullId;
     const newUnid = result.modified?.[0]?.unid ?? unid;
@@ -4205,9 +4209,10 @@ export class DocxEditor {
    * Remove from the session `removed`, the pictures the edit took out of `el` (block `fullId`) with their committed
    * offsets, first to last; the last removal's result, or null when one could not be told. A picture takes no offset, so
    * its offset says only which of the pictures the session lists there it may be, and the order the session lists them
-   * in is not theirs in the paragraph: each is tried in turn, and the one is the one whose removal leaves the paragraph,
-   * as the session renders it, showing the pictures the page still shows, in order (issue #1906). Nothing is guessed: if
-   * none does, the session's own refusal of one is reported, else that the picture could not be told.
+   * in is not theirs in the paragraph: each is tried, and the one is the one whose removal leaves the paragraph, as the
+   * session renders it, showing the pictures the page still shows, in order (issue #1906). Pictures that look alike can
+   * each do: any one of them is the one when the session describes them alike too, or when the edit took out as many of
+   * them. Nothing else is guessed: the session's own refusal of one is reported, else that the picture could not be told.
    */
   private removePictures(el: HTMLElement, fullId: string, removed: [Element, number][]): EditResultLite | null {
     const bridge = this.exports.DocxSessionBridge;
@@ -4218,40 +4223,52 @@ export class DocxEditor {
       }
     } catch { /* none told */ }
     const listed = fullId;
-    const shownIn = (root: HTMLElement) => livePictures(root).filter((other) => !other.closest(RENDERED_TEXT_DELETION_SELECTOR));
+    // A shown deletion is not the paragraph's, and the page view moves a floating picture out of its paragraph into the
+    // page: neither the page's paragraph nor the session's render counts one.
+    const paged = !!this.options.paginated;
+    const counted = (picture: Element) => !picture.closest(RENDERED_TEXT_DELETION_SELECTOR)
+      && !(paged && picture.closest(PROMOTED_DRAWING_SELECTOR));
     // The head of a paragraph the page view splits shows the first of its pictures; the session renders them all.
     const split = el.dataset.docxSplitParagraph === "true";
+    const shows = (id: string, want: string[]) => {
+      const html = this.renderBlockHtml(id);
+      if (html.charCodeAt(0) === 0x7b /* error object */) return false;
+      const box = el.ownerDocument.createElement("template");
+      box.innerHTML = `<div>${html}</div>`;
+      const now = livePictures(box.content.firstElementChild as HTMLElement).filter(counted).map(pictureKey);
+      return (split ? now.length >= want.length : now.length === want.length) && want.every((key, k) => key === now[k]);
+    };
     let shown = (committedPictures.get(el) ?? []).map(([picture]) => picture);
     let result: EditResultLite | null = null;
-    for (const [picture, at] of removed) {
+    for (const [k, [picture, at]] of removed.entries()) {
       shown = shown.filter((other) => other !== picture);
-      const want = shown.filter((other) => !other.closest(RENDERED_TEXT_DELETION_SELECTOR)).map(pictureKey);
+      const want = shown.filter(counted).map(pictureKey);
+      const candidates = images.filter((image) => image.anchorId === listed && image.span.start === at);
       let refusal: EditResultLite["error"] | undefined;
-      let found = false;
-      for (const image of images.filter((image) => image.anchorId === listed && image.span.start === at)) {
+      let made: EditResultLite | null = null;
+      const fit: ImageOccurrence[] = [];
+      for (const image of candidates) {
         const attempt = bridge.BeginTransaction!(this.handle);
         const tried = this.parseEdit(bridge.RemoveImage!(this.handle, image.id), { expectRejection: true });
-        const id = tried.modified?.[0]?.id ?? fullId;
-        const html = tried.success ? this.renderBlockHtml(id) : "{";
-        const box = el.ownerDocument.createElement("template");
-        if (html.charCodeAt(0) !== 0x7b /* error object */) box.innerHTML = `<div>${html}</div>`;
-        const now = box.content.firstElementChild ? shownIn(box.content.firstElementChild as HTMLElement).map(pictureKey) : null;
-        if (now && (split ? now.length >= want.length : now.length === want.length) && want.every((key, k) => key === now[k])) {
+        const fits = tried.success && shows(tried.modified?.[0]?.id ?? fullId, want);
+        // A lone candidate that fits stays removed; otherwise each is undone, and the one told is removed again.
+        if (fits && candidates.length === 1) {
           bridge.CommitTransaction!(attempt);
-          images = images.filter((other) => other !== image);
-          result = tried;
-          fullId = id;
-          found = true;
-          break;
-        }
-        bridge.RollbackTransaction?.(attempt);
-        if (!tried.success) refusal = tried.error;
+          made = tried;
+        } else bridge.RollbackTransaction?.(attempt);
+        if (fits) fit.push(image);
+        else if (!tried.success) refusal = tried.error;
       }
-      if (!found) {
-        this.reportEditFailure(refusal ?? { code: "image_not_found", anchorId: listed,
+      const alike = removed.slice(k).filter(([other, offset]) => offset === at && pictureKey(other) === pictureKey(picture)).length;
+      if (!(fit.length === 1 || (fit.length > 1 && (fit.length <= alike || new Set(fit.map(describeImage)).size === 1)))) {
+        this.reportEditFailure((!fit.length && refusal) || { code: "image_not_found", anchorId: listed,
           message: "The editor could not tell which picture the edit removed, so the paragraph keeps it" });
         return null;
       }
+      result = made ?? this.parseEdit(bridge.RemoveImage!(this.handle, fit[0].id));
+      if (!result.success) return result;
+      images = images.filter((other) => other !== fit[0]);
+      fullId = result.modified?.[0]?.id ?? fullId;
     }
     return result;
   }
@@ -4271,7 +4288,7 @@ export class DocxEditor {
     // head likewise needs a span insertion so the authored break and the content on later
     // pages survive. A paragraph showing only a floating picture renders the placeholder space,
     // which the session does not hold: the text goes in at its start, and the picture stays.
-    const pictured = livePictures(el).length > 0;
+    const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
     if (trimSpaces(old).length === 0 && !liveFields(el).length
       && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
       && el.dataset.docxSplitParagraph !== "true") {
@@ -4329,7 +4346,9 @@ export class DocxEditor {
     let moved = 0;
     const live = spans.map(([, len, middle]) => { const at = moved; moved += middle.length - len; return at; });
     // A refused span is reported once the batch is rolled back, so the host never sees the spans made before it; and the
-    // batch ends, committed or rolled back, whatever the host's handler does.
+    // batch ends, committed or rolled back, whatever the host's handler does. Within an enclosing step (pictures removed
+    // first), the step reports it, once it too is rolled back.
+    const outer = this.heldFailures;
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
     let made = false;
@@ -4343,7 +4362,7 @@ export class DocxEditor {
       made = true;
       return result;
     } finally {
-      this.heldFailures = null;
+      this.heldFailures = outer;
       if (tx !== undefined) {
         if (made) bridge.CommitTransaction!(tx);
         else bridge.RollbackTransaction?.(tx);
@@ -4436,14 +4455,36 @@ export class DocxEditor {
    * hold, at offsets measured in the rejected DOM.
    */
   private syncBlock(el: HTMLElement, fullId: string): string | undefined {
-    const result = this.commitTextChange(el, fullId);
+    const result = this.commitOrRestore(el, fullId);
     if (!result) return fullId;
-    if (!result.success) {
-      this.restoreBlock(el, fullId);
-      return undefined;
-    }
+    if (!result.success) return undefined;
     markCommitted(el);
     return result.modified?.[0]?.id ?? fullId;
+  }
+
+  /**
+   * Commit `el`'s pending edit (`commitTextChange`); a refused one restores the block from the session. A refusal is
+   * reported once the block is restored, as `onEditFailed` promises, and a host handler that throws cannot keep it from
+   * being restored.
+   */
+  private commitOrRestore(el: HTMLElement, fullId: string): EditResultLite | null {
+    const outer = this.heldFailures;
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
+    try {
+      const result = this.commitTextChange(el, fullId);
+      if (result && !result.success) this.restoreBlock(el, fullId);
+      return result;
+    } finally {
+      this.heldFailures = outer;
+      for (const error of refused) this.reportEditFailure(error);
+    }
+  }
+
+  /** Whether the page view moved a floating picture of block `fullId` out of it into the page (see `removePictures`). */
+  private hostsPromotedDrawing(fullId: string): boolean {
+    return !!this.options.paginated && Array.from(this.container.querySelectorAll(`[${DRAWING_HOST_ATTRIBUTE}]`))
+      .some((drawing) => drawing.getAttribute(DRAWING_HOST_ATTRIBUTE)!.split(" ").includes(fullId));
   }
 
   /**
