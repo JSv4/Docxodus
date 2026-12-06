@@ -173,7 +173,10 @@ const budgetsKiB = {
   // an edit or IME composition over a selection holding one, or over the edge of a link built around one, made by
   // script (#1886) add 823/797/876 gzip bytes over that: 166.525/166.575/145.452 KiB. Raise the three gates to the next
   // 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 166.6,
+  // The review of those on main (#1886): the caret kept where a removed atom was, an IME composition cancelled over one
+  // putting it back, emoji kept whole in a commit, and a refused part reported after the rest is undone, add about
+  // 330/330/340 gzip bytes: 166.847/166.897/145.784 KiB. Raised the same way.
+  'embed.bundle.js': 166.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -199,8 +202,8 @@ const budgetsKiB = {
   // Atoms told by what they are, and typing in a paragraph that shows only fields (#1887, above).
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
   // Committing an edit part by part between field atoms (#1886, above).
-  // Keys, clicks and IME beside field atoms (#1886, above).
-  'embed.iife.js': 166.7,
+  // Keys, clicks and IME beside field atoms (#1886, above), and their review on main.
+  'embed.iife.js': 167.0,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -213,8 +216,8 @@ const budgetsKiB = {
   // Atoms told by what they are, and typing in a paragraph that shows only fields (#1887): see the embed budget.
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
   // Committing an edit part by part between field atoms (#1886): see the embed budget.
-  // Keys, clicks and IME beside field atoms (#1886): see the embed budget.
-  'editor.bundle.js': 145.6,
+  // Keys, clicks and IME beside field atoms (#1886), and their review on main: see the embed budget.
+  'editor.bundle.js': 145.9,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

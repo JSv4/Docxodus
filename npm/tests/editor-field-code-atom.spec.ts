@@ -1578,3 +1578,82 @@ test('Backspace after a page-number field in a right-to-left paragraph (page vie
   expect(await saved(page)).toEqual({ text: 'שלום  עולם', failures: [] });
   expect(await fieldCount(page)).toBe(0);
 });
+
+// Issue #1886, review on main: Backspace on an atom just after an image leaves the caret after the image, so the next
+// Backspace takes the image from the page, not the text before it.
+test('Backspace on an atom just after an image, then Backspace again, takes the image', async ({ page }) => {
+  await openWithPicture(page, '', fields[0].xml);
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('img').length)).toBe(0);
+  expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+});
+
+// Issue #1886, review on main: an IME composition over a selected atom that is cancelled leaves the field.
+test('an IME composition over a selected atom, cancelled, keeps the field', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.selectNode(block.querySelector('[data-field]')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+  await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+  expect(await fieldCount(page)).toBe(2);
+});
+
+// Issue #1886, review on main: edits on both sides of an atom, one changing an emoji for another, commit whole
+// characters: the engine takes no edit that starts inside a character written as two UTF-16 units.
+test('text typed before an atom and an emoji after it changed for another commit together', async ({ page }) => {
+  await open(page, fields[0].xml + run(' \u{1F600}'));
+  await caret(page, 'before');
+  await page.keyboard.type('X');
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf('\u{1F600}');
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, at);
+      range.setEnd(n, at + 2);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      return;
+    }
+  });
+  await page.keyboard.insertText('\u{1F601}');
+  expect(await saved(page)).toEqual({ text: 'Lead X1First \u{1F601} tail', failures: [] });
+});
+
+// Issue #1886, review on main: a paragraph's edit committed in parts reports a refused part only once the parts made
+// before it are rolled back, so the host's handler sees the paragraph as it was.
+test('a refused part of an edit on both sides of an atom is reported after the other part is undone', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const w = window as any;
+    const bridge = w.editor.exports.DocxSessionBridge;
+    const real = bridge.ReplaceTextAtSpan;
+    let calls = 0;
+    bridge.ReplaceTextAtSpan = (...args: unknown[]) => ++calls > 1
+      ? JSON.stringify({ success: false, error: { code: 'refused', message: 'refused by the test' } })
+      : real.apply(bridge, args);
+    w.seen = [];
+    w.editor.options.onEditFailed = () => {
+      const id = w.editor.unidToFullId.get(w.block().getAttribute('data-anchor'));
+      w.seen.push(JSON.parse(bridge.GetAnchorInfo(w.editor.handle, id)).visibleText);
+    };
+  });
+  await caret(page, 'before');
+  await page.keyboard.type('X');
+  await caret(page, 'after');
+  await page.keyboard.type('.');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await page.evaluate(() => (window as any).seen)).toEqual(['Lead 1First tail']);
+});

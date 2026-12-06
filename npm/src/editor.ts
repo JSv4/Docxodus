@@ -972,10 +972,21 @@ function deleteAdjacentFieldAtom(block: HTMLElement, ev: InputEvent): void {
   const atom = fieldBesideCaret(block, backward);
   if (!atom) return;
   ev.preventDefault();
-  const at = fieldOffset(block, atom);
-  atomBox(block, atom).remove();
-  placeCaretAtOffset(block, at);
+  const box = atomBox(block, atom);
+  // The caret goes where the box was: an image beside it takes no offset, so an offset could put the caret past it.
+  const where = block.ownerDocument.createRange();
+  where.setStartBefore(box);
+  box.remove();
+  collapseTo(block, where);
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+}
+
+/** Put the caret at `range`'s start; the selection gets a copy, so `range` does not follow the caret. */
+function collapseTo(block: HTMLElement, range: Range): void {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range.cloneRange());
+  selection?.collapseToStart();
 }
 
 /** The field atom just before (`backward`) or just after the collapsed caret, with nothing between them that shows or
@@ -1029,26 +1040,26 @@ function keepCaretBesideFields(ev: MouseEvent): void {
 }
 
 /** Take a selection holding a field atom by script, each atom's whole box with it, and put the caret where the
- *  selection began, as `deleteAdjacentFieldAtom` takes an atom; false, changing nothing, when the selection is collapsed
- *  or holds no atom. */
-function takeSelectionHoldingFields(block: HTMLElement): boolean {
+ *  selection began, as `deleteAdjacentFieldAtom` takes an atom: what was taken and where, or null, changing nothing, when
+ *  the selection is collapsed or holds no atom. */
+function takeSelectionHoldingFields(block: HTMLElement): { taken: DocumentFragment; at: Range } | null {
   const selection = block.ownerDocument.defaultView?.getSelection();
   const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
   // Only a selection within the block: one reaching other paragraphs is theirs too, and only this block commits.
   const boxes = range && !range.collapsed && block.contains(range.startContainer) && block.contains(range.endContainer)
     ? liveFields(block).filter((field) => range.intersectsNode(field)).map((field) => atomBox(block, field)) : [];
-  if (!range || boxes.length === 0) return false;
+  if (!range || boxes.length === 0) return null;
   // An end inside an atom's box takes the whole box.
   for (const box of boxes) {
     if (box.contains(range.startContainer)) range.setStartBefore(box);
     if (box.contains(range.endContainer)) range.setEndAfter(box);
   }
-  const at = contentOffsetOf(block, range.startContainer, range.startOffset);
-  range.deleteContents();
+  const taken = range.extractContents();
   // A link built around an atom goes with it.
   for (const box of boxes) if (box.isConnected && !box.textContent) box.remove();
-  placeCaretAtOffset(block, at);
-  return true;
+  // The caret goes where the selection began, on its side of a shown deletion or an image there.
+  collapseTo(block, range);
+  return { taken, at: range };
 }
 
 /**
@@ -1078,11 +1089,32 @@ function collapseEmptySelectionAtAtomLink(block: HTMLElement): boolean {
   return true;
 }
 
+/** What a composition over a selection holding field atoms took, until the composition ends. */
+const composedOver = new WeakMap<HTMLElement, { taken: DocumentFragment; at: Range }>();
+
 /** An IME composition over a selection holding a field atom composed nothing (issue #1886): the browser does not
- *  compose over a non-editable box. The selection goes first, so the composition starts at a caret. */
+ *  compose over a non-editable box. The selection goes first, so the composition starts at a caret; a composition
+ *  cancelled, committing no text, puts it back (`restoreCancelledComposition`). */
 function composeBesideFields(ev: CompositionEvent): void {
   const block = ev.currentTarget as HTMLElement;
-  if (!collapseEmptySelectionAtAtomLink(block)) takeSelectionHoldingFields(block);
+  composedOver.delete(block);
+  if (collapseEmptySelectionAtAtomLink(block)) return;
+  const taken = takeSelectionHoldingFields(block);
+  if (taken) composedOver.set(block, taken);
+}
+
+/** A composition that ends committing no text leaves what `composeBesideFields` took where it was, selected. */
+function restoreCancelledComposition(ev: CompositionEvent): void {
+  const block = ev.currentTarget as HTMLElement;
+  const taken = composedOver.get(block);
+  composedOver.delete(block);
+  if (!taken || ev.data) return;
+  const { taken: content, at } = taken;
+  at.collapse(true);
+  at.insertNode(content);
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(at);
 }
 
 /** Typing, pasting, cutting or deleting over a selection holding a field atom is done by script (issue #1886): with a
@@ -1317,11 +1349,22 @@ function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLE
     let s = 0;
     while (s < Math.min(was.length, is.length) - p && s < was.length - last
       && was[was.length - 1 - s] === is[is.length - 1 - s]) s++;
+    [p, s] = wholeCharacters(was, is, p, s);
     if (gone.length || p + s < Math.max(was.length, is.length)) spans.push([from + p, was.length - p - s, is.slice(p, is.length - s)]);
     from = at + n;
     to = now + n;
   }
   return spans;
+}
+
+/** A common prefix of `p` and suffix of `s` characters of two texts, shortened so neither cuts a character written as two
+ *  UTF-16 units (an emoji): the engine takes no edit that starts or ends inside one. */
+function wholeCharacters(was: string, is: string, p: number, s: number): [number, number] {
+  const splits = (text: string, at: number) => at > 0 && at < text.length
+    && /[\uD800-\uDBFF]/.test(text[at - 1]) && /[\uDC00-\uDFFF]/.test(text[at]);
+  while (p > 0 && (splits(was, p) || splits(is, p))) p--;
+  while (s > 0 && (splits(was, was.length - s) || splits(is, is.length - s))) s--;
+  return [p, s];
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -1865,6 +1908,8 @@ export class DocxEditor {
   private editRoot: HTMLElement;
   /** The most recently focused editable block — the target for ribbon/format commands. */
   private activeBlock: HTMLElement | null = null;
+  /** Failures a multi-span commit holds until its batch is rolled back (see `commitTextChange`). */
+  private heldFailures: EditResultLite["error"][] | null = null;
   private closed = false;
   /**
    * Re-entrancy guard for node replacement. Replacing a contenteditable block that still holds
@@ -3515,6 +3560,7 @@ export class DocxEditor {
     el.addEventListener("dragstart", keepFieldsFromDrag);
     el.addEventListener("mouseup", keepCaretBesideFields);
     el.addEventListener("compositionstart", composeBesideFields);
+    el.addEventListener("compositionend", restoreCancelledComposition);
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
     // anchor its caller already stamped) so the band chrome can still address it.
     const stamped = el.getAttribute("data-hf-anchor");
@@ -3994,6 +4040,7 @@ export class DocxEditor {
       while (p < minLen && p < first && old[p] === next[p]) p++;
       let s = 0;
       while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+      [p, s] = wholeCharacters(old, next, p, s);
       spans = [[p, old.length - p - s, next.slice(p, next.length - s)]];
     }
     if (!spans.length) return null;
@@ -4025,17 +4072,28 @@ export class DocxEditor {
     // The page shows every span made; a span's place in it is its place in `old` moved by the spans before it.
     let moved = 0;
     const live = spans.map(([, len, middle]) => { const at = moved; moved += middle.length - len; return at; });
-    for (const [k, [start, len, middle]] of Array.from(spans.entries()).reverse()) {
-      result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle, start + live[k]);
-      if (!result?.success) {
-        if (tx !== undefined) bridge.RollbackTransaction?.(tx);
-        return result;
+    // A refused span is reported once the batch is rolled back, so the host never sees the spans made before it; and the
+    // batch ends, committed or rolled back, whatever the host's handler does.
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
+    let made = false;
+    try {
+      for (const [k, [start, len, middle]] of Array.from(spans.entries()).reverse()) {
+        result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle, start + live[k]);
+        if (!result?.success) return result;
+        id = result.modified?.[0]?.id ?? id;
+        text = text.slice(0, start) + middle + text.slice(start + len);
       }
-      id = result.modified?.[0]?.id ?? id;
-      text = text.slice(0, start) + middle + text.slice(start + len);
+      made = true;
+      return result;
+    } finally {
+      this.heldFailures = null;
+      if (tx !== undefined) {
+        if (made) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+      for (const error of refused) this.reportEditFailure(error);
     }
-    if (tx !== undefined) bridge.CommitTransaction!(tx);
-    return result;
   }
 
   /**
@@ -4307,6 +4365,10 @@ export class DocxEditor {
   }
 
   private reportEditFailure(error: EditResultLite["error"]): void {
+    if (this.heldFailures) {
+      this.heldFailures.push(error);
+      return;
+    }
     const active = this.activeBlock;
     const failure: EditFailure = {
       code: error?.code,
