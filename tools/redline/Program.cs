@@ -218,7 +218,8 @@ class Program
                 return;
             // Count what the accept resolves, not every listed revision: the comments and glossary
             // parts keep theirs.
-            var accepted = RevisionCount(document) - RevisionCount(RevisionProcessor.AcceptRevisions(document));
+            var normalized = DocxDiff.PreAccept(new DocxDiffSettings(), document);
+            var accepted = RevisionCount(normalized) - RevisionCount(RevisionProcessor.AcceptRevisions(normalized));
             if (accepted > 0)
                 Console.Error.WriteLine(
                     $"Note: {path}: {accepted} pending tracked change(s) were compared as accepted, so the redline " +
