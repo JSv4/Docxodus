@@ -1292,13 +1292,13 @@ function keepAtomsFromDrag(ev: DragEvent): void {
   const selection = window.getSelection();
   const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
   const block = ev.currentTarget as HTMLElement;
-  // A link holding an atom (a link built from a merged address) is dragged by itself, selected or not.
+  // A link holding an atom (a link built from a merged address) or a picture is dragged by itself, selected or not.
   const source = ev.target instanceof Element ? ev.target : (ev.target as Node | null)?.parentElement ?? null;
   // A selection can reach past the block the drag starts in.
   const common = range?.commonAncestorContainer;
   const reach = common?.nodeType === 1 ? common as Element : common?.parentElement;
   if (source?.closest("[data-field]") || source?.closest(EMBEDDED_OBJECT_SELECTOR)
-    || source?.closest("a[href]")?.querySelector("[data-field]")
+    || source?.closest("a[href]")?.querySelector(`[data-field], ${EMBEDDED_OBJECT_SELECTOR}`)
     || (range && !range.collapsed && (liveFields(block).some((field) => range.intersectsNode(field))
       || Array.from(reach?.querySelectorAll(EMBEDDED_OBJECT_SELECTOR) ?? []).some((picture) => range.intersectsNode(picture))))) {
     ev.preventDefault();
@@ -4142,7 +4142,7 @@ export class DocxEditor {
     // a horizontal rule) yields a new paragraph whose border status differs — both need a whole-
     // document re-render so numbering continues / border <div>s regroup correctly. An in-place node
     // swap would leave the new paragraph inside the old border div (the rule's line under its text).
-    if (this.affectsList(res) || wrappedInBorder || el.dataset.docxSplitParagraph === "true") {
+    if (this.affectsList(res) || wrappedInBorder || this.spansPages(el)) {
       this.refreshAfter(el, idx + 1, false);
       this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
       return;
@@ -4199,7 +4199,7 @@ export class DocxEditor {
     // tracked merge, which removes nothing: both paragraphs stay until the deleted paragraph mark
     // is accepted, so the second must not be dropped from the page.
     if (this.affectsList(res) || wrappedInBorder || !res.removed?.length
-      || prev.dataset.docxSplitParagraph === "true" || el.dataset.docxSplitParagraph === "true") {
+      || this.spansPages(prev) || this.spansPages(el)) {
       this.refreshAfter(el, prevIdx, true);
       this.options.onEdit?.({ anchorId: merged.id, unid: merged.unid });
       return;
@@ -4603,10 +4603,18 @@ export class DocxEditor {
     }
   }
 
-  /** A split source owns pieces on several pages; replacing only its editable head leaves stale tails. */
+  /** In page view, whether the page laid out part of block `el` beyond it: a paragraph split over pages, or one whose
+   *  floating picture it moved into the page. Replacing such a block alone leaves stale pieces on later pages, or draws
+   *  the picture again in the paragraph (issue #1906), so the page is reconciled instead. */
+  private spansPages(el: HTMLElement): boolean {
+    if (!this.options.paginated) return false;
+    const id = this.anchorIdOf(el);
+    return el.dataset.docxSplitParagraph === "true" || (!!id && this.hostsPromotedDrawing(id));
+  }
+
+  /** A block the page laid out beyond itself (see `spansPages`) is remounted, not replaced alone. */
   private remountSplitParagraph(old: HTMLElement, fresh?: HTMLElement, focusTarget: EventTarget | null = old): boolean {
-    if (!this.options.paginated || (old.dataset.docxSplitParagraph !== "true"
-      && !fresh?.hasAttribute("data-docx-break-paragraph"))) return false;
+    if (!this.options.paginated || (!this.spansPages(old) && !fresh?.hasAttribute("data-docx-break-paragraph"))) return false;
     const replacing = this.replacing;
     this.replacing = true;
     const target = focusTarget instanceof HTMLElement ? focusTarget.closest<HTMLElement>('[data-anchor]') : null;

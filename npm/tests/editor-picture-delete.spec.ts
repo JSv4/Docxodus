@@ -513,16 +513,55 @@ test('a drag of a picture, or of a selection holding one, is not started; one of
   expect(prevented).toEqual({ alone: true, across: true, beside: false });
 });
 
+// A link is dragged by itself, as the HTML of all it holds: one holding a picture is not dragged either.
+test('a drag of a link holding a picture is not started; one of text beside it is', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5], {}, undefined, { linked: true });
+  const prevented = await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const drag = (target: Element) => {
+      const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    window.getSelection()!.collapse(block, 0);
+    const lead = document.createTreeWalker(block, NodeFilter.SHOW_TEXT,
+      { acceptNode: (node) => node.textContent!.includes('Lead') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP }).nextNode()!;
+    return { link: drag(block.querySelector('a[href]')!), beside: drag(lead.parentElement!) };
+  });
+  expect(prevented).toEqual({ link: true, beside: false });
+});
+
 // Review of issue #1906: the page view moves a floating picture placed on the page out of its paragraph, into the page.
-test('in page view, text typed in a paragraph showing only a picture placed on the page is saved with the picture', async ({ page }) => {
-  await openWithPictures(page, '', [0], { paginated: true }, undefined, { placedFirst: true });
+// A paragraph drawn again alone after an edit would also draw the picture in it, so the page shows it once.
+const drawnPictures = (page: Page) => page.evaluate(() => (window as any).container.querySelectorAll('img').length);
+
+for (const text of ['', 'ab']) {
+  test(`in page view, text typed in a paragraph ${text ? 'holding text and' : 'showing only'} a picture placed on the page is saved with the picture, drawn once`, async ({ page }) => {
+    await openWithPictures(page, text, [0], { paginated: true }, undefined, { placedFirst: true });
+    await page.locator('[data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('Cap');
+
+    const doc = await saved(page);
+    expect(doc.failures).toEqual([]);
+    expect(doc.content).toMatch(text ? /^\[Picture 1\]abCap$/ : /^(Cap\[Picture 1\]|\[Picture 1\]Cap)$/);
+    expect(await drawnPictures(page)).toBe(1);
+  });
+}
+
+test('in page view, Enter and Backspace in a paragraph with a picture placed on the page draw the picture once', async ({ page }) => {
+  await openWithPictures(page, 'abcd', [0], { paginated: true }, undefined, { placedFirst: true });
   await page.locator('[data-anchor][contenteditable="true"]').first().click();
   await page.keyboard.press('End');
-  await page.keyboard.type('Cap');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Enter');
+  expect(await drawnPictures(page)).toBe(1);
+  await page.keyboard.press('Backspace');
+  expect(await drawnPictures(page)).toBe(1);
 
-  const doc = await saved(page);
-  expect(doc.failures).toEqual([]);
-  expect(doc.content).toMatch(/^(Cap\[Picture 1\]|\[Picture 1\]Cap)$/);
+  // The join puts a space between `ab` and `cd`, as it does with no picture (`MergeParagraphs`).
+  expect(await saved(page)).toMatchObject({ content: '[Picture 1]ab cd', failures: [] });
 });
 
 test('in page view, Backspace takes an inline picture beside one placed on the page, which stays', async ({ page }) => {
