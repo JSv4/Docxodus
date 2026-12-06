@@ -36,7 +36,7 @@ import {
   autoScrollForElements,
   autoScrollWindowForElements,
 } from "@atlaskit/pragmatic-drag-and-drop-auto-scroll/element";
-import { TrackedChangeMode } from "./types.js";
+import { ProjectionScopes, TrackedChangeMode } from "./types.js";
 import { requireRevisionIdentitySupport } from "./session.js";
 import type {
   CommentListEntry,
@@ -1321,6 +1321,10 @@ function livePictures(el: HTMLElement): Element[] {
   return Array.from(el.querySelectorAll(EMBEDDED_OBJECT_SELECTOR))
     .filter((object) => !object.parentElement!.closest(EMBEDDED_OBJECT_SELECTOR) && !isInMarker(object));
 }
+
+/** What a picture shows, to tell it from another: its element, image and text alternative. */
+const pictureKey = (picture: Element): string =>
+  [picture.localName, picture.getAttribute("src") ?? picture.getAttribute("data") ?? "", picture.getAttribute("alt") ?? ""].join(" ");
 
 /**
  * The recorded pictures (`committed`) the edit took out of `el`. An element can be swapped for a copy of itself during an
@@ -4172,53 +4176,84 @@ export class DocxEditor {
     if (!pictures.length) return this.commitText(el, fullId, old, next, fields, alive, gone);
 
     // The pictures the edit took out go first, in one undo step with its text: they take no offset, so the text's
-    // offsets still hold after them.
-    const ids = this.removedPictureIds(el, fullId, pictures);
-    if (!ids) return { success: false };
+    // offsets still hold after them. A refusal is reported once the step is rolled back, so the host never sees the
+    // pictures removed before it.
     const bridge = this.exports.DocxSessionBridge;
     const tx = bridge.BeginTransaction?.(this.handle);
+    const outer = this.heldFailures;
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
     let made = false;
     try {
-      let result: EditResultLite | null = null;
-      for (const id of ids) {
-        result = this.parseEdit(bridge.RemoveImage!(this.handle, id));
-        if (!result.success) return result;
-        fullId = result.modified?.[0]?.id ?? fullId;
-      }
+      let result = this.removePictures(el, fullId, pictures);
+      if (!result?.success) return result ?? { success: false };
+      fullId = result.modified?.[0]?.id ?? fullId;
       result = this.commitText(el, fullId, old, next, fields, alive, gone) ?? result;
       made = !!result?.success;
       return result;
     } finally {
+      this.heldFailures = outer;
       if (tx !== undefined) {
         if (made) bridge.CommitTransaction!(tx);
         else bridge.RollbackTransaction?.(tx);
       }
+      for (const error of refused) this.reportEditFailure(error);
     }
   }
 
   /**
-   * The session's ids of `removed`, the pictures the edit took out of `el` (block `fullId`), or null, after reporting it,
-   * when they cannot be told. A picture is the one the session lists at its offset in the committed text, of several
-   * there the one in the same place among them. A picture inside a tracked deletion is not on the page, so not counted;
-   * where the session lists a different number of pictures at an offset than the page showed, none of them is told.
+   * Remove from the session `removed`, the pictures the edit took out of `el` (block `fullId`) with their committed
+   * offsets, first to last; the last removal's result, or null when one could not be told. A picture takes no offset, so
+   * its offset says only which of the pictures the session lists there it may be, and the order the session lists them
+   * in is not theirs in the paragraph: each is tried in turn, and the one is the one whose removal leaves the paragraph,
+   * as the session renders it, showing the pictures the page still shows, in order (issue #1906). Nothing is guessed: if
+   * none does, the session's own refusal of one is reported, else that the picture could not be told.
    */
-  private removedPictureIds(el: HTMLElement, fullId: string, removed: [Element, number][]): string[] | null {
+  private removePictures(el: HTMLElement, fullId: string, removed: [Element, number][]): EditResultLite | null {
     const bridge = this.exports.DocxSessionBridge;
-    const committed = committedPictures.get(el) ?? [];
     let images: ImageOccurrence[] = [];
     try {
-      if (bridge.ListImages && bridge.RemoveImage) images = JSON.parse(bridge.ListImages(this.handle, 63));
+      if (bridge.ListImages && bridge.RemoveImage && bridge.BeginTransaction) {
+        images = JSON.parse(bridge.ListImages(this.handle, ProjectionScopes.All));
+      }
     } catch { /* none told */ }
-    const shown = images.filter((image) => image.anchorId === fullId && !image.operations.some(
-      (op) => op.operation === "remove" && op.reason === "image is inside a tracked deletion"));
-    const ids = removed.map(([picture, at]) => {
-      const here = committed.filter(([, offset]) => offset === at), there = shown.filter((image) => image.span.start === at);
-      return here.length === there.length ? there[here.findIndex(([recorded]) => recorded === picture)].id : undefined;
-    });
-    if (ids.every((id) => id !== undefined)) return ids as string[];
-    this.reportEditFailure({ code: "image_not_found", anchorId: fullId,
-      message: "The editor could not tell which picture the edit removed, so the paragraph keeps it" });
-    return null;
+    const listed = fullId;
+    const shownIn = (root: HTMLElement) => livePictures(root).filter((other) => !other.closest(RENDERED_TEXT_DELETION_SELECTOR));
+    // The head of a paragraph the page view splits shows the first of its pictures; the session renders them all.
+    const split = el.dataset.docxSplitParagraph === "true";
+    let shown = (committedPictures.get(el) ?? []).map(([picture]) => picture);
+    let result: EditResultLite | null = null;
+    for (const [picture, at] of removed) {
+      shown = shown.filter((other) => other !== picture);
+      const want = shown.filter((other) => !other.closest(RENDERED_TEXT_DELETION_SELECTOR)).map(pictureKey);
+      let refusal: EditResultLite["error"] | undefined;
+      let found = false;
+      for (const image of images.filter((image) => image.anchorId === listed && image.span.start === at)) {
+        const attempt = bridge.BeginTransaction!(this.handle);
+        const tried = this.parseEdit(bridge.RemoveImage!(this.handle, image.id), { expectRejection: true });
+        const id = tried.modified?.[0]?.id ?? fullId;
+        const html = tried.success ? this.renderBlockHtml(id) : "{";
+        const box = el.ownerDocument.createElement("template");
+        if (html.charCodeAt(0) !== 0x7b /* error object */) box.innerHTML = `<div>${html}</div>`;
+        const now = box.content.firstElementChild ? shownIn(box.content.firstElementChild as HTMLElement).map(pictureKey) : null;
+        if (now && (split ? now.length >= want.length : now.length === want.length) && want.every((key, k) => key === now[k])) {
+          bridge.CommitTransaction!(attempt);
+          images = images.filter((other) => other !== image);
+          result = tried;
+          fullId = id;
+          found = true;
+          break;
+        }
+        bridge.RollbackTransaction?.(attempt);
+        if (!tried.success) refusal = tried.error;
+      }
+      if (!found) {
+        this.reportEditFailure(refusal ?? { code: "image_not_found", anchorId: listed,
+          message: "The editor could not tell which picture the edit removed, so the paragraph keeps it" });
+        return null;
+      }
+    }
+    return result;
   }
 
   /** Commit the text of the block's edit (see `commitTextChange`): `old` and `next` are its committed and current
@@ -4234,8 +4269,11 @@ export class DocxEditor {
     // span path below keeps it while inserting the typed text beside it. A field inside a
     // rendered tracked deletion is not the paragraph's content (issue #1887). An empty split
     // head likewise needs a span insertion so the authored break and the content on later
-    // pages survive.
-    if (trimSpaces(old).length === 0 && !liveFields(el).length && !livePictures(el).length
+    // pages survive. A paragraph showing only a floating picture renders the placeholder space,
+    // which the session does not hold: the text goes in at its start, and the picture stays.
+    const pictured = livePictures(el).length > 0;
+    if (trimSpaces(old).length === 0 && !liveFields(el).length
+      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
       && el.dataset.docxSplitParagraph !== "true") {
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
@@ -4250,7 +4288,7 @@ export class DocxEditor {
       const typedText = typed.replace(TRAILING_SPACES, "");
       const side = deletedTextSideOf(el, next.indexOf(typedText), typedText.length);
       const besideShownDeletion = side !== undefined && holdsOnlyPlainText(el);
-      if (!besideShownDeletion && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
+      if (!pictured && !besideShownDeletion && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
         const whole = this.parseEdit(
           this.exports.DocxSessionBridge.ReplaceText(this.handle, fullId, serializeInlineMarkdown(el)),
           { expectRejection: true },

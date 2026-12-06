@@ -1972,7 +1972,7 @@ test('Backspace after a page-number field in a right-to-left paragraph (page vie
 // Issue #1886, review on main: Backspace on an atom just after an image leaves the caret after the image, so the next
 // Backspace takes the image from the page, not the text before it. The session does not remove a picture from a paragraph
 // that holds a complex field, so the edit is refused whole and the field and picture stay (issue #1906).
-test('Backspace on an atom just after an image, then Backspace again, takes the image', async ({ page }) => {
+test('Backspace on an atom just after an image, then Backspace again, reaches the image, not the text, and the edit is refused', async ({ page }) => {
   await openWithPicture(page, '', fields[0].xml);
   await caret(page, 'after');
   await page.keyboard.press('Backspace');

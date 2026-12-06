@@ -2724,4 +2724,36 @@ public class HtmlConversionOpsTests
         var span = XElement.Parse(html).Descendants().Single(e => e.Name.LocalName == "span" && e.Value == "shifted");
         return (string?)span.Attribute("style") ?? string.Empty;
     }
+
+    // Issue #1906: a single-block render shows a VML picture (v:imagedata r:id), as the full render does. The render shell
+    // re-declared only DrawingML's r:embed, so the editor's re-render of a paragraph dropped a Word 2003 picture.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // control: a DrawingML picture
+    public void HCO106_BlockRender_ShowsTheParagraphsPicture_VmlOrDrawingML(bool vml)
+    {
+        var png = File.ReadAllBytes(Path.Combine("..", "..", "..", "..", "TestFiles", "img.png"));
+        var picture = vml
+            ? "<w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\" style=\"width:20pt;height:20pt\">"
+              + "<v:imagedata r:id=\"rIdLogo\"/></v:shape></w:pict>"
+            : "<w:drawing><wp:inline><wp:extent cx=\"254000\" cy=\"254000\"/><wp:docPr id=\"1\" name=\"Logo\"/>"
+              + "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">"
+              + "<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"1\" name=\"Logo\"/>"
+              + "<pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdLogo\"/></pic:blipFill><pic:spPr/></pic:pic>"
+              + "</a:graphicData></a:graphic></wp:inline></w:drawing>";
+        var bytes = Docxodus.Tests.Ir.IrTestDocuments.FromBodyXmlWithImageParts(
+            $"<w:p><w:r><w:t xml:space=\"preserve\">Letterhead </w:t></w:r><w:r>{picture}</w:r></w:p>",
+            ("rIdLogo", png)).DocumentByteArray;
+        using var session = new DocxSession(bytes);
+        var anchor = session.ListBlocks().Body.Single(unit => unit.Kind == "p").Id;
+        var options = new HtmlConversionOptions { FabricateCssClasses = false };
+        static string?[] Sources(string html) =>
+            XElement.Parse(html).DescendantsAndSelf().Where(e => e.Name.LocalName == "img").Select(e => (string?)e.Attribute("src")).ToArray();
+
+        var shown = Sources(HtmlConversionOps.ConvertToHtml(session, options));
+        var block = Sources(HtmlConversionOps.RenderBlockHtml(session, anchor, options));
+
+        Assert.StartsWith("data:image/png;base64,", Assert.Single(shown), StringComparison.Ordinal);
+        Assert.Equal(shown, block);
+    }
 }
