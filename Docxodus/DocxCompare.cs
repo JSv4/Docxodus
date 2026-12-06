@@ -33,9 +33,11 @@ public static class DocxCompare
     /// <summary>
     /// Compare <paramref name="left"/> against <paramref name="right"/> and return the redlined
     /// document, with the front-door input-revision policy applied on top of
-    /// <paramref name="settings"/>. Byte-identical TRANSITIONAL inputs return a detached exact clone
-    /// without reserialization — a no-op must not rewrite a valid package merely because it passed
-    /// through the comparison API; byte-identical STRICT inputs are normalized to transitional.
+    /// <paramref name="settings"/>. Byte-identical inputs follow that policy like any other pair: when
+    /// they carry pending tracked changes, the result is their accepted view (issue #1894). When they
+    /// carry none, a TRANSITIONAL input comes back as a detached exact clone without reserialization —
+    /// a no-op must not rewrite a valid package merely because it passed through the comparison API —
+    /// and a STRICT input is normalized to transitional.
     /// </summary>
     /// <param name="left">The earlier / original document.</param>
     /// <param name="right">The later / revised document.</param>
@@ -48,8 +50,8 @@ public static class DocxCompare
         ArgumentNullException.ThrowIfNull(left);
         ArgumentNullException.ThrowIfNull(right);
 
-        return ExactNoOpResult(left, right)
-            ?? DocxDiff.Compare(left, right, ApplyFrontDoorRevisionPolicy(settings));
+        var policy = ApplyFrontDoorRevisionPolicy(settings);
+        return ExactNoOpResult(left, right, policy) ?? DocxDiff.Compare(left, right, policy);
     }
 
     /// <summary>
@@ -78,21 +80,24 @@ public static class DocxCompare
 
     /// <summary>
     /// The front door's redline for an exact same-package comparison, or <c>null</c> when the engine
-    /// must run. Shared with the transports' multi-product front-door calls
-    /// (<see cref="Internal.DocxDiffOps.CompareFrontDoorProducts"/>), so every front door returns the
-    /// same bytes for identical inputs.
+    /// must run. <paramref name="policy"/> is the caller's settings with the front-door policy already
+    /// applied (<see cref="ApplyFrontDoorRevisionPolicy"/>). Shared with the transports' multi-product
+    /// front-door calls (<see cref="Internal.DocxDiffOps.CompareFrontDoorProducts"/>), so every front
+    /// door returns the same bytes for identical inputs.
     /// </summary>
-    internal static WmlDocument? ExactNoOpResult(WmlDocument left, WmlDocument right)
+    internal static WmlDocument? ExactNoOpResult(WmlDocument left, WmlDocument right, DocxDiffSettings policy)
     {
         // An exact same-package comparison has no revisions to produce; return a detached clone so
         // the result remains safe for callers to mutate/save independently of the input. A STRICT
         // package is still normalized to transitional on the way out — Word converts on open no
         // matter what the compare finds, and strict bytes break downstream consumers (LibreOffice
         // renders them poorly, python-docx rejects them). Transitional inputs stay byte-identical.
-        if (!CanReturnExactNoOp(left, right))
+        if (!HasIdenticalPackageBytes(left, right))
             return null;
 
         var normalized = StrictOoxmlNormalizer.NormalizeToTransitional(left);
+        if (!CanReturnExactNoOp(normalized, policy))
+            return null;
         return ReferenceEquals(normalized, left) ? new WmlDocument(left) : normalized;
     }
 
@@ -101,7 +106,11 @@ public static class DocxCompare
         left.DocumentByteArray.AsSpan().SequenceEqual(right.DocumentByteArray);
 
     /// <summary>
-    /// Whether an exact-package comparison can skip the engine. Byte equality is the whole test.
+    /// Whether a comparison of <paramref name="document"/> (transitional) with an exact copy of itself can
+    /// skip the engine: always, unless <paramref name="policy"/> accepts input revisions and the document
+    /// has pending ones to accept. Then the inputs are not a no-op. Returning the copy would keep pending
+    /// changes that any other comparison resolves as accepted, so the engine runs and returns the accepted
+    /// view, exactly as it does when the two inputs differ (issue #1894).
     ///
     /// <para>Through v10 this additionally refused the shortcut for documents carrying tracked-revision
     /// wrappers inside an Office Math run — schema-invalid markup that <c>WmlComparer</c>'s
@@ -110,10 +119,12 @@ public static class DocxCompare
     /// bytes unchanged, with the same validation error. The guard therefore bought nothing but a full
     /// comparison, and was removed with the engine that motivated it. Preserving that invalid input
     /// rather than silently rewriting it is a decided position, not an oversight — see "Office Math:
-    /// revision wrappers nested inside <c>m:r</c>" in <c>docs/ooxml_corner_cases.md</c> (issue #642).</para>
+    /// revision wrappers nested inside <c>m:r</c>" in <c>docs/ooxml_corner_cases.md</c> (issue #642).
+    /// Such a wrapper is still a pending revision, though, so the front door accepts it as it accepts
+    /// any other.</para>
     /// </summary>
-    internal static bool CanReturnExactNoOp(WmlDocument left, WmlDocument right) =>
-        HasIdenticalPackageBytes(left, right);
+    internal static bool CanReturnExactNoOp(WmlDocument document, DocxDiffSettings policy) =>
+        !DocxDiffSnapshot.AcceptsInputRevisions(policy) || !RevisionProcessor.HasRevisionsToAccept(document);
 
     /// <summary>
     /// Layer the front-door input-revision policy onto the caller's settings.

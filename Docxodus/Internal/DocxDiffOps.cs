@@ -133,7 +133,7 @@ internal static class DocxDiffOps
     /// <summary>
     /// <see cref="CompareProducts"/> through the <see cref="DocxCompare"/> front door (issue #1006): the
     /// comparison runs over the accepted view of each input (<see cref="DocxCompare.ApplyFrontDoorRevisionPolicy"/>),
-    /// and identical packages return the front door's exact clone as the redline. The redline is the one
+    /// and identical packages with nothing to accept return the front door's exact clone as the redline. The redline is the one
     /// <see cref="DocxCompare.Compare"/> returns for the same inputs and settings.
     /// </summary>
     public static DocxDiffProducts CompareFrontDoorProducts(
@@ -150,8 +150,9 @@ internal static class DocxDiffOps
         ArgumentNullException.ThrowIfNull(settings);
         var left = new WmlDocument("original.docx", leftBytes);
         var right = new WmlDocument("modified.docx", rightBytes);
-        var comparison = DocxDiff.CreateComparison(left, right, DocxCompare.ApplyFrontDoorRevisionPolicy(settings));
-        return Products(comparison, DocxCompare.ExactNoOpResult(left, right),
+        var policy = DocxCompare.ApplyFrontDoorRevisionPolicy(settings);
+        var comparison = DocxDiff.CreateComparison(left, right, policy);
+        return Products(comparison, DocxCompare.ExactNoOpResult(left, right, policy),
             redline, revisions, editScript, semanticChanges);
     }
 
@@ -281,7 +282,7 @@ internal static class DocxDiffOps
                 var comparison = DocxDiff.CreateComparison(
                     baseline, DocxDiff.CreateSnapshot(candidate, settings), settings);
                 AppendProducts(sb, comparison,
-                    frontDoor ? DocxCompare.ExactNoOpResult(baselineDocument, candidate) : null, selection);
+                    frontDoor ? DocxCompare.ExactNoOpResult(baselineDocument, candidate, settings) : null, selection);
             }
             catch (Exception ex)
             {

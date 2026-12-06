@@ -9,6 +9,7 @@ using DocumentFormat.OpenXml.Wordprocessing;
 using Docxodus;
 using Docxodus.Internal;
 using Xunit;
+using static Docxodus.Tests.Ir.Diff.RevisionsInInputFixtures;
 
 namespace Docxodus.Tests;
 
@@ -18,10 +19,11 @@ namespace Docxodus.Tests;
 /// <c>WmlComparer</c>-vs-<c>DocxDiff</c> engine branch; with the legacy engine removed in v11.0.0
 /// what remains is the POLICY it used to share, which is what these tests pin:
 /// <list type="number">
-/// <item>byte-identical inputs return a detached exact clone rather than a reserialized package;</item>
-/// <item>the front door always pre-accepts AND preserves input revisions, unlike the raw
-/// <see cref="DocxDiff"/> API whose flags stay opt-in — the one behavioral difference between the two
-/// entry points, and the one most likely to be lost silently;</item>
+/// <item>byte-identical inputs with nothing for that policy to accept return a detached exact clone
+/// rather than a reserialized package;</item>
+/// <item>the front door always pre-accepts input revisions, byte-identical inputs included, unlike the
+/// raw <see cref="DocxDiff"/> API whose flag stays opt-in — the one behavioral difference between the
+/// two entry points, and the one most likely to be lost silently;</item>
 /// <item>applying that policy never mutates the caller's settings object;</item>
 /// <item>the output is revision-countable, which the redline CLI relies on.</item>
 /// </list>
@@ -84,28 +86,27 @@ public class DocxCompareTests
     }
 
     [Fact]
-    public void ByteIdenticalMalformedMathRevision_PassesThroughUnrepaired()
+    public void ByteIdenticalMalformedMathRevision_PassesThroughTheEngineUnrepaired()
     {
         // WC012 carries tracked-revision wrappers inside an Office Math run — schema-invalid markup that
-        // WmlComparer's preprocessing repaired as a side effect, so through v10 CanReturnExactNoOp
-        // deliberately REFUSED the exact-clone shortcut for it. DocxDiff performs no such repair (it
-        // returns the source bytes unchanged, same validation error), so the guard bought nothing but a
-        // full comparison and went with the engine that motivated it. This pins the honest replacement
-        // behavior: the shortcut is taken, and invalid input survives rather than being silently
-        // rewritten. Issue #642 settled that as the deliberate position — see "Office Math: revision
-        // wrappers nested inside m:r" in docs/ooxml_corner_cases.md for the reasoning and for where a
-        // repair would belong if a consumer is ever found that needs one.
+        // WmlComparer's preprocessing repaired as a side effect, so through v10 the exact-clone shortcut
+        // deliberately REFUSED it. DocxDiff performs no such repair, and issue #642 settled that as the
+        // deliberate position: an exact comparison with nothing to accept returns the input's bytes, invalid
+        // markup included — see "Office Math: revision wrappers nested inside m:r" in
+        // docs/ooxml_corner_cases.md. The wrapper is still a pending revision, so the front door, which
+        // compares each input as accepted, resolves it as it would in any other comparison (#1894).
         var source = new WmlDocument(Path.GetFullPath(Path.Combine(
             "../../../../TestFiles", "WC", "WC012-Math-After.docx")));
         var samePackage = new WmlDocument(source);
-
         Assert.NotEmpty(SchemaErrors(source));
-        Assert.True(DocxCompare.CanReturnExactNoOp(source, samePackage));
 
-        var result = DocxCompare.Compare(source, samePackage);
+        var engine = DocxDiff.Compare(source, samePackage);
+        var frontDoor = DocxCompare.Compare(source, samePackage);
 
-        Assert.Equal(source.DocumentByteArray, result.DocumentByteArray);
-        Assert.NotEmpty(SchemaErrors(result));
+        Assert.Equal(source.DocumentByteArray, engine.DocumentByteArray);
+        Assert.NotEmpty(SchemaErrors(engine));
+        Assert.Empty(AllRevisionElementNames(frontDoor));
+        Assert.Equal(AllScopesText(AcceptAll(source)), AllScopesText(frontDoor));
     }
 
     [Fact]
@@ -214,5 +215,96 @@ public class DocxCompareTests
         using var wdoc = WordprocessingDocument.Open(stream, false);
         var bodyXml = wdoc.MainDocumentPart!.Document.Body!.OuterXml;
         Assert.DoesNotContain("PriorReviewer", bodyXml);
+    }
+
+    // Issue #1894: another reviewer's pending changes in the body, the default header and a footnote.
+    private static WmlDocument WithPendingChanges(string lead = "The fee is") => MultiScopeRevisionDoc(
+        lead, "A. Counsel", "EUR 44,500", "EUR 40,000", "A. Counsel", "(Draft 2)", "at the standard rate");
+
+    [Fact]
+    public void ByteIdenticalInputs_WithPendingChanges_ReturnTheAcceptedView()
+    {
+        // The front door compares each input as accepted (#845). Identical inputs used to skip that and
+        // come back with every pending change intact, while a one-word edit accepted them all (#1894).
+        var source = WithPendingChanges();
+
+        var identical = DocxCompare.Compare(source, new WmlDocument(source));
+        var edited = DocxCompare.Compare(source, WithPendingChanges("The annual fee is"));
+
+        Assert.Empty(AllRevisionElementNames(identical));
+        Assert.Equal(AllScopesText(AcceptAll(source)), AllScopesText(identical));
+        // The header and footnote are the same in both pairs, so they come back the same either way.
+        Assert.DoesNotContain("A. Counsel", RevisionAuthorsAllScopes(edited));
+        Assert.Equal(HeaderText(edited), HeaderText(identical));
+    }
+
+    [Fact]
+    public void ByteIdenticalInputs_WithOnlyAPendingStyleChange_ReturnTheAcceptedView()
+    {
+        // The accept also resolves formatting changes recorded in styles.xml, a part the body-and-stories
+        // revision check does not read.
+        var source = DocWithPendingStyleChange();
+
+        var result = DocxCompare.Compare(source, new WmlDocument(source));
+
+        var styles = StylesXml(result);
+        Assert.DoesNotContain("rPrChange", styles);
+        Assert.Contains("<w:b", styles);
+    }
+
+    [Fact]
+    public void ByteIdenticalStrictInputs_WithPendingChanges_ReturnTheAcceptedView()
+    {
+        // A strict package's revisions are in the strict namespace until the package is normalized.
+        var source = DocxDiffStrictConformanceTests.AsStrict(WithPendingChanges());
+
+        var result = DocxCompare.Compare(source, new WmlDocument(source));
+
+        Assert.Empty(AllRevisionElementNames(result));
+        Assert.Equal(AllScopesText(AcceptAll(WithPendingChanges())), AllScopesText(result));
+    }
+
+    [Fact]
+    public void ByteIdenticalInputs_PreservingInputRevisions_ReturnTheExactClone()
+    {
+        // PreserveInputRevisions turns the pre-accept off, so identical inputs have nothing to resolve.
+        var source = WithPendingChanges();
+
+        var result = DocxCompare.Compare(
+            source, new WmlDocument(source), new DocxDiffSettings { PreserveInputRevisions = true });
+
+        Assert.Equal(source.DocumentByteArray, result.DocumentByteArray);
+    }
+
+    private static WmlDocument DocWithPendingStyleChange()
+    {
+        const string w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        using var stream = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        {
+            var mainPart = doc.AddMainDocumentPart();
+            mainPart.Document = new Document(new Body(new Paragraph(
+                new ParagraphProperties(new ParagraphStyleId { Val = "Defined" }),
+                new Run(new Text("A defined term.")))));
+            var stylesPart = mainPart.AddNewPart<StyleDefinitionsPart>();
+            using (var writer = new StreamWriter(stylesPart.GetStream(FileMode.Create, FileAccess.Write)))
+            {
+                writer.Write(
+                    $"<w:styles xmlns:w=\"{w}\"><w:style w:type=\"paragraph\" w:styleId=\"Defined\">" +
+                    "<w:name w:val=\"Defined\"/><w:rPr><w:b/>" +
+                    "<w:rPrChange w:id=\"7\" w:author=\"A. Counsel\" w:date=\"2026-08-14T16:20:00Z\"><w:rPr/></w:rPrChange>" +
+                    "</w:rPr></w:style></w:styles>");
+            }
+            mainPart.AddNewPart<DocumentSettingsPart>().Settings = new Settings();
+        }
+        return new WmlDocument("style-change.docx", stream.ToArray());
+    }
+
+    private static string StylesXml(WmlDocument document)
+    {
+        using var stream = new MemoryStream(document.DocumentByteArray);
+        using var doc = WordprocessingDocument.Open(stream, false);
+        using var reader = new StreamReader(doc.MainDocumentPart!.StyleDefinitionsPart!.GetStream());
+        return reader.ReadToEnd();
     }
 }
