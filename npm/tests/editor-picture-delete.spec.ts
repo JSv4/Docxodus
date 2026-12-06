@@ -1,0 +1,475 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { test, expect, type Page } from '@playwright/test';
+import { storedZip, xml, R_NS, W_NS } from './docx-zip.js';
+
+// Issue #1906: a picture takes no offset in the text the editor commits, so a commit that diffed only the text saw no
+// change when Backspace or Delete took a picture, and a paragraph whose only content was a picture was rewritten whole
+// when text was typed beside it. These tests read the saved document, not the page.
+
+const PICTURE = Array.from(fs.readFileSync(path.join(
+  path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'TestFiles', 'img.png')));
+
+/** How the paragraph is built besides its pictures: the first picture as VML (`w:pict`), the paragraph a list item, the
+ *  pictures floating, or only the first, placed on the page; and, for the pictures in the order they are inserted (the
+ *  last offset first), their widths in points, text alternative and title. */
+interface Shape {
+  vmlFirst?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean;
+  widths?: number[]; altText?: string; titles?: string[];
+}
+
+/**
+ * A paragraph `text` with a VML picture (`w:pict`, titled `VML`, as Word 2003 wrote one) at the first offset of
+ * `pictures` and a DrawingML one (`Picture 2`) at the second, both showing the same image. The session refuses VML in
+ * raw XML, so the package is written here.
+ */
+function vmlThenDrawingDocx(text: string, [first, second]: number[]): Uint8Array {
+  const wp = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+  const a = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const pic = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+  const run = (t: string) => t ? `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>` : '';
+  const vml = '<w:r><w:pict><v:shape id="_x0000_i1099" type="#_x0000_t75" style="width:20pt;height:20pt">'
+    + '<v:imagedata r:id="picture" o:title="VML"/></v:shape></w:pict></w:r>';
+  const drawing = `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="254000" cy="254000"/>
+    <wp:docPr id="2" name="Picture 2"/><a:graphic><a:graphicData uri="${pic}"><pic:pic><pic:nvPicPr>
+    <pic:cNvPr id="2" name="img.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="picture"/>
+    <a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="254000" cy="254000"/>
+    </a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>
+    </wp:inline></w:drawing></w:r>`;
+  const body = run(text.slice(0, first)) + vml + run(text.slice(first, second)) + drawing + run(text.slice(second));
+  return storedZip([
+    { name: '[Content_Types].xml', data: xml(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>
+      <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      </Types>`) },
+    { name: '_rels/.rels', data: xml(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="office" Type="${R_NS}/officeDocument" Target="word/document.xml"/></Relationships>`) },
+    { name: 'word/_rels/document.xml.rels', data: xml(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="picture" Type="${R_NS}/image" Target="media/img.png"/></Relationships>`) },
+    { name: 'word/media/img.png', data: Buffer.from(PICTURE) },
+    { name: 'word/document.xml', data: xml(`<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}" xmlns:wp="${wp}" xmlns:a="${a}"
+      xmlns:pic="${pic}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+      <w:body><w:p>${body}</w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`) },
+  ]);
+}
+
+/**
+ * Opens `DocxEditor` over one paragraph `text` with a picture inserted at each offset of `pictures` (named `Picture 1`,
+ * `Picture 2`, … in the order they stand), by `author` under tracking when one is given.
+ */
+async function openWithPictures(page: Page, text: string, pictures: number[],
+  options: Record<string, unknown> = {}, author?: string, shape: Shape = {}) {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const fixture = shape.vmlFirst ? Array.from(vmlThenDrawingDocx(text, pictures)) : null;
+  await page.evaluate(({ text, pictures, png, options, author, shape, fixture }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const build = () => {
+    const blank = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const paragraph = (session: any) => Object.keys(session.project().anchorIndex).find((id) => /^(p|li):/.test(id))!;
+    if (!blank.replaceText(paragraph(blank), text).success) throw new Error('replaceText');
+    if (shape.list && !blank.applyListFormat(paragraph(blank), 'decimal').success) throw new Error('list');
+    const s = author
+      ? D.openTypedSession(blank.save(), JSON.stringify({ trackedChanges: 'render_inline', revisionAuthor: author }))
+      : blank;
+    const anchor = paragraph(s);
+    // Last offset first, so the earlier offsets still hold.
+    const order = [...pictures].sort((a, b) => b - a);
+    for (const [k, at] of order.entries()) {
+      // Placed on the page, a floating picture is one the page view moves out of its paragraph.
+      const placed = shape.placedFirst && k === order.length - 1 ? { placement: 'floating', floatingLayout: {
+        horizontalRelativeFrom: 'page', horizontalOffsetEmu: 3657600, verticalRelativeFrom: 'page', verticalOffsetEmu: 2743200,
+        wrapMode: 'none' } } : {};
+      const placement = shape.floating ? { placement: 'floating' } : placed;
+      const width = shape.widths?.[k] ?? 20;
+      const about = { ...(shape.altText ? { altText: shape.altText } : {}), ...(shape.titles ? { title: shape.titles[k] } : {}) };
+      if (!s.insertImage(anchor, at, new Uint8Array(png), { widthPoints: width, heightPoints: width, ...placement, ...about }).success) {
+        throw new Error('insertImage');
+      }
+    }
+    const bytes = s.save();
+    s.close();
+    if (s !== blank) blank.close();
+    return bytes;
+    };
+    const bytes = fixture ? new Uint8Array(fixture) : build();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    // How many pictures the page shows when the editor reports a failure: it has put the paragraph back by then.
+    w.shownWhenTold = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, {
+      onEditFailed: (e: unknown) => {
+        w.failures.push(e);
+        w.shownWhenTold.push(container.querySelectorAll('[data-anchor] img:not(del img)').length);
+      },
+      ...options,
+    });
+    w.container = container;
+    w.block = () => container.querySelector('[data-anchor][contenteditable="true"]');
+  }, { text, pictures, png: PICTURE, options, author, shape, fixture });
+}
+
+/**
+ * After the edit commits: the saved paragraph's text with each picture where it stands, as `[name]`, or `[-name]` inside
+ * a tracked deletion; its XML; and the edit failures the editor reported.
+ */
+async function saved(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => /^(p|li):/.test(a))!;
+      const xml: string = s.raw.getXml(id);
+      const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+      const deleted = (node: Node | null): boolean =>
+        node instanceof Element && ((node.namespaceURI === W && node.localName === 'del') || deleted(node.parentNode));
+      const content = Array.from(new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagName('*'))
+        .map((e) => e.namespaceURI === W && e.localName === 't' ? e.textContent
+          : e.namespaceURI === WP && e.localName === 'docPr' ? `[${deleted(e) ? '-' : ''}${e.getAttribute('name')}]`
+          : e.localName === 'imagedata' ? `[${deleted(e) ? '-' : ''}${e.getAttributeNS('urn:schemas-microsoft-com:office:office', 'title')}]` : '')
+        .join('');
+      return { content, xml, failures: w.failures as unknown[] };
+    } finally { s.close(); }
+  });
+}
+
+/** Puts the caret just before (`before`) or after (`after`) the `index`th picture of the block still shown live. */
+const caretBeside = (page: Page, index: number, side: 'before' | 'after') => page.evaluate(({ index, side }) => {
+  const block: HTMLElement = (window as any).block();
+  block.focus();
+  const picture = Array.from(block.querySelectorAll('img')).filter((img) => !img.closest('del'))[index];
+  const at = Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + (side === 'after' ? 1 : 0);
+  window.getSelection()!.collapse(picture.parentNode, at);
+}, { index, side });
+
+const shownPictures = (page: Page) => page.locator('[data-anchor] img:not(del img)');
+
+for (const [key, side] of [['Backspace', 'after'], ['Delete', 'before']] as const) {
+  test(`${key} ${side} a picture removes it from the saved document too`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  tail', [5]);
+    await caretBeside(page, 0, side);
+    await page.keyboard.press(key);
+
+    expect(await saved(page)).toMatchObject({ content: 'Lead  tail', failures: [] });
+    await expect(shownPictures(page)).toHaveCount(0);
+  });
+}
+
+test('the picture removed is the one the key took, of two side by side', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5, 5]);
+  await caretBeside(page, 1, 'after');
+  await page.keyboard.press('Backspace');
+
+  expect(await saved(page)).toMatchObject({ content: 'Lead [Picture 1] tail', failures: [] });
+  await expect(shownPictures(page)).toHaveAttribute('alt', 'Picture 1');
+});
+
+test('a picture removed and text typed in one edit are both saved, and one undo brings both back', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5]);
+  await caretBeside(page, 0, 'after');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('x');
+
+  expect(await saved(page)).toMatchObject({ content: 'Lead x tail', failures: [] });
+
+  await page.evaluate(() => (window as any).editor.undo());
+  expect((await saved(page)).content).toBe('Lead [Picture 1] tail');
+  await expect(shownPictures(page)).toHaveCount(1);
+});
+
+test('under tracking, a removed picture is saved as a tracked deletion, also beside one deleted before', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5, 5], { trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' });
+  await caretBeside(page, 1, 'after');
+  await page.keyboard.press('Backspace');
+
+  const first = await saved(page);
+  expect(first).toMatchObject({ content: 'Lead [Picture 1][-Picture 2] tail', failures: [] });
+  expect(first.xml).toMatch(/<w:del\b[^>]*w:author="Reviewer"/);
+
+  await caretBeside(page, 0, 'after');
+  await page.keyboard.press('Backspace');
+  expect(await saved(page)).toMatchObject({ content: 'Lead [-Picture 1][-Picture 2] tail', failures: [] });
+});
+
+test('a picture whose element is swapped for a copy of itself during an edit is not removed', async ({ page }) => {
+  // Chromium does this to a field atom's element (issue #1887); a picture is told by what it is, as a field is.
+  await openWithPictures(page, 'Lead  tail', [5]);
+  await caretBeside(page, 0, 'after');
+  await page.evaluate(() => { const picture = (window as any).block().querySelector('img'); picture.replaceWith(picture.cloneNode(true)); });
+
+  expect(await saved(page)).toMatchObject({ content: 'Lead [Picture 1] tail', failures: [] });
+  await expect(shownPictures(page)).toHaveCount(1);
+});
+
+test('a picture the session will not remove stays, on the page and in the document, and the editor says why', async ({ page }) => {
+  // Under tracking the session does not remove a picture another author inserted.
+  await openWithPictures(page, 'Lead  tail', [5], { trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' }, 'A. Counsel');
+  await caretBeside(page, 0, 'after');
+  await page.keyboard.press('Backspace');
+
+  const doc = await saved(page);
+  expect(doc.content).toBe('Lead [Picture 1] tail');
+  expect(doc.failures).toEqual([expect.objectContaining({ message: expect.stringContaining("another author's tracked insertion") })]);
+  await expect(shownPictures(page)).toHaveCount(1);
+  // The host is told once the paragraph shows the picture again.
+  expect(await page.evaluate(() => (window as any).shownWhenTold)).toEqual([1]);
+});
+
+test('text typed beside the only picture of a paragraph is saved with the picture, not over it', async ({ page }) => {
+  await openWithPictures(page, '', [0]);
+  await caretBeside(page, 0, 'after');
+  await page.keyboard.type('Caption');
+
+  const doc = await saved(page);
+  // Which side of the picture the text is saved on is issue #1907.
+  expect(doc.content).toMatch(/^(\[Picture 1\]Caption|Caption\[Picture 1\])$/);
+  expect(doc.failures).toEqual([]);
+  await expect(shownPictures(page)).toHaveCount(1);
+});
+
+// Review of issue #1906: the session lists a paragraph's DrawingML pictures before its VML ones, which is not their
+// order in the paragraph, so a picture is told by what the paragraph shows once it is removed, not by its place.
+for (const index of [0, 1]) {
+  test(`of a VML picture and a DrawingML one side by side, the one the key took is removed (${index ? 'DrawingML' : 'VML'})`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { vmlFirst: true });
+    expect((await saved(page)).content).toBe('Lead [VML][Picture 2] tail');
+    await caretBeside(page, index, 'after');
+    await page.keyboard.press('Backspace');
+
+    expect(await saved(page)).toMatchObject({ content: index ? 'Lead [VML] tail' : 'Lead [Picture 2] tail', failures: [] });
+  });
+}
+
+// A list item is re-baselined after a commit, not rendered again, so where its pictures sit on the page can differ from
+// the session after an edit that moved text past one. A picture removed then is not one the session puts elsewhere.
+test('a picture the session holds elsewhere than the page shows it is not taken for another', async ({ page }) => {
+  await openWithPictures(page, 'ac', [1, 2], {}, undefined, { list: true });
+  await caretBeside(page, 0, 'after');
+  await page.keyboard.type('b');
+  await page.keyboard.press('Delete');
+  await caretBeside(page, 1, 'after');
+  await page.keyboard.type('c');
+  const drifted = (await saved(page)).content;
+  await caretBeside(page, 1, 'after');
+  await page.keyboard.press('Backspace');
+
+  const doc = await saved(page);
+  // Either the picture the key took is the one gone, or the edit is refused: never the other picture.
+  expect(doc.content).not.toBe(drifted.replace('[Picture 1]', ''));
+  if (doc.failures.length) expect(doc.content).toBe(drifted);
+  else expect(doc.content).toBe(drifted.replace('[Picture 2]', ''));
+});
+
+// A paragraph showing only a floating picture renders a placeholder space the session does not hold.
+test('text typed after the placeholder of a paragraph showing only a floating picture is saved, with the picture', async ({ page }) => {
+  await openWithPictures(page, '', [0], {}, undefined, { floating: true });
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  });
+  await page.keyboard.type('Cap');
+
+  const doc = await saved(page);
+  expect(doc.failures).toEqual([]);
+  expect(doc.content).toMatch(/^(Cap\[Picture 1\]|\[Picture 1\]Cap)$/);
+});
+
+// A refused removal is reported once the edit is rolled back, so the host never sees the pictures removed before it.
+test('when one of two pictures removed in one edit is refused, the host is told once neither is removed', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5], { trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' });
+  // A second picture beside the first, inserted under tracking by another author, which the session will not remove.
+  await page.evaluate(({ png }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(w.editor.save(), JSON.stringify({ trackedChanges: 'render_inline', revisionAuthor: 'A. Counsel' }));
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    if (!s.insertImage(anchor, 5, new Uint8Array(png), { widthPoints: 20, heightPoints: 20 }).success) throw new Error('insertImage');
+    const bytes = s.save();
+    s.close();
+    w.editor.close();
+    w.container.remove();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.seen = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, {
+      trackedChanges: 1, revisionAuthor: 'Reviewer',
+      onEditFailed: (e: unknown) => {
+        const check = D.openTypedSession(w.editor.save());
+        try { w.seen.push({ failure: e, revisions: check.listRevisions().length }); } finally { check.close(); }
+      },
+    });
+    w.block = () => container.querySelector('[data-anchor][contenteditable="true"]');
+  }, { png: PICTURE });
+  const before = await page.evaluate(() => { const w = window as any; const s = w.Docxodus.openTypedSession(w.editor.save()); try { return s.listRevisions().length; } finally { s.close(); } });
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const pictures = Array.from(block.querySelectorAll('img'));
+    const range = document.createRange();
+    range.setStartBefore(pictures[0]);
+    range.setEndAfter(pictures[pictures.length - 1]);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.press('Delete');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+
+  const seen = await page.evaluate(() => (window as any).seen);
+  expect(seen).toEqual([{ failure: expect.objectContaining({ message: expect.stringContaining("another author's tracked insertion") }), revisions: before }]);
+  await expect(shownPictures(page)).toHaveCount(2);
+});
+
+/** Each picture of the saved paragraph, in order, as `name width`: its width in points, from its extent. */
+async function savedPictures(page: Page) {
+  const { xml } = await saved(page);
+  const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+  return page.evaluate(({ xml, WP }) => Array.from(new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS(WP, 'docPr'))
+    .map((docPr) => `${docPr.getAttribute('name')} ${Number(docPr.parentElement!.getElementsByTagNameNS(WP, 'extent')[0].getAttribute('cx')) / 12700}`),
+  { xml, WP });
+}
+
+// Review of issue #1906: pictures of one image and one text alternative are told apart by their size, and two the page
+// cannot tell apart are told by what the session says of them, or not at all.
+for (const index of [0, 1]) {
+  test(`of two pictures of one image and text alternative side by side, the one the key took is removed, told by its size (${index ? 'second' : 'first'})`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { altText: 'Logo', widths: [20, 40] });
+    const before = await savedPictures(page);
+    expect(before.map((picture) => picture.split(' ').pop()).sort()).toEqual(['20', '40']);
+    await caretBeside(page, index, 'after');
+    await page.keyboard.press('Backspace');
+
+    expect(await savedPictures(page)).toEqual([before[1 - index]]);
+    expect((await saved(page)).failures).toEqual([]);
+  });
+}
+
+test('a picture the page cannot tell from the one beside it, and the session can, is refused, and both stay', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { altText: 'Logo', titles: ['First', 'Second'] });
+  const before = await savedPictures(page);
+  await caretBeside(page, 1, 'after');
+  await page.keyboard.press('Backspace');
+
+  const doc = await saved(page);
+  expect(doc.failures).toEqual([expect.objectContaining({ code: 'image_not_found' })]);
+  expect(await savedPictures(page)).toEqual(before);
+  await expect(shownPictures(page)).toHaveCount(2);
+});
+
+for (const both of [false, true]) {
+  test(`of two pictures alike in every way, ${both ? 'both removed in one edit go' : 'Backspace removes one'}`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { altText: 'Logo', titles: both ? ['First', 'Second'] : undefined });
+    if (both) {
+      await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        block.focus();
+        const pictures = block.querySelectorAll('img');
+        const range = document.createRange();
+        range.setStartBefore(pictures[0]);
+        range.setEndAfter(pictures[1]);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      });
+      await page.keyboard.press('Delete');
+    } else {
+      await caretBeside(page, 1, 'after');
+      await page.keyboard.press('Backspace');
+    }
+
+    const doc = await saved(page);
+    expect(doc.failures).toEqual([]);
+    expect(await savedPictures(page)).toHaveLength(both ? 0 : 1);
+  });
+}
+
+// Review of issue #1906: the page view moves a floating picture placed on the page out of its paragraph, into the page.
+test('in page view, text typed in a paragraph showing only a picture placed on the page is saved with the picture', async ({ page }) => {
+  await openWithPictures(page, '', [0], { paginated: true }, undefined, { placedFirst: true });
+  await page.locator('[data-anchor][contenteditable="true"]').first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Cap');
+
+  const doc = await saved(page);
+  expect(doc.failures).toEqual([]);
+  expect(doc.content).toMatch(/^(Cap\[Picture 1\]|\[Picture 1\]Cap)$/);
+});
+
+test('in page view, Backspace takes an inline picture beside one placed on the page, which stays', async ({ page }) => {
+  // The picture at the second offset is inserted first, so it is Picture 1.
+  await openWithPictures(page, 'ab', [0, 1], { paginated: true }, undefined, { placedFirst: true });
+  expect((await saved(page)).content).toBe('[Picture 2]a[Picture 1]b');
+  await caretBeside(page, 0, 'after');
+  await page.keyboard.press('Backspace');
+
+  expect(await saved(page)).toMatchObject({ content: '[Picture 2]ab', failures: [] });
+});
+
+// Review of issue #1906: a refusal of the text of an edit that also took a picture is reported once both are undone and
+// the paragraph shows the picture again, also when the text is several spans, as either side of a field is. In page view
+// a page-number field is a field marker; the session takes no picture from a paragraph holding a complex field, so this
+// one is simple.
+for (const spans of [1, 2]) {
+  test(`a refused edit of ${spans} span${spans > 1 ? 's' : ''} that took a picture is reported once the picture is back`, async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    await page.evaluate(({ png }) => {
+      const w = window as any;
+      const D = w.Docxodus;
+      const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+      const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+      const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+      const run = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+      const field = `<w:fldSimple w:instr=" PAGE ">${run('1')}</w:fldSimple>`;
+      if (!s.raw.replaceXml(anchor, `${start}${run('Lead ')}${field}${run(' tail')}</w:p>`).success) throw new Error('replaceXml');
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      const inserted = s.insertImage(id, 0, new Uint8Array(png), { widthPoints: 20, heightPoints: 20 });
+      if (!inserted.success) throw new Error(JSON.stringify(inserted));
+      const bytes = s.save();
+      s.close();
+      // The session refuses the text, as it would text it cannot place.
+      const bridge = Object.create(D.DocxSessionBridge);
+      bridge.ReplaceTextAtSpan = () => JSON.stringify({ success: false, error: { code: 'refused_for_test', message: 'Refused for the test' } });
+      const exports = Object.create(D);
+      exports.DocxSessionBridge = bridge;
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      w.seen = [];
+      w.editor = D.DocxEditor.open(container, bytes, exports, {
+        paginated: true,
+        onEditFailed: (e: { code?: string }) => {
+          const check = D.openTypedSession(w.editor.save());
+          try {
+            w.seen.push({ code: e.code, pictures: check.listImages().length,
+              shown: container.querySelectorAll('[data-anchor] img').length });
+          } finally { check.close(); }
+        },
+      });
+      w.block = () => container.querySelector('[data-anchor][contenteditable="true"]');
+    }, { png: PICTURE });
+    await caretBeside(page, 0, 'after');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('x');
+    if (spans > 1) {
+      await page.evaluate(() => {
+        const block: HTMLElement = (window as any).block();
+        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = (n.textContent ?? '').indexOf(' tail');
+          if (i >= 0) return window.getSelection()!.collapse(n, i);
+        }
+      });
+      await page.keyboard.type('y');
+    }
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, shown: 1 }]);
+  });
+}

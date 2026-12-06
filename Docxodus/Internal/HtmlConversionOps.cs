@@ -1268,12 +1268,14 @@ internal static class HtmlConversionOps
 
     /// <summary>
     /// Point the clone's part references at the shell. A block's XML refers to relationships of
-    /// the story part that owns it — an embedded picture (<c>r:embed</c>) and an external
-    /// hyperlink (<c>r:id</c> on <c>w:hyperlink</c>) — which the shell's main part does not
-    /// have: the picture's part is copied in (once per render, keyed by owner and id through
-    /// <paramref name="copied"/>) and the link's relationship is re-declared, reused when the
-    /// shell already declares that target. Without the link the converter renders the
-    /// hyperlink's runs as plain text, where the full render puts an <c>a</c> around them.
+    /// the story part that owns it — an embedded picture (DrawingML's <c>r:embed</c>, or the
+    /// <c>r:id</c> of a VML <c>v:imagedata</c>) and an external hyperlink (<c>r:id</c> on
+    /// <c>w:hyperlink</c>) — which the shell's main part does not have: the picture's part is
+    /// copied in (once per render, keyed by owner and id through <paramref name="copied"/>) and
+    /// the link's relationship is re-declared, reused when the shell already declares that
+    /// target. Without the picture's part the converter leaves the picture out; without the link
+    /// it renders the hyperlink's runs as plain text, where the full render puts an <c>a</c>
+    /// around them.
     /// </summary>
     private static void RetargetPartRelationships(
         WordprocessingDocument sourceDoc,
@@ -1284,7 +1286,9 @@ internal static class HtmlConversionOps
     {
         var owner = OwnedPartRelationships.FindOwner(sourceDoc, source)?.Part;
         if (owner is null) return;
-        foreach (var embed in clone.DescendantsAndSelf().Attributes(R.embed))
+        var pictures = clone.DescendantsAndSelf().Attributes(R.embed)
+            .Concat(clone.DescendantsAndSelf(VML.imagedata).Attributes(R.id));
+        foreach (var embed in pictures)
         {
             var oldId = embed.Value;
             var key = owner.Uri + "\n" + oldId;
