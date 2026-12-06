@@ -225,6 +225,54 @@ test.describe('DocxEditor — header/footer region', () => {
     expect(res.bodyPreserved).toBe(true);
   });
 
+  // An undo's repaint covers the body and notes, not the bands: typing pending in a band stays pending through Ctrl+Z,
+  // and the next blur still commits it. Committing it for the undo to take back would leave it on screen but not saved.
+  test('Ctrl+Z with pending typing in the header band leaves the band showing what the document holds', async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__hfUndo = w.__hfMount(w.__hfSeed('seed', ''), { headerFooter: true });
+      w.__hfUndo.container.id = 'hf-undo-host';
+    });
+    await page.locator('#hf-undo-host .docx-body-flow [data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.type('Body');
+    await page.locator('#hf-undo-host [data-hf-band="header"] [data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Head');
+    await page.keyboard.press('Control+z');
+    await page.locator('#hf-undo-host .docx-body-flow [data-anchor][contenteditable="true"]').first().click();
+    const headerText = () => page.evaluate(() =>
+      (document.querySelector('#hf-undo-host [data-hf-band="header"] [data-anchor][contenteditable="true"]')?.textContent ?? '').trim());
+    const onScreen = await headerText();
+    await page.evaluate(() => (window as any).__hfUndo.editor['remount']()); // repaint every story from the session
+    expect(await headerText()).toBe(onScreen);
+  });
+
+  // Page view repaints an undo with a full remount, margin stories included: there Ctrl+Z takes back the typing pending in
+  // the header, as in the body, instead of the remount's blur committing it behind a header that no longer shows it.
+  test('page view: Ctrl+Z with pending typing in the header takes the typing back', async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__hfUndo = w.__hfMount(w.__hfSeed('seed', ''), { paginated: true, headerFooter: true });
+      w.__hfUndo.container.id = 'hf-undo-host';
+    });
+    await page.locator('#hf-undo-host .page-content [data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.type('Body');
+    await page.evaluate(() => { // open page 1's header in place
+      const area = document.querySelector('#hf-undo-host .page-header') as HTMLElement;
+      const rect = area.getBoundingClientRect();
+      area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: rect.left + 30, clientY: rect.top + 8 }));
+    });
+    await expect(page.locator('#hf-undo-host .page-header [data-anchor][contenteditable="true"]').first()).toBeFocused();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Head');
+    await page.keyboard.press('Control+z');
+    const firstHeader = () => page.evaluate(() =>
+      (document.querySelector('#hf-undo-host .page-header')?.textContent ?? '').trim());
+    expect(await firstHeader()).toBe('seed');
+    await page.evaluate(() => (window as any).__hfUndo.editor['remount']()); // repaint every story from the session
+    expect(await firstHeader()).toBe('seed');
+  });
+
   test('the ribbon formats band text: bold applies inside the header story', async ({ page }) => {
     const xml = await page.evaluate(() => {
       const w = window as any;
