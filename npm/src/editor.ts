@@ -4215,9 +4215,11 @@ export class DocxEditor {
    * offsets, first to last; the last removal's result, or null when one could not be told. A picture takes no offset, so
    * its offset says only which of the pictures the session lists there it may be, and the order the session lists them
    * in is not theirs in the paragraph: each is tried, and the one is the one whose removal leaves the paragraph, as the
-   * session renders it, showing the pictures the page still shows, in order (issue #1906). Pictures that look alike can
-   * each do: then any one of them is the one only when the edit took out as many of them. Nothing else is guessed: the
-   * session's own refusal of one is reported, else that the picture could not be told.
+   * session renders it, showing the pictures the page still shows, in order and each at its offset (issue #1906); a
+   * page that shows one elsewhere than the session holds it has none that does. Pictures that look alike side by side
+   * can each do: then any one of them is the one only when the session would remove each of them and the edit took out
+   * as many of them. Nothing else is guessed: the session's own refusal of one is reported, else that the picture could
+   * not be told.
    */
   private removePictures(el: HTMLElement, fullId: string, removed: [Element, number][]): EditResultLite | null {
     const bridge = this.exports.DocxSessionBridge;
@@ -4235,19 +4237,28 @@ export class DocxEditor {
       && !(paged && picture.closest(PROMOTED_DRAWING_SELECTOR));
     // The head of a paragraph the page view splits shows the first of its pictures; the session renders them all.
     const split = el.dataset.docxSplitParagraph === "true";
+    // A picture as the paragraph shows it: what it shows, and where it stands in the text.
+    const placed = (picture: Element, offset: number) => JSON.stringify([pictureKey(picture), offset]);
     const shows = (id: string, want: string[]) => {
       const html = this.renderBlockHtml(id);
       if (html.charCodeAt(0) === 0x7b /* error object */) return false;
       const box = el.ownerDocument.createElement("template");
       box.innerHTML = `<div>${html}</div>`;
-      const now = livePictures(box.content.firstElementChild as HTMLElement).filter(counted).map(pictureKey);
+      const root = box.content.firstElementChild as HTMLElement;
+      const now = livePictures(root).filter(counted).map((picture) => placed(picture, elementOffset(root, picture)));
       return (split ? now.length >= want.length : now.length === want.length) && want.every((key, k) => key === now[k]);
     };
-    let shown = (committedPictures.get(el) ?? []).map(([picture]) => picture);
+    let shown = (committedPictures.get(el) ?? []).filter(([picture]) => counted(picture));
     let result: EditResultLite | null = null;
     for (const [k, [picture, at]] of removed.entries()) {
-      shown = shown.filter((other) => other !== picture);
-      const want = shown.filter(counted).map(pictureKey);
+      // The pictures beside it, alike and at its offset, that the page cannot tell it from.
+      const key = placed(picture, at);
+      const index = shown.findIndex(([other]) => other === picture);
+      let first = index, last = index;
+      while (first > 0 && placed(...shown[first - 1]) === key) first--;
+      while (index >= 0 && last < shown.length - 1 && placed(...shown[last + 1]) === key) last++;
+      shown = shown.filter(([other]) => other !== picture);
+      const want = shown.map(([other, offset]) => placed(other, offset));
       const candidates = images.filter((image) => image.anchorId === listed && image.span.start === at);
       let refusal: EditResultLite["error"] | undefined;
       let made: EditResultLite | null = null;
@@ -4264,10 +4275,11 @@ export class DocxEditor {
         if (fits) fit.push(image);
         else if (!tried.success) refusal = tried.error;
       }
-      // Pictures the page shows alike can still differ in the document (a link around one, a crop, a title), so of several
-      // that fit, one is removed only when the edit took out as many of them.
-      const alike = removed.slice(k).filter(([other, offset]) => offset === at && pictureKey(other) === pictureKey(picture)).length;
-      if (!(fit.length === 1 || (fit.length > 1 && fit.length <= alike))) {
+      // Pictures the page shows alike can still differ in the document (a link around one, a crop, a title, another
+      // author's insertion), so of several that fit, one is removed only when the edit took out as many of them; and one
+      // of them the session would not remove, so that fewer fit than look alike, may be the one the edit took.
+      const alike = removed.slice(k).filter(([other, offset]) => placed(other, offset) === key).length;
+      if (!(fit.length >= last - first + 1 && (fit.length === 1 || (fit.length > 1 && fit.length <= alike)))) {
         this.reportEditFailure((!fit.length && refusal) || { code: "image_not_found", anchorId: listed,
           message: "The editor could not tell which picture the edit removed, so the paragraph keeps it" });
         return null;
@@ -4911,6 +4923,11 @@ export class DocxEditor {
     const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
     let ok = true;
     let caretIndex = firstIndex, caretOffset = firstSpan.start + lines[0].length;
+    // A refusal is reported once the replacement is rolled back and the page shown again, so the host never sees what
+    // the steps before it made, the pending edits of the blocks (a picture taken out among them) included.
+    const outer = this.heldFailures;
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
     try {
       // (typing not yet committed in any of them goes in first, so the spans match the session)
       const ids = targets.map((t) => (t.fullId ? this.syncBlock(t.block, t.fullId) : undefined));
@@ -4954,6 +4971,7 @@ export class DocxEditor {
     } catch {
       ok = false;
     } finally {
+      this.heldFailures = outer;
       if (tx) {
         if (ok) bridge.CommitTransaction!(tx);
         else bridge.RollbackTransaction?.(tx);
@@ -4961,11 +4979,15 @@ export class DocxEditor {
     }
     this.extendedSelection = null;
     this.lastCrossBlockSelection = null;
-    // A merge or a split can change list numbering and border grouping: the whole flow again.
-    this.remount(ok ? caretIndex : firstIndex);
-    const target = this.editableList()[ok ? caretIndex : firstIndex];
-    if (target) placeCaretAtOffset(target, ok ? caretOffset : firstSpan.start);
-    if (ok && target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+    try {
+      // A merge or a split can change list numbering and border grouping: the whole flow again.
+      this.remount(ok ? caretIndex : firstIndex);
+      const target = this.editableList()[ok ? caretIndex : firstIndex];
+      if (target) placeCaretAtOffset(target, ok ? caretOffset : firstSpan.start);
+      if (ok && target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+    } finally {
+      for (const error of refused) this.reportEditFailure(error);
+    }
     return true;
   }
 

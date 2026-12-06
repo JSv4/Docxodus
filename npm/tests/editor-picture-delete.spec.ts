@@ -12,10 +12,11 @@ const PICTURE = Array.from(fs.readFileSync(path.join(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'TestFiles', 'img.png')));
 
 /** How the paragraph is built besides its pictures: the first picture as VML (`w:pict`), each picture a link to its own
- *  page, the paragraph a list item, the pictures floating, or only the first, placed on the page; and, for the pictures in the order they are inserted (the
- *  last offset first), their widths in points, text alternative and title. */
+ *  page, the paragraph a list item, the pictures floating, or only the first, placed on the page; the first picture
+ *  inserted before the author's tracking, so it is no part of their insertion; and, for the pictures in the order they
+ *  are inserted (the last offset first), their widths in points, text alternative and title. */
 interface Shape {
-  vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean;
+  vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean; untrackedFirst?: boolean;
   widths?: readonly number[]; altText?: string; titles?: readonly string[];
 }
 
@@ -96,13 +97,9 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
     const paragraph = (session: any) => Object.keys(session.project().anchorIndex).find((id) => /^(p|li):/.test(id))!;
     if (!blank.replaceText(paragraph(blank), text).success) throw new Error('replaceText');
     if (shape.list && !blank.applyListFormat(paragraph(blank), 'decimal').success) throw new Error('list');
-    const s = author
-      ? D.openTypedSession(blank.save(), JSON.stringify({ trackedChanges: 'render_inline', revisionAuthor: author }))
-      : blank;
-    const anchor = paragraph(s);
     // Last offset first, so the earlier offsets still hold.
     const order = [...pictures].sort((a, b) => b - a);
-    for (const [k, at] of order.entries()) {
+    const insert = (s: any, k: number, at: number) => {
       // Placed on the page, a floating picture is one the page view moves out of its paragraph.
       const placed = shape.placedFirst && k === order.length - 1 ? { placement: 'floating', floatingLayout: {
         horizontalRelativeFrom: 'page', horizontalOffsetEmu: 3657600, verticalRelativeFrom: 'page', verticalOffsetEmu: 2743200,
@@ -110,10 +107,15 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
       const placement = shape.floating ? { placement: 'floating' } : placed;
       const width = shape.widths?.[k] ?? 20;
       const about = { ...(shape.altText ? { altText: shape.altText } : {}), ...(shape.titles ? { title: shape.titles[k] } : {}) };
-      if (!s.insertImage(anchor, at, new Uint8Array(png), { widthPoints: width, heightPoints: width, ...placement, ...about }).success) {
+      if (!s.insertImage(paragraph(s), at, new Uint8Array(png), { widthPoints: width, heightPoints: width, ...placement, ...about }).success) {
         throw new Error('insertImage');
       }
-    }
+    };
+    if (shape.untrackedFirst) insert(blank, 0, order[0]);
+    const s = author
+      ? D.openTypedSession(blank.save(), JSON.stringify({ trackedChanges: 'render_inline', revisionAuthor: author }))
+      : blank;
+    for (const [k, at] of order.entries()) if (!(shape.untrackedFirst && k === 0)) insert(s, k, at);
     const bytes = s.save();
     s.close();
     if (s !== blank) blank.close();
@@ -245,6 +247,32 @@ test('a picture the session will not remove stays, on the page and in the docume
   expect(await page.evaluate(() => (window as any).shownWhenTold)).toEqual([1]);
 });
 
+// Review of issue #1906: of two pictures side by side, one inside another author's tracked insertion, the session refuses
+// to remove that one. Alike, the page cannot tell which of them a key took, so neither goes; told apart by their size, the
+// other one is removed.
+for (const [alike, take] of [[true, 'theirs'], [false, 'theirs'], [false, 'ours']] as const) {
+  test(`of two pictures${alike ? ' alike' : ''}, one inserted by another author, Backspace after ${take} ${take === 'theirs' ? 'keeps both' : 'removes ours'}`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  tail', [5, 5], { trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' },
+      'A. Counsel', { untrackedFirst: true, altText: 'Logo', widths: alike ? [20, 20] : [20, 40] });
+    const before = (await saved(page)).content;
+    const index = await page.evaluate((theirs) => Array.from(((window as any).block() as HTMLElement).querySelectorAll('img'))
+      .filter((img) => !img.closest('del')).findIndex((img) => !!img.closest('ins') === theirs), take === 'theirs');
+    await caretBeside(page, index, 'after');
+    await page.keyboard.press('Backspace');
+
+    const doc = await saved(page);
+    if (take === 'theirs') {
+      expect(doc.content).toBe(before);
+      expect(doc.failures).toEqual([expect.objectContaining(alike ? { code: 'image_not_found' }
+        : { message: expect.stringContaining("another author's tracked insertion") })]);
+    } else {
+      // Ours is Picture 1, inserted first; tracked, its removal is a deletion.
+      expect(doc.content).toBe(before.replace('[Picture 1]', '[-Picture 1]'));
+      expect(doc.failures).toEqual([]);
+    }
+  });
+}
+
 test('text typed beside the only picture of a paragraph is saved with the picture, not over it', async ({ page }) => {
   await openWithPictures(page, '', [0]);
   await caretBeside(page, 0, 'after');
@@ -270,10 +298,25 @@ for (const index of [0, 1]) {
   });
 }
 
+// Control for the review of issue #1906: pictures alike with text between them are each told by where they stand.
+for (const index of [0, 1]) {
+  test(`of two pictures alike with text between them, Backspace removes the ${index ? 'second' : 'first'}`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  mid  tail', [5, 10], {}, undefined, { altText: 'Logo' });
+    await caretBeside(page, index, 'after');
+    await page.keyboard.press('Backspace');
+
+    // Picture 1, at the last offset, is inserted first.
+    expect(await saved(page)).toMatchObject({ content: index ? 'Lead [Picture 2] mid  tail' : 'Lead  mid [Picture 1] tail', failures: [] });
+  });
+}
+
 // A list item is re-baselined after a commit, not rendered again, so where its pictures sit on the page can differ from
-// the session after an edit that moved text past one. A picture removed then is not one the session puts elsewhere.
-test('a picture the session holds elsewhere than the page shows it is not taken for another', async ({ page }) => {
-  await openWithPictures(page, 'ac', [1, 2], {}, undefined, { list: true });
+// the session after an edit that moved text past one. A picture removed then is not one the session puts elsewhere, even
+// when the two look alike (review of issue #1906): the page shows `a[2]b[1]c` and the session holds `ab[2]c[1]`, so the
+// session's picture at the page's second picture's offset is Picture 2. (Picture 1, at the last offset, is inserted first.)
+for (const altText of [undefined, 'Logo']) {
+  test(`a picture the session holds elsewhere than the page shows it is not taken for another${altText ? ' alike' : ''}`, async ({ page }) => {
+  await openWithPictures(page, 'ac', [1, 2], {}, undefined, { list: true, altText });
   await caretBeside(page, 0, 'after');
   await page.keyboard.type('b');
   await page.keyboard.press('Delete');
@@ -284,11 +327,12 @@ test('a picture the session holds elsewhere than the page shows it is not taken 
   await page.keyboard.press('Backspace');
 
   const doc = await saved(page);
-  // Either the picture the key took is the one gone, or the edit is refused: never the other picture.
-  expect(doc.content).not.toBe(drifted.replace('[Picture 1]', ''));
+  // Either the picture the key took, Picture 1, is the one gone, or the edit is refused: never the other picture.
+  expect(doc.content).not.toBe(drifted.replace('[Picture 2]', ''));
   if (doc.failures.length) expect(doc.content).toBe(drifted);
-  else expect(doc.content).toBe(drifted.replace('[Picture 2]', ''));
-});
+  else expect(doc.content).toBe(drifted.replace('[Picture 1]', ''));
+  });
+}
 
 // A paragraph showing only a floating picture renders a placeholder space the session does not hold.
 test('text typed after the placeholder of a paragraph showing only a floating picture is saved, with the picture', async ({ page }) => {
@@ -542,3 +586,54 @@ for (const spans of [1, 2]) {
     expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, shown: 1 }]);
   });
 }
+
+// Review of issue #1906: a selection across paragraphs commits each paragraph's pending edit, a picture the key took
+// among them, inside the replacement's one undo step. A step of it the session refuses is reported once the step is
+// rolled back and the paragraphs shown again, so a host saving then sees the picture back.
+test('a refused edit across paragraphs, one of which had a picture taken out, is reported once the picture is back', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(({ png }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const first = () => Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    if (!s.replaceText(first(), 'Lead  tail').success) throw new Error('replaceText');
+    if (!s.insertParagraph(first(), 'after', 'Second').success) throw new Error('insertParagraph');
+    if (!s.insertImage(first(), 5, new Uint8Array(png), { widthPoints: 20, heightPoints: 20 }).success) throw new Error('insertImage');
+    const bytes = s.save();
+    s.close();
+    // The session refuses to join the paragraphs, as it would two it cannot join.
+    const bridge = Object.create(D.DocxSessionBridge);
+    bridge.MergeParagraphs = () => JSON.stringify({ success: false, error: { code: 'refused_for_test', message: 'Refused for the test' } });
+    const exports = Object.create(D);
+    exports.DocxSessionBridge = bridge;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.seen = [];
+    w.editor = D.DocxEditor.open(container, bytes, exports, {
+      onEditFailed: (e: { code?: string }) => {
+        const check = D.openTypedSession(w.editor.save());
+        try {
+          w.seen.push({ code: e.code, pictures: check.listImages().length, shown: container.querySelectorAll('[data-anchor] img').length });
+        } finally { check.close(); }
+      },
+    });
+    w.block = () => container.querySelector('[data-anchor][contenteditable="true"]');
+  }, { png: PICTURE });
+  await caretBeside(page, 0, 'after');
+  await page.keyboard.press('Backspace');
+  // From "Le|ad" into "Sec|ond".
+  await page.evaluate(() => {
+    const [one, two] = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
+    const text = (block: HTMLElement) => document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(text(one), 2);
+    range.setEnd(text(two), 3);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.press('Delete');
+
+  expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, shown: 1 }]);
+});
