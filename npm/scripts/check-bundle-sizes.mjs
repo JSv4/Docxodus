@@ -197,13 +197,15 @@ const budgetsKiB = {
   // then shows, and text typed beside a picture kept with it (#1906), with its four review rounds (pictures told apart
   // by size and look-alikes refused unless all go, page view's floating pictures, pictures kept from a drag, a split
   // paragraph's head compared with the pictures on its later pages), add 1121/1139/1107 gzip bytes over main 9373dd27:
-  // 169.258/169.336/148.134 KiB. Raised the same way.
+  // 169.258/169.336/148.134 KiB, and its fifth (a paragraph whose floating picture the page view placed on the page
+  // redrawn with the page) adds 22/24/21: 169.279/169.359/148.154 KiB, and its sixth (a link holding a picture kept from
+  // a drag) 16/10/8: 169.295/169.369/148.162 KiB. Raised the same way.
   // The editor's field follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's
-  // caret break, a typed space after a field, hidden text kept off the page in every block) add 635/632/625 gzip
-  // bytes: 169.878/169.953/148.744 KiB. Raised the same way.
+  // caret break, a typed space after a field, hidden text kept off the page in every block) add 629/626/629 gzip
+  // bytes: 169.909/169.980/148.776 KiB. Raised the same way.
   // A link built from a merged address edited in place (#1899: its hidden code markers kept through any edit that takes
   // them, Backspace, Delete and Enter acting past them, a selection across paragraphs replaced around them or taking the
-  // field whole, an IME composition beside them) adds 825/810/845 gzip bytes: 170.684/170.744/149.569 KiB. Raised the
+  // field whole, an IME composition beside them) adds 828/818/845 gzip bytes: 170.718/170.779/149.602 KiB. Raised the
   // same way.
   'embed.bundle.js': 170.8,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
@@ -238,7 +240,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above).
   // A link built from a merged address edited in place (#1899, above).
-  'embed.iife.js': 170.8,
+  'embed.iife.js': 170.9,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
