@@ -6739,20 +6739,28 @@ export class DocxEditor {
    * as remount.
    */
   private reconcile(focusIndex = -1, caretAtEnd = false): void {
-    if (!this.canReconcile()) {
-      this.remount(focusIndex, caretAtEnd);
-      return;
-    }
+    // Where the caret is, when an editor block holds it: a repaint that rebuilds that block gives it back (a keyboard
+    // Ctrl+Z), so the next key still reaches the editor.
     const active = this.activeBlock;
     const caret = active && active.ownerDocument.activeElement === active ? caretOffsetIn(active) ?? 0 : null;
+    const caretIndex = active && caret !== null && focusIndex < 0 ? this.editableList().indexOf(active) : -1;
+    const remount = (): void => {
+      // A remount rebuilds every block under new unids, so the caret goes back by position.
+      this.remount(caretIndex >= 0 ? caretIndex : focusIndex, caretAtEnd);
+      if (caretIndex >= 0 && this.activeBlock) placeCaretAtOffset(this.activeBlock, caret ?? 0);
+    };
+    if (!this.canReconcile()) {
+      remount();
+      return;
+    }
     try {
       if (!this.reconcileCore()) {
-        this.remount(focusIndex, caretAtEnd);
+        remount();
         return;
       }
     } catch (err) {
       this.lastReconcileFallback = `threw: ${err instanceof Error ? err.message : String(err)}`;
-      this.remount(focusIndex, caretAtEnd);
+      remount();
       return;
     }
     if (focusIndex >= 0) {
@@ -6764,8 +6772,8 @@ export class DocxEditor {
       }
     } else if (active && !active.isConnected && this.activeBlock === active) {
       // A substitution re-rendered the unit holding the active block (a table around the active cell): point the ribbon at
-      // its replacement, found by the unid it keeps across edits and undo, and give it back the caret if it had it (a
-      // keyboard Ctrl+Z), so the next key still reaches the editor. Focus elsewhere (a ribbon button) stays there.
+      // its replacement, found by the unid it keeps across edits and undo, and give it back the caret if it had it.
+      // Focus elsewhere (a ribbon button) stays there.
       const unid = active.getAttribute("data-anchor");
       const live = unid
         ? this.editRoot.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(unid)}"][contenteditable="true"]`)

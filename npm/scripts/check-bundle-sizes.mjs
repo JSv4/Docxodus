@@ -190,9 +190,9 @@ const budgetsKiB = {
   // Clearing render signatures of an edited block and its signed ancestors, so undo repaints a table cell or
   // note (#1893), adds about 133/153/122 gzip bytes over that: 167.888/167.938/146.755 KiB for embed/IIFE/editor. Raise the
   // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  // Undo and Redo committing the focused paragraph's pending typing first, and the active block found again after a
-  // repaint replaces its table (#1893, its review), add about 116/126/123 gzip bytes: 168.001/168.061/146.875 KiB.
-  // Raised the same way.
+  // Undo and Redo committing the focused paragraph's pending typing first, the active block found again after a repaint
+  // replaces its table, and the caret kept through an undo's remount in page view (#1893, its review) add about
+  // 154/168/167 gzip bytes: 168.038/168.102/146.918 KiB. Raised the same way.
   'embed.bundle.js': 168.1,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.

@@ -174,6 +174,31 @@ test.describe('DocxEditor — incremental structural reconcile', () => {
       .toEqual(['AAA', 'BBB']);
   });
 
+  // Page view repaints an undo with a full remount, which rebuilds every block: the caret goes back to the paragraph it was
+  // in, so the next key still reaches the editor.
+  test('page view: the caret stays in its paragraph through keyboard Ctrl+Z, so a second Ctrl+Z still undoes', async ({ page }) => {
+    await page.evaluate(() => {
+      const D = (window as any).Docxodus;
+      const container = document.createElement('div');
+      container.id = 'reconcile-host';
+      document.body.appendChild(container);
+      const editor = D.DocxEditor.open(container, D.DocxSessionBridge.CreateBlankDocx(), D, { paginated: true });
+      (window as any).__rec = { editor, container };
+    });
+    await page.locator('#reconcile-host p[data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.type('one');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('two');
+    const texts = () => page.evaluate(() =>
+      ((window as any).__rec.editor['editableList']() as HTMLElement[]).map((p) => (p.textContent ?? '').trim()));
+    await page.keyboard.press('Control+z');
+    expect(await texts()).toEqual(['one', '']);
+    expect(await page.evaluate(() =>
+      ((window as any).__rec.editor['editableList']() as HTMLElement[]).indexOf(document.activeElement as HTMLElement))).toBe(1);
+    await page.keyboard.press('Control+z');
+    expect(await texts()).not.toEqual(['one', '']);
+  });
+
   // The undo re-renders the table around the active cell; the ribbon keeps its focus, and its next command acts on the
   // cell on screen.
   test('a ribbon command after an undo that re-rendered the active cell\'s table formats the cell on screen', async ({ page }) => {
