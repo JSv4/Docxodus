@@ -1658,20 +1658,29 @@ test('a refused part of an edit on both sides of an atom is reported after the o
   expect(await page.evaluate(() => (window as any).seen)).toEqual(['Lead 1First tail']);
 });
 
-// Issue #1886, second review on main (control): Backspace after a footnote citation just after an atom is held by the
-// guard that keeps note citations, so it does not take the field on the citation's far side.
+// Issue #1886, second review on main: a footnote citation between the caret and an atom stands between them as an
+// image does, so Backspace after the citation does not take the field on its far side.
 test('Backspace after a footnote citation just after an atom keeps the field', async ({ page }) => {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  await page.evaluate((content) => {
+  await page.evaluate(({ content, at }) => {
     const w = window as any;
     const D = w.Docxodus;
     const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
     const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
     const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
     if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replaceXml');
-    const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
-    if (!s.insertFootnote(id, 'Lead 7'.length, 'A note.').success) throw new Error('insertFootnote');
+    let id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+    // The citation goes in before the field, then its run moves to just after the field's end.
+    if (!s.insertFootnote(id, at, 'A note.').success) throw new Error('insertFootnote');
+    id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+    const doc = new DOMParser().parseFromString(s.raw.getXml(id), 'application/xml');
+    const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const citation = doc.getElementsByTagNameNS(W, 'footnoteReference')[0].parentNode as Element;
+    const ends = Array.from(doc.getElementsByTagNameNS(W, 'fldChar')).filter((c) => c.getAttributeNS(W, 'fldCharType') === 'end');
+    citation.remove();
+    (ends[ends.length - 1].parentNode as Element).after(citation);
+    if (!s.raw.replaceXml(id, new XMLSerializer().serializeToString(doc)).success) throw new Error('move citation');
     const bytes = s.save();
     s.close();
     const container = document.createElement('div');
@@ -1679,11 +1688,19 @@ test('Backspace after a footnote citation just after an atom keeps the field', a
     w.failures = [];
     w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
     w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
-  }, run('Lead ') + field(code(' PAGE '), run('7')) + run(' tail'));
-  expect(await page.evaluate(() => (window as any).block().querySelectorAll('a.footnote-ref').length)).toBe(1);
+  }, { content: paragraph(fields[0].xml, 'apart'), at: 'Lead'.length });
+  // The citation follows the atom, outside it.
+  expect(await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const atom = block.querySelector('[data-field="atom"]'), citation = block.querySelector('a.footnote-ref');
+    return !!atom && !!citation && !atom.contains(citation)
+      && !!(atom.compareDocumentPosition(citation!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })).toBe(true);
   await caret(page, 'after');
   await page.keyboard.press('Backspace');
-  expect(await fieldCount(page)).toBe(1);
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field="atom"]').length)).toBe(1);
+  expect((await saved(page)).failures).toEqual([]);
+  expect(await fieldCount(page)).toBe(2);
 });
 
 // Issue #1886, second review on main: an edit over a selected atom the browser makes whatever a script does (a spelling

@@ -1010,6 +1010,8 @@ function fieldBesideCaret(block: HTMLElement, backward: boolean): HTMLElement | 
       gap.setEndBefore(box);
     }
     const between = gap.cloneContents();
+    // A note's citation is chrome that shows: like an image, it stands between the caret and the atom.
+    if (between.querySelector("a.footnote-ref, a.endnote-ref, " + NOTE_NUMBER_SELECTOR)) return false;
     between.querySelectorAll(GENERATED_CHROME_SELECTOR).forEach((chrome) => chrome.remove());
     return !stripBidi(between.textContent ?? "") && !between.querySelector(STEP_BLOCKER_SELECTOR);
   });
