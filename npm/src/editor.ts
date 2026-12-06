@@ -953,6 +953,191 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
 
+/** The box a field atom occupies: the atom, or a link holding nothing else (a link built from a merged address). */
+function atomBox(block: HTMLElement, atom: HTMLElement): HTMLElement {
+  const link = atom.parentElement?.closest<HTMLElement>("a[href]");
+  return link && block.contains(link) && link.textContent === atom.textContent ? link : atom;
+}
+
+/**
+ * Backspace just after, or Delete just before, a field atom takes that atom and nothing else (issue #1886). The
+ * browser's own deletion beside a non-editable box can take the boxes after it and the text beyond them, even with the
+ * box alone selected, or, in a right-to-left paragraph, only the invisible direction mark the converter writes beside a
+ * field. So the atom's box goes as a tab's does (see `deleteAdjacentWhitespaceAtom`): removed, the caret where it was.
+ */
+function deleteAdjacentFieldAtom(block: HTMLElement, ev: InputEvent): void {
+  const backward = ev.inputType === "deleteContentBackward" || ev.inputType === "deleteWordBackward";
+  const forward = ev.inputType === "deleteContentForward" || ev.inputType === "deleteWordForward";
+  if (ev.defaultPrevented || (!backward && !forward)) return;
+  const atom = fieldBesideCaret(block, backward);
+  if (!atom) return;
+  ev.preventDefault();
+  const box = atomBox(block, atom);
+  // The caret goes where the box was: an image beside it takes no offset, so an offset could put the caret past it.
+  const where = block.ownerDocument.createRange();
+  where.setStartBefore(box);
+  box.remove();
+  collapseTo(block, where);
+  block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+}
+
+/** Put the caret at `range`'s start; the selection gets a copy, so `range` does not follow the caret. */
+function collapseTo(block: HTMLElement, range: Range): void {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range.cloneRange());
+  selection?.collapseToStart();
+}
+
+/** The field atom just before (`backward`) or just after the collapsed caret, with nothing between them that shows or
+ *  takes the key: an image beside an atom takes no offset, so the offsets alone would name the atom past it. */
+function fieldBesideCaret(block: HTMLElement, backward: boolean): HTMLElement | undefined {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const caret = caretOffsetIn(block);
+  if (!selection?.isCollapsed || !selection.rangeCount || caret === null) return undefined;
+  const at = selection.getRangeAt(0);
+  return liveFields(block).find((field) => {
+    const from = fieldOffset(block, field), n = stripBidi(fieldText(field)).length;
+    if (n === 0 || (backward ? from + n !== caret : from !== caret)) return false;
+    const box = atomBox(block, field), gap = block.ownerDocument.createRange();
+    if (backward) {
+      if (at.comparePoint(box, 0) >= 0) return false;
+      gap.setStartAfter(box);
+      gap.setEnd(at.startContainer, at.startOffset);
+    } else {
+      if (at.comparePoint(box, 0) < 0) return false;
+      gap.setStart(at.startContainer, at.startOffset);
+      gap.setEndBefore(box);
+    }
+    const between = gap.cloneContents();
+    // A note's citation is chrome that shows: like an image, it stands between the caret and the atom.
+    if (between.querySelector("a.footnote-ref, a.endnote-ref, " + NOTE_NUMBER_SELECTOR)) return false;
+    between.querySelectorAll(GENERATED_CHROME_SELECTOR).forEach((chrome) => chrome.remove());
+    return !stripBidi(between.textContent ?? "") && !between.querySelector(STEP_BLOCKER_SELECTOR);
+  });
+}
+
+/** A click inside a field atom puts the caret beside it, on the side clicked, and a double click selects it (issue
+ *  #1886). With the caret inside the non-editable atom, typing went nowhere. */
+function keepCaretBesideFields(ev: MouseEvent): void {
+  const block = ev.currentTarget as HTMLElement;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.rangeCount) return;
+  let atom = fieldOf(selection.anchorNode);
+  while (atom?.parentElement?.closest("[data-field]")) atom = fieldOf(atom.parentElement);
+  if (!atom || !block.contains(atom) || !atom.contains(selection.focusNode)) return;
+  const box = atomBox(block, atom);
+  if (ev.detail >= 2) {
+    const range = block.ownerDocument.createRange();
+    range.selectNode(box);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return;
+  }
+  const rect = box.getBoundingClientRect();
+  const rtl = block.ownerDocument.defaultView!.getComputedStyle(box).direction === "rtl";
+  const after = (ev.clientX > rect.left + rect.width / 2) !== rtl;
+  const parent = box.parentNode!;
+  selection.collapse(parent, Array.prototype.indexOf.call(parent.childNodes, box) + (after ? 1 : 0));
+}
+
+/** Take a selection holding a field atom by script, each atom's whole box with it, and put the caret where the
+ *  selection began, as `deleteAdjacentFieldAtom` takes an atom: what was taken and where, or null, changing nothing, when
+ *  the selection is collapsed or holds no atom. */
+function takeSelectionHoldingFields(block: HTMLElement): { taken: DocumentFragment; at: Range } | null {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+  // Only a selection within the block: one reaching other paragraphs is theirs too, and only this block commits.
+  const boxes = range && !range.collapsed && block.contains(range.startContainer) && block.contains(range.endContainer)
+    ? liveFields(block).filter((field) => range.intersectsNode(field)).map((field) => atomBox(block, field)) : [];
+  if (!range || boxes.length === 0) return null;
+  // An end inside an atom's box takes the whole box.
+  for (const box of boxes) {
+    if (box.contains(range.startContainer)) range.setStartBefore(box);
+    if (box.contains(range.endContainer)) range.setEndAfter(box);
+  }
+  const taken = range.extractContents();
+  // A link built around an atom goes with it.
+  for (const box of boxes) if (box.isConnected && !box.textContent) box.remove();
+  // The caret goes where the selection began, on its side of a shown deletion or an image there.
+  collapseTo(block, range);
+  return { taken, at: range };
+}
+
+/**
+ * ArrowRight over a link built around an atom stops inside the link, past the atom, where the page shows the caret just
+ * after the link, and Shift+ArrowRight from there selects nothing but the link's edge; the browser's own typing over
+ * that selection inserted nothing (issue #1886). A selection that holds nothing, with one end inside such a link, is
+ * collapsed to its other end, outside the link; false, changing nothing, for any other selection.
+ */
+function collapseEmptySelectionAtAtomLink(block: HTMLElement): boolean {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!selection || !range || range.collapsed || !block.contains(range.startContainer) || !block.contains(range.endContainer)) {
+    return false;
+  }
+  const contents = range.cloneContents();
+  contents.querySelectorAll(GENERATED_CHROME_SELECTOR).forEach((chrome) => chrome.remove());
+  if (stripBidi(contents.textContent ?? "") || contents.querySelector(STEP_BLOCKER_SELECTOR)) return false;
+  const atomLink = (node: Node): boolean => {
+    const link = (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest<HTMLElement>("a[href]");
+    const atom = link && block.contains(link) ? link.querySelector<HTMLElement>("[data-field]") : null;
+    return !!atom && atomBox(block, atom) === link;
+  };
+  const endInLink = atomLink(range.endContainer);
+  if (!endInLink && !atomLink(range.startContainer)) return false;
+  if (endInLink) selection.collapse(range.startContainer, range.startOffset);
+  else selection.collapse(range.endContainer, range.endOffset);
+  return true;
+}
+
+/** What a composition over a selection holding field atoms took, until the composition ends. */
+const composedOver = new WeakMap<HTMLElement, { taken: DocumentFragment; at: Range }>();
+
+/** An IME composition over a selection holding a field atom composed nothing (issue #1886): the browser does not
+ *  compose over a non-editable box. The selection goes first, so the composition starts at a caret; a composition
+ *  cancelled, committing no text, puts it back (`restoreCancelledComposition`). */
+function composeBesideFields(ev: CompositionEvent): void {
+  const block = ev.currentTarget as HTMLElement;
+  composedOver.delete(block);
+  if (collapseEmptySelectionAtAtomLink(block)) return;
+  const taken = takeSelectionHoldingFields(block);
+  if (taken) composedOver.set(block, taken);
+}
+
+/** A composition that ends committing no text leaves what `composeBesideFields` took where it was, selected. */
+function restoreCancelledComposition(ev: CompositionEvent): void {
+  const block = ev.currentTarget as HTMLElement;
+  const taken = composedOver.get(block);
+  composedOver.delete(block);
+  if (!taken || ev.data) return;
+  const { taken: content, at } = taken;
+  at.collapse(true);
+  at.insertNode(content);
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(at);
+}
+
+/** Typing, pasting, cutting or deleting over a selection holding a field atom is done by script (issue #1886): with a
+ *  link built around an atom on each side of the selection, the browser's own edit took everything after the selection
+ *  in the paragraph and inserted nothing. The selection is taken, then the typed or pasted text, the clipboard's plain
+ *  text as `pasteFieldsAsShown` inserts it, goes in at the caret. */
+function editSelectionHoldingFields(block: HTMLElement, ev: InputEvent): void {
+  // An edit the browser makes whatever a script does (a spelling correction) is left to it: done by script too, it
+  // would be made twice.
+  if (ev.defaultPrevented || ev.isComposing || !ev.cancelable) return;
+  const typed = ev.inputType === "insertText" || ev.inputType === "insertReplacementText"
+    || ev.inputType === "insertFromPaste";
+  if (!typed && !ev.inputType.startsWith("delete")) return;
+  const text = typed ? ev.data ?? ev.dataTransfer?.getData("text/plain") ?? "" : "";
+  if (typed && !text) return;
+  if (!(typed && collapseEmptySelectionAtAtomLink(block)) && !takeSelectionHoldingFields(block)) return;
+  ev.preventDefault();
+  if (typed) block.ownerDocument.execCommand("insertText", false, text);
+  else block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
+}
+
 /**
  * A rendered field — PAGE / NUMPAGES in a running story, stamped `[data-field]` by the editor
  * render profile. Fields are ATOMIC for editing (`contenteditable=false`, the caret lands on
@@ -1054,6 +1239,19 @@ function pasteFieldsAsShown(ev: InputEvent): void {
   document.execCommand("insertText", false, data.getData("text/plain"));
 }
 
+/** A selection holding a field atom is not dragged (issue #1886). The browser would drop the atom as the text it
+ *  shows, a copy that is no field, and the field would be left where it was or rewritten as text. Cut and paste
+ *  moves the text a field shows. */
+function keepFieldsFromDrag(ev: DragEvent): void {
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  const block = ev.currentTarget as HTMLElement;
+  // A link holding an atom (a link built from a merged address) is dragged by itself, selected or not.
+  const source = ev.target instanceof Element ? ev.target : (ev.target as Node | null)?.parentElement ?? null;
+  if (source?.closest("[data-field]") || source?.closest("a[href]")?.querySelector("[data-field]")
+    || (range && !range.collapsed && liveFields(block).some((field) => range.intersectsNode(field)))) ev.preventDefault();
+}
+
 /** Each field atom of a block, with where its counted text lies in the block's committed text, as [atom, offset,
  *  length]. Kept off the DOM, so the block's markup is only the render's (an in-place image repaint compares it). */
 const committedFields = new WeakMap<HTMLElement, [HTMLElement, number, number][]>();
@@ -1101,13 +1299,15 @@ const fieldKey = (field: HTMLElement): string =>
  * The recorded fields (`committed`, with `old` the text they were recorded in) that the edit left in `el`, whose text is
  * now `next`. Chromium sometimes swaps an atom's element for a copy of it during a key press that changes nothing, so an
  * atom is not told by its element alone (issue #1887). A recorded field is still there when its element is, else when an
- * element no recorded field accounts for has its kind, type and counted text and sits where the text before it or after
- * it is as it was: the edit is one span of the text, and a field it leaves alone is not in it. Nothing in the editor makes
- * a field (a paste is the clipboard's text), so such an element is a copy of a recorded one. Of several recorded
- * fields that are alike, the position picks the one the copy is, and the others are the ones the edit removed.
+ * element no recorded field accounts for has its kind, type and counted text. Nothing in the editor makes a field (a
+ * paste is the clipboard's text), so such an element is a copy of a recorded one: of the only recorded field alike it
+ * that is gone, when it is the only such copy. Of several, the position picks the one a copy is, where the text before
+ * it or after it is as it was, and the others are the ones the edit removed. With edits on both sides of each, alike
+ * copies are not told apart, and those fields count as removed.
  */
-function survivingFields(el: HTMLElement, committed: [HTMLElement, number, number][], old: string, next: string): Set<HTMLElement> {
-  const alive = new Set(committed.map(([field]) => field).filter((field) => el.contains(field)));
+function survivingFields(el: HTMLElement, committed: [HTMLElement, number, number][], old: string, next: string):
+  Map<HTMLElement, HTMLElement> {
+  const alive = new Map(committed.map(([field]) => [field, field] as const).filter(([field]) => el.contains(field)));
   const copies = liveFields(el).filter((field) => !alive.has(field));
   for (const [field, at, n] of committed) {
     if (alive.has(field)) continue;
@@ -1116,12 +1316,59 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
       const to = fieldOffset(el, copy);
       return old.slice(0, at) === next.slice(0, to) || old.slice(at + n) === next.slice(to + n);
     };
-    const copy = copies.find((candidate) => fieldKey(candidate) === key && asItWas(candidate));
+    const alike = copies.filter((candidate) => fieldKey(candidate) === key);
+    const gone = committed.filter(([other]) => !alive.has(other) && fieldKey(other) === key);
+    const copy = alike.length === 1 && gone.length === 1 ? alike[0] : alike.find(asItWas);
     if (!copy) continue;
-    alive.add(field);
+    alive.set(field, copy);
     copies.splice(copies.indexOf(copy), 1);
   }
   return alive;
+}
+
+/**
+ * The edit that turned `old`, the committed text of `el`, into `next`, as [start, length, text] spans of `old` in
+ * ascending order (issue #1886). Each field atom the edit left (`alive`, recorded field to its element now) divides both
+ * texts, and each part between atoms that changed is one span, from its first changed character to its last, covering
+ * whole every atom the edit took out of it. Diffed as one span, edits on both sides of an atom would cover it and
+ * rewrite the field as plain text, its hidden code with it, and literal text alike an atom's counted text could be
+ * matched with the atom instead of itself. Null when no atom is left, or the atoms left are not where their recorded
+ * order and text put them in `next`.
+ */
+function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLElement, number, number][],
+  alive: Map<HTMLElement, HTMLElement>): [number, number, string][] | null {
+  const kept = committed.filter(([field]) => alive.has(field)).sort((a, b) => a[1] - b[1]);
+  if (!kept.length) return null;
+  const spans: [number, number, string][] = [];
+  let from = 0, to = 0;
+  for (const part of [...kept.map(([field, at, n]) => [at, fieldOffset(el, alive.get(field)!), n]), [old.length, next.length, 0]]) {
+    const [at, now, n] = part;
+    if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
+    const was = old.slice(from, at), is = next.slice(to, now);
+    const gone = committed.filter(([field, start, length]) => !alive.has(field) && start >= from && start + length <= at);
+    const first = Math.min(was.length, ...gone.map(([, start]) => start - from));
+    const last = Math.max(0, ...gone.map(([, start, length]) => start + length - from));
+    let p = 0;
+    while (p < Math.min(was.length, is.length) && p < first && was[p] === is[p]) p++;
+    let s = 0;
+    while (s < Math.min(was.length, is.length) - p && s < was.length - last
+      && was[was.length - 1 - s] === is[is.length - 1 - s]) s++;
+    [p, s] = wholeCharacters(was, is, p, s);
+    if (gone.length || p + s < Math.max(was.length, is.length)) spans.push([from + p, was.length - p - s, is.slice(p, is.length - s)]);
+    from = at + n;
+    to = now + n;
+  }
+  return spans;
+}
+
+/** A common prefix of `p` and suffix of `s` characters of two texts, shortened so neither cuts a character written as two
+ *  UTF-16 units (an emoji): the engine takes no edit that starts or ends inside one. */
+function wholeCharacters(was: string, is: string, p: number, s: number): [number, number] {
+  const splits = (text: string, at: number) => at > 0 && at < text.length
+    && /[\uD800-\uDBFF]/.test(text[at - 1]) && /[\uDC00-\uDFFF]/.test(text[at]);
+  while (p > 0 && (splits(was, p) || splits(is, p))) p--;
+  while (s > 0 && (splits(was, was.length - s) || splits(is, is.length - s))) s--;
+  return [p, s];
 }
 
 /** True if `node` is, or is inside, generated chrome (not editable content). */
@@ -1665,6 +1912,8 @@ export class DocxEditor {
   private editRoot: HTMLElement;
   /** The most recently focused editable block — the target for ribbon/format commands. */
   private activeBlock: HTMLElement | null = null;
+  /** Failures a multi-span commit holds until its batch is rolled back (see `commitTextChange`). */
+  private heldFailures: EditResultLite["error"][] | null = null;
   private closed = false;
   /**
    * Re-entrancy guard for node replacement. Replacing a contenteditable block that still holds
@@ -3305,11 +3554,17 @@ export class DocxEditor {
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
     el.addEventListener("input", (ev) => noteTypedSpace(el, ev));
     el.addEventListener("beforeinput", (ev) => {
+      editSelectionHoldingFields(el, ev as InputEvent);
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
+      deleteAdjacentFieldAtom(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
+    el.addEventListener("dragstart", keepFieldsFromDrag);
+    el.addEventListener("mouseup", keepCaretBesideFields);
+    el.addEventListener("compositionstart", composeBesideFields);
+    el.addEventListener("compositionend", restoreCancelledComposition);
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
     // anchor its caller already stamped) so the band chrome can still address it.
     const stamped = el.getAttribute("data-hf-anchor");
@@ -3777,21 +4032,22 @@ export class DocxEditor {
       );
     }
 
-    // Field atoms, where the committed text has them (issue #1875). The caret is never inside one. An atom the edit
-    // took out goes whole: the diff is bounded to cover it, so no character of its counted text is matched with the same
-    // character beside it or typed in its place. An edit the diff puts partly inside an atom still there is text typed
-    // or deleted beside it: it moves to the atom's edge where it gives the same text, covers every atom taken out and
-    // touches no atom still there; else it widens to cover the atom.
-    const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
-    const minLen = Math.min(old.length, next.length);
-    let p = 0;
-    while (p < minLen && p < first && old[p] === next[p]) p++;
-    let s = 0;
-    while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
-
-    let start = p;
-    let len = old.length - p - s;
-    let middle = next.slice(p, next.length - s);
+    // The edit as spans of the committed text, each to be replaced by text of `next`: one per part between the field
+    // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
+    // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
+    // character of its counted text is matched with the same character beside it or typed in its place.
+    let spans = editSpans(el, old, next, fields, alive);
+    if (!spans) {
+      const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
+      const minLen = Math.min(old.length, next.length);
+      let p = 0;
+      while (p < minLen && p < first && old[p] === next[p]) p++;
+      let s = 0;
+      while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+      [p, s] = wholeCharacters(old, next, p, s);
+      spans = [[p, old.length - p - s, next.slice(p, next.length - s)]];
+    }
+    if (!spans.length) return null;
 
     // A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
     // (issue #1887). The session's own text says whether it is there. Text typed after the placeholder replaces it as far
@@ -3800,16 +4056,63 @@ export class DocxEditor {
     const end = old.length - 1;
     const padded = fields.length > 0 && /\s$/.test(old) && this.sessionTextOf(fullId) === old.slice(0, -1);
     const held = padded ? old.slice(0, end) : old;
-    if (padded && start + len > end) {
+    const lastSpan = spans[spans.length - 1];
+    if (padded && lastSpan[0] + lastSpan[1] > end) {
+      let [start, , middle] = lastSpan;
       // The placeholder is still in the block's text; recording the text as committed takes it out.
-      if (start === end && len === 1 && /^[\u00a0 ]/.test(middle)) {
+      if (start === end && lastSpan[1] === 1 && /^[\u00a0 ]/.test(middle)) {
         middle = middle.slice(1);
         placeholderKept.set(el, end);
       }
       start = Math.min(start, end);
-      len = end - start;
+      spans[spans.length - 1] = [start, end - start, middle];
     }
 
+    // One span is the commit. Several go in one undo step, the last first, so the offsets of the others still hold.
+    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, held, fields, alive, ...spans[0]);
+    const bridge = this.exports.DocxSessionBridge;
+    const tx = bridge.BeginTransaction?.(this.handle);
+    let text = held, id = fullId, result: EditResultLite | null = null;
+    // The page shows every span made; a span's place in it is its place in `old` moved by the spans before it.
+    let moved = 0;
+    const live = spans.map(([, len, middle]) => { const at = moved; moved += middle.length - len; return at; });
+    // A refused span is reported once the batch is rolled back, so the host never sees the spans made before it; and the
+    // batch ends, committed or rolled back, whatever the host's handler does.
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
+    let made = false;
+    try {
+      for (const [k, [start, len, middle]] of Array.from(spans.entries()).reverse()) {
+        result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle, start + live[k]);
+        if (!result?.success) return result;
+        id = result.modified?.[0]?.id ?? id;
+        text = text.slice(0, start) + middle + text.slice(start + len);
+      }
+      made = true;
+      return result;
+    } finally {
+      this.heldFailures = null;
+      if (tx !== undefined) {
+        if (made) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+      for (const error of refused) this.reportEditFailure(error);
+    }
+  }
+
+  /**
+   * Commit one span of a block's edit (see `commitTextChange`): replace `len` characters at `start` of the text the
+   * session holds, `held`, with `middle`, keeping field atoms whole. `old` and `next` are the block's committed and
+   * current text, and `fields`/`alive` its recorded field atoms and those the edit left.
+   */
+  private commitSpan(el: HTMLElement, fullId: string, old: string, next: string, held: string,
+    fields: [HTMLElement, number, number][], alive: Map<HTMLElement, HTMLElement>,
+    start: number, len: number, middle: string, shown = start): EditResultLite | null {
+    // Where the span's text is on the page, which a shown deletion beside it is measured against.
+    const onPage = shown - start;
+    // An edit the diff puts partly inside an atom still there (only a one-span diff can) is text typed or deleted beside
+    // it: it moves to the atom's edge where it gives the same text, covers every atom taken out and touches no atom still
+    // there; else it widens to cover the atom.
     const fits = (from: number) => fields.every(([field, at, n]) => !alive.has(field) ? from <= at && from + len >= at + n
       : len === 0 ? !(from > at && from < at + n) : from + len <= at || from >= at + n);
     for (const [field, at, n] of fields) {
@@ -3833,7 +4136,7 @@ export class DocxEditor {
       && fields.some(([, at, n]) => at === start || (at >= start && at + n <= start + len))) {
       const tx = bridge.BeginTransaction(this.handle);
       const inserted = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, fullId, start, 0, middle,
-        deletedTextSideOf(el, start, middle.length) ?? ""), { expectRejection: true });
+        deletedTextSideOf(el, start + onPage, middle.length) ?? ""), { expectRejection: true });
       const id = inserted.modified?.[0]?.id ?? fullId;
       const text = inserted.success ? this.sessionTextOf(id) : null;
       const before = held.slice(0, start), cut = held.slice(start, start + len), after = held.slice(start + len);
@@ -3859,14 +4162,14 @@ export class DocxEditor {
       // neighbour as deleted and retyped: the accepted and rejected text are right, but the
       // markup has one extra pair of revisions.
       // Beside a shown deletion, the side the text was typed on decides where it goes (#1290).
-      const side = deletedTextSideOf(el, start, middle.length) ?? "";
+      const side = deletedTextSideOf(el, start + onPage, middle.length) ?? "";
       const inserted = this.parseEdit(
         this.exports.DocxSessionBridge.ReplaceTextAtSpan(this.handle, fullId, start, 0, middle, side),
         { expectRejection: true }, // a refusal here only selects the fallback below
       );
       if (inserted.success) return inserted;
-      if (start > 0) { start -= 1; len = 1; middle = old[start] + middle; }
-      else { len = 1; middle = middle + old[0]; }
+      if (start > 0) { start -= 1; len = 1; middle = held[start] + middle; }
+      else { len = 1; middle = middle + held[0]; }
     }
 
     return this.parseEdit(
@@ -4066,6 +4369,10 @@ export class DocxEditor {
   }
 
   private reportEditFailure(error: EditResultLite["error"]): void {
+    if (this.heldFailures) {
+      this.heldFailures.push(error);
+      return;
+    }
     const active = this.activeBlock;
     const failure: EditFailure = {
       code: error?.code,
