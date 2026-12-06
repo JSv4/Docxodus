@@ -3723,6 +3723,9 @@ export class DocxEditor {
     this.replacing = true;
     try {
       if (!oldEl.parentNode) return false;
+      // The block's table or note keeps its signature through a swap of the block alone, and that signature describes it
+      // before the change: an undo would match it and leave the change on screen.
+      this.dropStaleSignatures(oldEl);
       // A paginated note's number is chrome inside its first paragraph, drawn from the whole
       // note's context; a single-block render of that paragraph has none. A text edit never
       // changes it, so the paragraph that replaces the numbered one keeps it. The copy kept at
@@ -5705,12 +5708,13 @@ export class DocxEditor {
    * Commit the active block's pending typing before Undo or Redo, as every other edit command does first. That typing is
    * the newest change, so Undo reverses it (Word's order) rather than an older edit, and a repaint that re-renders the
    * block's table cannot drop text the session never got. False when the session refused the text (the block is then
-   * restored from it): the history op must not run. A header/footer band is left alone: the repaint after an undo does
-   * not cover the bands, so typing taken back there would stay on screen; it stays pending and its blur commits it.
+   * restored from it): the history op must not run. A header/footer band outside page view is left alone: the
+   * incremental repaint after an undo does not cover the bands, so typing taken back there would stay on screen; it
+   * stays pending and its blur commits it. Page view repaints by a remount, margin stories included.
    */
   private flushActiveBlock(): boolean {
     const block = this.activeBlock;
-    if (!block?.isConnected || this.isBandBlock(block)) return true;
+    if (!block?.isConnected || (this.isBandBlock(block) && !this.options.paginated)) return true;
     const fullId = this.anchorIdOf(block);
     return !fullId || this.syncBlock(block, fullId) !== undefined;
   }
@@ -6739,15 +6743,24 @@ export class DocxEditor {
    * as remount.
    */
   private reconcile(focusIndex = -1, caretAtEnd = false): void {
-    // Where the caret is, when an editor block holds it: a repaint that rebuilds that block gives it back (a keyboard
-    // Ctrl+Z), so the next key still reaches the editor.
+    // The body block the ribbon and caret are on, and where the caret is in it: a repaint that rebuilds that block (a
+    // table re-rendered around the active cell, any remount) puts both back, so the next key still reaches the editor.
     const active = this.activeBlock;
-    const caret = active && active.ownerDocument.activeElement === active ? caretOffsetIn(active) ?? 0 : null;
-    const caretIndex = active && caret !== null && focusIndex < 0 ? this.editableList().indexOf(active) : -1;
+    const before = active && focusIndex < 0 ? this.editableList() : [];
+    const index = active ? before.indexOf(active) : -1;
+    const caret = index >= 0 && active!.ownerDocument.activeElement === active ? caretOffsetIn(active!) ?? 0 : null;
+    const putBack = (): void => {
+      if (index < 0 || active!.isConnected) return;
+      const target = this.blockAfterRepaint(before, index);
+      this.activeBlock = target?.block ?? null;
+      // Focus elsewhere (a ribbon button) stays there.
+      if (target && caret !== null)
+        placeCaretAtOffset(target.block, target.atEnd ? blockContentText(target.block).length : caret);
+    };
     const remount = (): void => {
-      // A remount rebuilds every block under new unids, so the caret goes back by position.
-      this.remount(caretIndex >= 0 ? caretIndex : focusIndex, caretAtEnd);
-      if (caretIndex >= 0 && this.activeBlock) placeCaretAtOffset(this.activeBlock, caret ?? 0);
+      this.remount(focusIndex, caretAtEnd);
+      putBack();
+      if (index >= 0) this.syncRegionToBody(this.activeBlock ?? undefined);
     };
     if (!this.canReconcile()) {
       remount();
@@ -6770,19 +6783,31 @@ export class DocxEditor {
         this.activeBlock = target;
         placeCaretAtOffset(target, caretAtEnd ? (target.textContent ?? "").length : 0);
       }
-    } else if (active && !active.isConnected && this.activeBlock === active) {
-      // A substitution re-rendered the unit holding the active block (a table around the active cell): point the ribbon at
-      // its replacement, found by the unid it keeps across edits and undo, and give it back the caret if it had it.
-      // Focus elsewhere (a ribbon button) stays there.
-      const unid = active.getAttribute("data-anchor");
-      const live = unid
-        ? this.editRoot.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(unid)}"][contenteditable="true"]`)
-        : null;
-      this.activeBlock = live;
-      if (live && caret !== null) placeCaretAtOffset(live, caret);
+    } else if (this.activeBlock === active) {
+      putBack();
     }
     this.syncRegionToBody(this.activeBlock ?? undefined);
     this.gutter?.schedule();
+  }
+
+  /**
+   * The live block that stands for `before[index]` once a repaint has rebuilt it: the block with its unid (kept across
+   * edits, undo and remounts), else, when the repaint took it away (an undone Enter), the end of the nearest earlier block
+   * still there, as Word puts the caret back where the Enter was; else the block now at its position.
+   */
+  private blockAfterRepaint(before: HTMLElement[], index: number): { block: HTMLElement; atEnd: boolean } | null {
+    const blocks = this.editableList();
+    const byUnid = new Map<string, HTMLElement>();
+    for (const el of blocks) {
+      const unid = el.getAttribute("data-anchor");
+      if (unid && !byUnid.has(unid)) byUnid.set(unid, el); // (a split paragraph's head comes first)
+    }
+    for (let i = index; i >= 0; i--) {
+      const live = byUnid.get(before[i].getAttribute("data-anchor") ?? "");
+      if (live) return { block: live, atEnd: i < index };
+    }
+    const at = blocks[Math.min(index, blocks.length - 1)];
+    return at ? { block: at, atEnd: false } : null;
   }
 
   /** The patch itself. Returns false to request the remount fallback. */

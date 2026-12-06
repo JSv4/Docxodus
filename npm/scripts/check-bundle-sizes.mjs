@@ -190,10 +190,10 @@ const budgetsKiB = {
   // Clearing render signatures of an edited block and its signed ancestors, so undo repaints a table cell or
   // note (#1893), adds about 133/153/122 gzip bytes over that: 167.888/167.938/146.755 KiB for embed/IIFE/editor. Raise the
   // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  // Undo and Redo committing the focused paragraph's pending typing first, the active block found again after a repaint
-  // replaces its table, and the caret kept through an undo's remount in page view (#1893, its review) add about
-  // 154/168/167 gzip bytes: 168.038/168.102/146.918 KiB. Raised the same way.
-  'embed.bundle.js': 168.1,
+  // Undo and Redo committing the focused paragraph's pending typing first, every swap of a block alone dropping its
+  // container's signature, and the caret and ribbon found again after a repaint (#1893, its review) add about
+  // 282/293/305 gzip bytes: 168.163/168.224/147.053 KiB. Raised the same way.
+  'embed.bundle.js': 168.3,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -223,7 +223,7 @@ const budgetsKiB = {
   // The caret's placeholder break in a paragraph that shows only fields (#1886, above).
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
   // Undo repaints a table cell or note (#1893, above).
-  'embed.iife.js': 168.2,
+  'embed.iife.js': 168.3,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -240,7 +240,7 @@ const budgetsKiB = {
   // The caret's placeholder break in a paragraph that shows only fields (#1886): see the embed budget.
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
   // Undo repaints a table cell or note (#1893): see the embed budget.
-  'editor.bundle.js': 147,
+  'editor.bundle.js': 147.2,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
