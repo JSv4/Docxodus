@@ -1196,14 +1196,6 @@ function withoutHiddenText<T extends ParentNode>(root: T): T {
   return root;
 }
 
-/** A copy of `range`'s content without the caret's placeholder breaks, which only a live node can tell from authored
- *  ones. */
-function cloneWithoutPlaceholders(range: Range): DocumentFragment {
-  const fragment = range.cloneContents();
-  eachClonedElement(range, fragment, (copy, original) => { if (isPlaceholderBreak(original)) copy.remove(); });
-  return fragment;
-}
-
 /** Chromium's final, unstamped BR holds the caret on an empty line; it is not another break. */
 function isPlaceholderBreak(node: HTMLElement): boolean {
   if (node.tagName !== "BR" || node.hasAttribute("data-docx-break")) return false;
@@ -1515,6 +1507,32 @@ function holdsOnlyPlainText(block: HTMLElement): boolean {
   const segs: InlineSeg[] = [];
   collectInlineSegments(block, segs);
   return segs.every((seg) => !seg.bold && !seg.italic && seg.href === null && seg.text !== "\n");
+}
+
+/** The text `part` of `block` shows, as a copy gives it (issue #1886): each field the text it shows and a symbol the
+ *  glyph it shows, read from the page, so nothing it hides (hidden text, a field's hidden code), no generated chrome and
+ *  no placeholder break. */
+function shownTextIn(block: HTMLElement, part: Range): string {
+  const view = block.ownerDocument.defaultView!;
+  let out = "";
+  const walk = (node: Node): void => {
+    if (!part.intersectsNode(node) || isInMarker(node)) return;
+    if (node.nodeType === 3 /* TEXT_NODE */) {
+      const text = node.textContent ?? "";
+      out += stripBidi(text.slice(node === part.startContainer ? part.startOffset : 0,
+        node === part.endContainer ? part.endOffset : text.length));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as HTMLElement;
+    const style = view.getComputedStyle(el);
+    if (isPlaceholderBreak(el) || style.display === "none" || style.visibility === "hidden") return;
+    if (el.hasAttribute("data-docx-tab")) out += "\t";
+    else if (el.tagName === "BR" || el.hasAttribute("data-page-break") || el.hasAttribute("data-column-break")) out += "\n";
+    else el.childNodes.forEach(walk);
+  };
+  block.childNodes.forEach(walk);
+  return out;
 }
 
 /** Visible content text of `block`, excluding generated list-marker text (the same content
@@ -2074,6 +2092,7 @@ export class DocxEditor {
     // paragraphs it puts a blank line between them; and beside a field it writes the text the page hides (a field's
     // counted text, a paragraph's committed text) into the HTML's attributes (issue #1886).
     const blocks = this.blocksInRange(range);
+    if (this.reachesUneditedParagraphs(range)) return;
     if (blocks.length < 2 && !blocks.some((block) => liveFields(block).length > 0)
       && !range.cloneContents().querySelector("[data-docx-tab]")) return;
     const { text, html } = this.clipboardPayload(range, blocks, true);
@@ -2081,6 +2100,15 @@ export class DocxEditor {
     ev.clipboardData.setData("text/html", html);
     ev.preventDefault();
   };
+
+  /** Whether `range` reaches a paragraph the editor does not edit, a page's continuation of a paragraph or a moved
+   *  paragraph's source, whose text its own copy would leave out: the browser copies or cuts such a selection, as
+   *  before. */
+  private reachesUneditedParagraphs(range: Range): boolean {
+    const edited = '[data-anchor][contenteditable="true"]';
+    return Array.from(this.container.querySelectorAll<HTMLElement>("p, h1, h2, h3, h4, h5, h6"))
+      .some((p) => range.intersectsNode(p) && !p.closest(edited));
+  }
 
   /** The editable blocks `range` reaches, in document order. */
   private blocksInRange(range: Range): HTMLElement[] {
@@ -4782,7 +4810,7 @@ export class DocxEditor {
       const startsHere = block.contains(range.startContainer);
       if (startsHere) part.setStart(range.startContainer, range.startOffset);
       if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
-      const text = blockContentText(cloneWithoutPlaceholders(part), true);
+      const text = shownTextIn(block, part);
       const marker = numbers ? block.querySelector<HTMLElement>(":scope > [data-list-marker]") : null;
       const number = marker && (!startsHere || contentOffsetOf(block, range.startContainer, range.startOffset) === 0)
         ? listNumberText(marker) : "";
@@ -4801,7 +4829,7 @@ export class DocxEditor {
     const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
     if (!range || !this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
     const blocks = this.blocksInRange(range);
-    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0)) return;
+    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0) || this.reachesUneditedParagraphs(range)) return;
     ev.preventDefault();
     const { text, html } = this.clipboardPayload(range, blocks, false);
     ev.clipboardData.setData("text/html", html);

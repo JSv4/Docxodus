@@ -460,4 +460,52 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     await page.keyboard.type('!');
     expect((await saved(page))[3]).toBe('Plain! control text');
   });
+  // Issue #1886, review on main: the editor's own copy across paragraphs writes the text the page shows. Hidden text and
+  // a symbol's stored character stay out of it, and a selection reaching a paragraph the editor does not edit (a moved
+  // paragraph's source) is left to the browser's copy, which keeps that paragraph's text.
+  async function copyAcross(page: Page, first: string, last: string) {
+    await page.evaluate(({ first, last }) => {
+      const w = window as any;
+      const from: HTMLElement = w.block(first), to: HTMLElement = w.block(last);
+      from.focus();
+      const range = document.createRange();
+      range.setStart(from, 0);
+      range.setEnd(to, to.childNodes.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    }, { first, last });
+    await page.keyboard.press('Control+c');
+    return page.evaluate(() => navigator.clipboard.readText());
+  }
+
+  test('copy across paragraphs leaves hidden text out', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:t>Alpha</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toBe('Alpha\nBeta');
+  });
+
+  test('copy across paragraphs writes the glyph a symbol shows', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:t xml:space="preserve">Box </w:t><w:sym w:font="Wingdings" w:char="F0FE"/></w:r></w:p>'
+      + '<w:p><w:r><w:t>Next</w:t></w:r></w:p>');
+    const glyph = await page.evaluate(() => (window as any).block('Box').querySelector('[data-docx-symbol-text]')?.textContent);
+    expect(glyph).toBeTruthy();
+    expect(glyph).not.toBe('\uF0FE');
+    expect(await copyAcross(page, 'Box', 'Next')).toBe(`Box ${glyph}\nNext`);
+  });
+
+  test('copy across a moved paragraph\'s source keeps its text', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const mark = 'w:author="Author" w:date="2026-01-01T00:00:00Z"';
+    await openEditor(page, true, '<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>'
+      + `<w:p><w:pPr><w:rPr><w:moveFrom w:id="1" ${mark}/></w:rPr></w:pPr><w:moveFromRangeStart w:id="2" ${mark} w:name="move1"/>`
+      + `<w:moveFrom w:id="3" ${mark}><w:r><w:t>Moved</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="2"/></w:p>`
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>'
+      + `<w:p><w:pPr><w:rPr><w:moveTo w:id="4" ${mark}/></w:rPr></w:pPr><w:moveToRangeStart w:id="5" ${mark} w:name="move1"/>`
+      + `<w:moveTo w:id="6" ${mark}><w:r><w:t>Moved</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="5"/></w:p>`);
+    expect(await page.evaluate(() => (window as any).editor.root.querySelectorAll('p[data-anchor]:not([contenteditable="true"])').length))
+      .toBeGreaterThan(0);
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toContain('Moved');
+  });
 });

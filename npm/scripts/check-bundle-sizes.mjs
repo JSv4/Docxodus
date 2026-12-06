@@ -183,7 +183,9 @@ const budgetsKiB = {
   // Copy and cut written by the editor (a line per paragraph, list numbers, formatting in the style, no hidden text) and
   // edits refused in a paragraph wholly in a field's code (#1886) add 465/465/454 gzip bytes over that:
   // 167.417/167.473/146.340 KiB. Raise the three gates by the same rule.
-  'embed.bundle.js': 167.5,
+  // Their review on main (#1886): copied text read from the page (no hidden text, a symbol's glyph), and a selection
+  // reaching a paragraph the editor does not edit left to the browser, bring them to 167.617/167.658/146.520 KiB.
+  'embed.bundle.js': 167.7,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -212,7 +214,7 @@ const budgetsKiB = {
   // Keys, clicks and IME beside field atoms (#1886, above), and their review on main.
   // The caret's placeholder break in a paragraph that shows only fields (#1886, above).
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
-  'embed.iife.js': 167.6,
+  'embed.iife.js': 167.8,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -228,7 +230,7 @@ const budgetsKiB = {
   // Keys, clicks and IME beside field atoms (#1886), and their review on main: see the embed budget.
   // The caret's placeholder break in a paragraph that shows only fields (#1886): see the embed budget.
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
-  'editor.bundle.js': 146.4,
+  'editor.bundle.js': 146.6,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
