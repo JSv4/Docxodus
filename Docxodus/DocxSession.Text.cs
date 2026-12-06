@@ -957,9 +957,10 @@ public sealed partial class DocxSession
     /// field must begin and end in the paragraph, and not be in another field's code, so a span wholly in a field's code
     /// (part of a merged address) is edited in place (issue #1875). A form field is never taken: its result is the form's
     /// value. Nor is a field holding anything besides its text, code, nested fields and markers (a note or comment
-    /// reference, a picture, an equation, a tracked change, a simple field, a form field): only its text goes, as before,
-    /// so nothing it holds is lost and no field character is deleted on one side of what stays, where review would restore
-    /// one side at a time. A field nested in another field's code keeps its field too: the edit takes only its text.
+    /// reference, a picture, an equation, a permission range, a tracked change, a simple field, a form field): only its
+    /// text goes, as before, so nothing it holds is lost and no field character is deleted on one side of what stays, where
+    /// review would restore one side at a time. A field nested in another field's code keeps its field too: the edit takes
+    /// only its text.
     /// </summary>
     private static List<(int Begin, int End)> WholeFieldsIn(XElement paragraph, int start, int length, bool replacing)
     {
@@ -1015,14 +1016,18 @@ public sealed partial class DocxSession
         return whole.Where(f => !whole.Exists(o => o.Begin < f.Begin && f.End < o.End)).ToList();
     }
 
-    /// <summary>Whether a tracked change (a formatting change too), a simple field, a form field or an equation lies
-    /// between a field's begin and end characters, or holds them; an edit takes such a field's text alone
-    /// (<see cref="WholeFieldsIn"/>).
-    /// Markers such as bookmarks are no content: they stay where they are when the field goes.</summary>
+    /// <summary>Whether a tracked change (a formatting change too), a form field or other inline content lies between a
+    /// field's begin and end characters, or holds them; an edit takes such a field's text alone
+    /// (<see cref="WholeFieldsIn"/>). Inline content is anything beside the runs but the markers revision review reads
+    /// past (<see cref="Internal.RevisionOps.IsIgnorableBetween"/>): a bookmark stays where it is when the field goes, but
+    /// a permission range, an equation or a simple field would part the field's deleted characters into revisions that
+    /// review restores one at a time.</summary>
     private static bool HoldsKeptContent(XElement paragraph, XElement begin, XElement end)
     {
-        static bool IsKept(XElement e) => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo
-            || e.Name == W.rPrChange || e.Name == W.fldSimple || e.Name == W.ffData || e.Name == M.oMath;
+        bool IsKept(XElement e) => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo
+            || e.Name == W.rPrChange || e.Name == W.fldSimple || e.Name == W.ffData
+            || (e.Parent is { } parent && (parent == paragraph || parent.Name == W.hyperlink || parent.Name == W.smartTag)
+                && e.Name != W.r && e.Name != W.hyperlink && !Internal.RevisionOps.IsIgnorableBetween(e));
         return paragraph.Descendants().SkipWhile(e => e != begin).TakeWhile(e => e != end).Any(IsKept)
             || begin.Ancestors().Concat(end.Ancestors()).TakeWhile(a => a != paragraph).Any(IsKept)
             || begin.Parent?.Element(W.rPr)?.Element(W.rPrChange) is not null;
