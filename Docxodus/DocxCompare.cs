@@ -154,14 +154,13 @@ public static class DocxCompare
     }
 
     /// <summary>
-    /// Whether <see cref="Compare"/> accepts the pending tracked changes in <paramref name="left"/> and
-    /// <paramref name="right"/> before it compares them. It does, unless
-    /// <see cref="DocxDiffSettings.PreserveInputRevisions"/> is set or the inputs are the same package,
-    /// which the exact no-op returns as it came. The <c>redline</c> CLI asks this to tell its user when
-    /// an input's pending changes were accepted.
+    /// Whether <see cref="Compare"/> accepts the inputs' pending tracked changes before it compares them.
+    /// It does unless <see cref="DocxDiffSettings.PreserveInputRevisions"/> is set, byte-identical inputs
+    /// included (issue #1894). The <c>redline</c> CLI asks this to tell its user when an input's pending
+    /// changes were accepted.
     /// </summary>
-    internal static bool PreAcceptsInputRevisions(WmlDocument left, WmlDocument right, DocxDiffSettings? settings) =>
-        settings?.PreserveInputRevisions != true && !CanReturnExactNoOp(left, right);
+    internal static bool PreAcceptsInputRevisions(DocxDiffSettings? settings) =>
+        DocxDiffSnapshot.AcceptsInputRevisions(ApplyFrontDoorRevisionPolicy(settings));
 
     /// <summary>
     /// Layer the front-door input-revision policy (<see cref="ApplyFrontDoorRevisionPolicy"/>)

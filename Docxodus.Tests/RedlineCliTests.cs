@@ -66,7 +66,7 @@ public class RedlineCliTests
         }).ToArray();
     }
 
-    private static async Task<(string Stderr, byte[] Redline, string Original, string Modified)> Redline(
+    private static async Task<(string Stdout, string Stderr, byte[] Redline, string Original, string Modified)> Redline(
         byte[] original, byte[] modified, params string[] flags)
     {
         var root = Directory.CreateTempSubdirectory("redline-cli-").FullName;
@@ -78,7 +78,7 @@ public class RedlineCliTests
             var output = Path.Combine(root, "redline.docx");
             var (exit, stdout, stderr) = await ToolProcess.RunAsync("redline", new[] { originalPath, modifiedPath, output }.Concat(flags).ToArray());
             Assert.True(exit == 0, $"exit {exit}: {stdout}{stderr}");
-            return (stderr, File.ReadAllBytes(output), originalPath, modifiedPath);
+            return (stdout, stderr, File.ReadAllBytes(output), originalPath, modifiedPath);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -113,12 +113,28 @@ public class RedlineCliTests
     }
 
     [Fact]
-    public async Task IdenticalInputs_AreReturnedUnchanged_WithoutANote()
+    public async Task IdenticalInputs_HaveTheirPendingChangesAccepted_AsAnyOtherPair()
     {
-        // The exact no-op path hands the document back as it came, pending changes included.
+        // Issue #1894: identical inputs used to come back with their pending changes, which the CLI then
+        // reported as revisions it had found.
         var original = Contract("Effective Date");
 
         var run = await Redline(original, original);
+
+        Assert.Empty(Authors(run.Redline));
+        Assert.Contains("Redline complete: 0 revision(s) found", run.Stdout);
+        Assert.Equal(2, run.Stderr.Split('\n').Count(line =>
+            line.Contains($": {PendingCount(original)} pending tracked change(s) were compared as accepted")));
+    }
+
+    [Theory]
+    [InlineData(false)] // nothing pending to accept
+    [InlineData(true)]  // pending changes, kept by --preserve-input-revisions
+    public async Task IdenticalInputs_WithNothingToAccept_AreReturnedUnchanged_WithoutANote(bool pending)
+    {
+        var original = pending ? Contract("Effective Date") : Plain("Effective Date");
+
+        var run = await Redline(original, original, pending ? new[] { "--preserve-input-revisions" } : Array.Empty<string>());
 
         Assert.Equal(original, run.Redline);
         Assert.Equal("", run.Stderr);
