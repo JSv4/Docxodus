@@ -48,6 +48,27 @@ public class RedlineCliTests
         return stream.ToArray();
     }
 
+    // A document whose only pending change is to a style definition's run properties.
+    private static byte[] WithOnlyAPendingStyleChange()
+    {
+        using var stream = new MemoryStream();
+        stream.Write(Plain("Effective Date"));
+        using (var package = WordprocessingDocument.Open(stream, true))
+        {
+            using var writer = new StreamWriter(package.MainDocumentPart!.StyleDefinitionsPart!.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write($"<w:styles xmlns:w=\"{IrTestDocuments.W}\"><w:style w:type=\"paragraph\" w:styleId=\"Defined\">" +
+                $"<w:name w:val=\"Defined\"/><w:rPr><w:b/><w:rPrChange w:id=\"7\" {Prior}><w:rPr/></w:rPrChange></w:rPr></w:style></w:styles>");
+        }
+        return stream.ToArray();
+    }
+
+    private static string StylesXml(byte[] bytes)
+    {
+        using var package = WordprocessingDocument.Open(new MemoryStream(bytes), false);
+        using var reader = new StreamReader(package.MainDocumentPart!.StyleDefinitionsPart!.GetStream());
+        return reader.ReadToEnd();
+    }
+
     private static int PendingCount(byte[] bytes)
     {
         using var session = new DocxSession(bytes);
@@ -125,6 +146,18 @@ public class RedlineCliTests
         Assert.Contains("Redline complete: 0 revision(s) found", run.Stdout);
         Assert.Equal(2, run.Stderr.Split('\n').Count(line =>
             line.Contains($": {PendingCount(original)} pending tracked change(s) were compared as accepted")));
+    }
+
+    [Fact]
+    public async Task IdenticalInputs_WithOnlyAPendingStyleChange_AreNotedAsAccepted()
+    {
+        // The comparison accepts a pending change to a style definition too; the note says so.
+        var original = WithOnlyAPendingStyleChange();
+
+        var run = await Redline(original, original);
+
+        Assert.DoesNotContain("rPrChange", StylesXml(run.Redline));
+        Assert.Equal(2, run.Stderr.Split('\n').Count(line => line.Contains(": 1 pending tracked change(s) were compared as accepted")));
     }
 
     [Theory]

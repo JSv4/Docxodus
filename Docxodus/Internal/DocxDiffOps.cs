@@ -286,7 +286,12 @@ internal static class DocxDiffOps
                     baseline, DocxDiff.CreateSnapshot(candidate, settings), settings);
                 var identical = frontDoor && selection.Redline
                     && DocxCompare.HasIdenticalPackageBytes(baselineDocument, candidate);
-                AppendProducts(sb, comparison, identical ? exactNoOp.Value : null, selection);
+                // Products are written to the batch only once all of them are: a product can fail after
+                // its key is written (the redline reads and accepts the inputs as it is made), and a
+                // half-written entry would leave the whole batch unparseable.
+                var products = new StringBuilder();
+                AppendProducts(products, comparison, identical ? exactNoOp.Value : null, selection);
+                sb.Append(products);
             }
             catch (Exception ex)
             {

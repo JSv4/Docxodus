@@ -214,7 +214,9 @@ class Program
     {
         try
         {
-            if (!RevisionAccepter.HasTrackedRevisions(document))
+            // The same test the comparison's acceptance makes, which also finds pending changes to style
+            // definitions.
+            if (!RevisionProcessor.HasRevisionsToAccept(document))
                 return;
             // Count what the accept resolves, not every listed revision: the comments and glossary
             // parts keep theirs.

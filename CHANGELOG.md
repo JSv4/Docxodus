@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 - `DocxCompare` resolves pending tracked changes in two byte-identical inputs as accepted, as it does for any other pair (#1894). Identical inputs used to come back as an exact copy with every pending change intact, while an edit of one word accepted them all, and the `redline` CLI counted the earlier reviewer's changes as revisions it had found; it now reports none and notes the accepted changes on stderr, as for any other pair. Identical inputs without pending changes still come back byte for byte, and so do inputs with them when `PreserveInputRevisions` is set.
 
+- In a compare that fans out over several candidates (MCP `docxodus_compare` with `mode: "fan_out"`), a candidate whose redline fails part way through, for example on an unreadable header after its pending changes were found, is reported as that candidate's error. It used to leave its result half written, so the whole batch's response could not be parsed and every candidate's result was lost (#1894). The `redline` CLI's note on accepted changes now also counts pending changes to style definitions, which the comparison accepts too.
+
 - Text inserted at a complex field's edge (`ReplaceTextAtSpan` with an empty span, and typing beside a field in the editor) goes on that edge when the field's begin character shares a run with the text before it, or its end character a run with the text after it, as generated documents often write them, also in a "Page X of Y" whose field characters and text share runs (#1886). It went to the field's far side, inside the next field's result, or to the end of the text after the field.
 
 ## [17.1.0] - 2026-11-30
