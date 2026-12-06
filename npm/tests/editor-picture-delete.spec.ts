@@ -11,33 +11,29 @@ import { storedZip, xml, R_NS, W_NS } from './docx-zip.js';
 const PICTURE = Array.from(fs.readFileSync(path.join(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'TestFiles', 'img.png')));
 
-/** How the paragraph is built besides its pictures: the first picture as VML (`w:pict`), the paragraph a list item, the
- *  pictures floating, or only the first, placed on the page; and, for the pictures in the order they are inserted (the
+/** How the paragraph is built besides its pictures: the first picture as VML (`w:pict`), each picture a link to its own
+ *  page, the paragraph a list item, the pictures floating, or only the first, placed on the page; and, for the pictures in the order they are inserted (the
  *  last offset first), their widths in points, text alternative and title. */
 interface Shape {
-  vmlFirst?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean;
+  vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean;
   widths?: number[]; altText?: string; titles?: string[];
 }
 
-/**
- * A paragraph `text` with a VML picture (`w:pict`, titled `VML`, as Word 2003 wrote one) at the first offset of
- * `pictures` and a DrawingML one (`Picture 2`) at the second, both showing the same image. The session refuses VML in
- * raw XML, so the package is written here.
- */
-function vmlThenDrawingDocx(text: string, [first, second]: number[]): Uint8Array {
-  const wp = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
-  const a = 'http://schemas.openxmlformats.org/drawingml/2006/main';
-  const pic = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
-  const run = (t: string) => t ? `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>` : '';
-  const vml = '<w:r><w:pict><v:shape id="_x0000_i1099" type="#_x0000_t75" style="width:20pt;height:20pt">'
-    + '<v:imagedata r:id="picture" o:title="VML"/></v:shape></w:pict></w:r>';
-  const drawing = `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="254000" cy="254000"/>
-    <wp:docPr id="2" name="Picture 2"/><a:graphic><a:graphicData uri="${pic}"><pic:pic><pic:nvPicPr>
-    <pic:cNvPr id="2" name="img.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="picture"/>
-    <a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="254000" cy="254000"/>
-    </a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>
-    </wp:inline></w:drawing></w:r>`;
-  const body = run(text.slice(0, first)) + vml + run(text.slice(first, second)) + drawing + run(text.slice(second));
+const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const PIC_NS = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+
+/** A 20pt DrawingML picture of the test image, named `Picture ${id}`, described `Logo`. */
+const drawingRun = (id: number) => `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+  <wp:extent cx="254000" cy="254000"/><wp:docPr id="${id}" name="Picture ${id}" descr="Logo"/><a:graphic><a:graphicData uri="${PIC_NS}">
+  <pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="img.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>
+  <a:blip r:embed="picture"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>
+  <a:ext cx="254000" cy="254000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
+  </a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+
+/** A package of one paragraph `body` showing the test image, with an external link relationship `link${k}` to each of
+ *  `links`. The session refuses VML in raw XML, and links its own pictures to nothing, so such packages are written here. */
+function pictureDocx(body: string, links: string[] = []): Uint8Array {
   return storedZip([
     { name: '[Content_Types].xml', data: xml(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
       <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -47,13 +43,39 @@ function vmlThenDrawingDocx(text: string, [first, second]: number[]): Uint8Array
     { name: '_rels/.rels', data: xml(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
       <Relationship Id="office" Type="${R_NS}/officeDocument" Target="word/document.xml"/></Relationships>`) },
     { name: 'word/_rels/document.xml.rels', data: xml(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-      <Relationship Id="picture" Type="${R_NS}/image" Target="media/img.png"/></Relationships>`) },
+      <Relationship Id="picture" Type="${R_NS}/image" Target="media/img.png"/>${links.map((target, k) =>
+        `<Relationship Id="link${k}" Type="${R_NS}/hyperlink" Target="${target}" TargetMode="External"/>`).join('')}
+      </Relationships>`) },
     { name: 'word/media/img.png', data: Buffer.from(PICTURE) },
-    { name: 'word/document.xml', data: xml(`<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}" xmlns:wp="${wp}" xmlns:a="${a}"
-      xmlns:pic="${pic}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+    { name: 'word/document.xml', data: xml(`<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}" xmlns:wp="${WP_NS}" xmlns:a="${A_NS}"
+      xmlns:pic="${PIC_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
       <w:body><w:p>${body}</w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/>
       <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`) },
   ]);
+}
+
+const textRun = (t: string) => t ? `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>` : '';
+
+/**
+ * A paragraph `text` with a VML picture (`w:pict`, titled `VML`, as Word 2003 wrote one) at the first offset of
+ * `pictures` and a DrawingML one (`Picture 2`) at the second, both showing the same image.
+ */
+function vmlThenDrawingDocx(text: string, [first, second]: number[]): Uint8Array {
+  const vml = '<w:r><w:pict><v:shape id="_x0000_i1099" type="#_x0000_t75" style="width:20pt;height:20pt">'
+    + '<v:imagedata r:id="picture" o:title="VML"/></v:shape></w:pict></w:r>';
+  return pictureDocx(textRun(text.slice(0, first)) + vml + textRun(text.slice(first, second)) + drawingRun(2)
+    + textRun(text.slice(second)));
+}
+
+/** A paragraph `text` with, at the offsets of `pictures`, a DrawingML picture each, alike, each a link to its own page. */
+function linkedPicturesDocx(text: string, pictures: number[]): Uint8Array {
+  let body = '';
+  let from = 0;
+  for (const [k, at] of pictures.entries()) {
+    body += textRun(text.slice(from, at)) + `<w:hyperlink r:id="link${k}">${drawingRun(k + 1)}</w:hyperlink>`;
+    from = at;
+  }
+  return pictureDocx(body + textRun(text.slice(from)), pictures.map((_, k) => `https://example.com/page${k + 1}`));
 }
 
 /**
@@ -64,7 +86,8 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
   options: Record<string, unknown> = {}, author?: string, shape: Shape = {}) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  const fixture = shape.vmlFirst ? Array.from(vmlThenDrawingDocx(text, pictures)) : null;
+  const fixture = shape.vmlFirst ? Array.from(vmlThenDrawingDocx(text, pictures))
+    : shape.linked ? Array.from(linkedPicturesDocx(text, pictures)) : null;
   await page.evaluate(({ text, pictures, png, options, author, shape, fixture }) => {
     const w = window as any;
     const D = w.Docxodus;
@@ -352,43 +375,89 @@ for (const index of [0, 1]) {
   });
 }
 
-test('a picture the page cannot tell from the one beside it, and the session can, is refused, and both stay', async ({ page }) => {
-  await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { altText: 'Logo', titles: ['First', 'Second'] });
-  const before = await savedPictures(page);
-  await caretBeside(page, 1, 'after');
-  await page.keyboard.press('Backspace');
-
-  const doc = await saved(page);
-  expect(doc.failures).toEqual([expect.objectContaining({ code: 'image_not_found' })]);
-  expect(await savedPictures(page)).toEqual(before);
-  await expect(shownPictures(page)).toHaveCount(2);
-});
-
-for (const both of [false, true]) {
-  test(`of two pictures alike in every way, ${both ? 'both removed in one edit go' : 'Backspace removes one'}`, async ({ page }) => {
-    await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { altText: 'Logo', titles: both ? ['First', 'Second'] : undefined });
-    if (both) {
-      await page.evaluate(() => {
-        const block: HTMLElement = (window as any).block();
-        block.focus();
-        const pictures = block.querySelectorAll('img');
-        const range = document.createRange();
-        range.setStartBefore(pictures[0]);
-        range.setEndAfter(pictures[1]);
-        window.getSelection()!.removeAllRanges();
-        window.getSelection()!.addRange(range);
-      });
-      await page.keyboard.press('Delete');
-    } else {
-      await caretBeside(page, 1, 'after');
-      await page.keyboard.press('Backspace');
-    }
+// Pictures the page shows alike can differ in the document, in ways the session need not describe (a link around one, a
+// crop): of two such, which one an edit took is not guessed. An edit that takes both guesses nothing.
+for (const [differ, shape] of [
+  ['their titles', { altText: 'Logo', titles: ['First', 'Second'] }],
+  ['the pages they link to', { linked: true }],
+  ['nothing', { altText: 'Logo' }],
+] as const) {
+  test(`of two pictures the page shows alike, differing in ${differ}, the one Backspace took is refused, and both stay`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, shape);
+    const before = await saved(page);
+    expect(before.content).toBe('Lead [Picture 1][Picture 2] tail');
+    await caretBeside(page, 1, 'after');
+    await page.keyboard.press('Backspace');
 
     const doc = await saved(page);
-    expect(doc.failures).toEqual([]);
-    expect(await savedPictures(page)).toHaveLength(both ? 0 : 1);
+    expect(doc.failures).toEqual([expect.objectContaining({ code: 'image_not_found' })]);
+    expect(doc.xml).toBe(before.xml);
+    await expect(shownPictures(page)).toHaveCount(2);
   });
 }
+
+test('of two pictures the page shows alike, both removed in one edit go', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { linked: true });
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const pictures = block.querySelectorAll('img');
+    const range = document.createRange();
+    range.setStartBefore(pictures[0]);
+    range.setEndAfter(pictures[1]);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.press('Delete');
+
+  expect(await saved(page)).toMatchObject({ content: 'Lead  tail', failures: [] });
+});
+
+// Review of issue #1906: a paragraph showing only pictures aligns the last of them, so the one an edit leaves is styled
+// otherwise than it was on the page, and is still the same picture.
+for (const index of [0, 1]) {
+  test(`of two pictures in a paragraph with no text, Backspace removes the one it took (${index ? 'second' : 'first'})`, async ({ page }) => {
+    await openWithPictures(page, '', [0, 0], {}, undefined, { widths: [20, 40] });
+    const before = await savedPictures(page);
+    await caretBeside(page, index, 'after');
+    await page.keyboard.press('Backspace');
+
+    expect(await savedPictures(page)).toEqual([before[1 - index]]);
+    expect((await saved(page)).failures).toEqual([]);
+  });
+}
+
+// Review of issue #1906: a picture dropped elsewhere is a copy the session never receives, while its removal from where
+// it was is saved, so a picture is not dragged, alone or in a selection. Text is.
+test('a drag of a picture, or of a selection holding one, is not started; one of text beside it is', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5]);
+  const prevented = await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const drag = (target: Element) => {
+      const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const select = (from: Text, start: number, to: Text, end: number) => {
+      const range = document.createRange();
+      range.setStart(from, start);
+      range.setEnd(to, end);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    };
+    const text = (holding: string) => document.createTreeWalker(block, NodeFilter.SHOW_TEXT,
+      { acceptNode: (node) => node.textContent!.includes(holding) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP }).nextNode() as Text;
+    const [lead, tail] = [text('Lead'), text('tail')];
+    window.getSelection()!.removeAllRanges();
+    const alone = drag(block.querySelector('img')!);
+    select(lead, 0, tail, 3);
+    const across = drag(lead.parentElement!);
+    select(lead, 0, lead, 4);
+    const beside = drag(lead.parentElement!);
+    return { alone, across, beside };
+  });
+  expect(prevented).toEqual({ alone: true, across: true, beside: false });
+});
 
 // Review of issue #1906: the page view moves a floating picture placed on the page out of its paragraph, into the page.
 test('in page view, text typed in a paragraph showing only a picture placed on the page is saved with the picture', async ({ page }) => {

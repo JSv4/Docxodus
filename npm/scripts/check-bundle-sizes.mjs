@@ -191,7 +191,9 @@ const budgetsKiB = {
   // then shows, and text typed beside a picture kept with it (#1906) add 671/735/700 gzip bytes over main 85c0209c:
   // 167.758/167.789/146.636 -> 168.413/168.507/147.319 KiB. Its review (pictures told apart by size and refused when
   // they cannot be, page view's floating pictures, refusals reported once the paragraph is put back) adds 311/326/307
-  // bytes: 168.717/168.825/147.619 KiB. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  // bytes: 168.717/168.825/147.619 KiB, and its second review (a picture's key without the style beside pictures gives it,
+  // look-alike pictures refused unless all go, pictures kept from a drag) takes back 18/32/24: 168.699/168.793/147.595
+  // KiB. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   'embed.bundle.js': 168.8,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.

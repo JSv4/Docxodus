@@ -1281,17 +1281,25 @@ function pasteFieldsAsShown(ev: InputEvent): void {
   document.execCommand("insertText", false, data.getData("text/plain"));
 }
 
-/** A selection holding a field atom is not dragged (issue #1886). The browser would drop the atom as the text it
- *  shows, a copy that is no field, and the field would be left where it was or rewritten as text. Cut and paste
- *  moves the text a field shows. */
-function keepFieldsFromDrag(ev: DragEvent): void {
+/** A selection holding a field atom or a picture is not dragged (issues #1886, #1906). The browser would drop the atom
+ *  as the text it shows, a copy that is no field, and the field would be left where it was or rewritten as text. It
+ *  would drop a picture as a copy the session never receives, while the picture's removal from where it was is saved.
+ *  Cut and paste moves the text a field shows. */
+function keepAtomsFromDrag(ev: DragEvent): void {
   const selection = window.getSelection();
   const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
   const block = ev.currentTarget as HTMLElement;
   // A link holding an atom (a link built from a merged address) is dragged by itself, selected or not.
   const source = ev.target instanceof Element ? ev.target : (ev.target as Node | null)?.parentElement ?? null;
-  if (source?.closest("[data-field]") || source?.closest("a[href]")?.querySelector("[data-field]")
-    || (range && !range.collapsed && liveFields(block).some((field) => range.intersectsNode(field)))) ev.preventDefault();
+  // A selection can reach past the block the drag starts in.
+  const common = range?.commonAncestorContainer;
+  const reach = common?.nodeType === 1 ? common as Element : common?.parentElement;
+  if (source?.closest("[data-field]") || source?.closest(EMBEDDED_OBJECT_SELECTOR)
+    || source?.closest("a[href]")?.querySelector("[data-field]")
+    || (range && !range.collapsed && (liveFields(block).some((field) => range.intersectsNode(field))
+      || Array.from(reach?.querySelectorAll(EMBEDDED_OBJECT_SELECTOR) ?? []).some((picture) => range.intersectsNode(picture))))) {
+    ev.preventDefault();
+  }
 }
 
 /** Each field atom of a block, with where its counted text lies in the block's committed text, as [atom, offset,
@@ -1322,17 +1330,14 @@ function livePictures(el: HTMLElement): Element[] {
     .filter((object) => !object.parentElement!.closest(EMBEDDED_OBJECT_SELECTOR) && !isInMarker(object));
 }
 
-/** What a picture shows, to tell it from another: its element, image, size and text alternative. */
+/** What a picture shows, to tell it from another: its element, image, size and text alternative. Not the rest of its
+ *  style, which can follow what is beside it: a paragraph showing only pictures aligns the last of them. */
 const pictureKey = (picture: Element): string => JSON.stringify([picture.localName,
-  ...["src", "data", "alt", "aria-label", "width", "height", "style"].map((name) => picture.getAttribute(name))]);
+  ...["src", "data", "alt", "aria-label", "width", "height"].map((name) => picture.getAttribute(name)),
+  (picture as HTMLElement).style?.width ?? null, (picture as HTMLElement).style?.height ?? null]);
 
 /** A floating picture the paginator moved out of its paragraph into the page (see `DRAWING_HOST_ATTRIBUTE`). */
 const PROMOTED_DRAWING_SELECTOR = '[data-docx-drawing-anchor="true"]';
-
-/** What the session says of a picture besides which one it is and where. */
-const IMAGE_IDENTITY = new Set(["id", "span", "relationshipId", "targetPartUri", "mediaFileName", "linkedRelationshipId"]);
-const describeImage = (image: ImageOccurrence): string =>
-  JSON.stringify(image, (key, value) => IMAGE_IDENTITY.has(key) ? undefined : value);
 
 /**
  * The recorded pictures (`committed`) the edit took out of `el`. An element can be swapped for a copy of itself during an
@@ -3743,7 +3748,7 @@ export class DocxEditor {
       pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
-    el.addEventListener("dragstart", keepFieldsFromDrag);
+    el.addEventListener("dragstart", keepAtomsFromDrag);
     el.addEventListener("mouseup", keepCaretBesideFields);
     el.addEventListener("compositionstart", composeBesideFields);
     el.addEventListener("compositionend", restoreCancelledComposition);
@@ -4211,8 +4216,8 @@ export class DocxEditor {
    * its offset says only which of the pictures the session lists there it may be, and the order the session lists them
    * in is not theirs in the paragraph: each is tried, and the one is the one whose removal leaves the paragraph, as the
    * session renders it, showing the pictures the page still shows, in order (issue #1906). Pictures that look alike can
-   * each do: any one of them is the one when the session describes them alike too, or when the edit took out as many of
-   * them. Nothing else is guessed: the session's own refusal of one is reported, else that the picture could not be told.
+   * each do: then any one of them is the one only when the edit took out as many of them. Nothing else is guessed: the
+   * session's own refusal of one is reported, else that the picture could not be told.
    */
   private removePictures(el: HTMLElement, fullId: string, removed: [Element, number][]): EditResultLite | null {
     const bridge = this.exports.DocxSessionBridge;
@@ -4259,8 +4264,10 @@ export class DocxEditor {
         if (fits) fit.push(image);
         else if (!tried.success) refusal = tried.error;
       }
+      // Pictures the page shows alike can still differ in the document (a link around one, a crop, a title), so of several
+      // that fit, one is removed only when the edit took out as many of them.
       const alike = removed.slice(k).filter(([other, offset]) => offset === at && pictureKey(other) === pictureKey(picture)).length;
-      if (!(fit.length === 1 || (fit.length > 1 && (fit.length <= alike || new Set(fit.map(describeImage)).size === 1)))) {
+      if (!(fit.length === 1 || (fit.length > 1 && fit.length <= alike))) {
         this.reportEditFailure((!fit.length && refusal) || { code: "image_not_found", anchorId: listed,
           message: "The editor could not tell which picture the edit removed, so the paragraph keeps it" });
         return null;
