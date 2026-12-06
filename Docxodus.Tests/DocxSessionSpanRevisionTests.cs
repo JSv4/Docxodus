@@ -807,15 +807,20 @@ public class DocxSessionSpanRevisionTests
     }
 
     [Theory]
-    [InlineData(DeletedTextSide.Before, "x{ PAGE |}")]
-    [InlineData(DeletedTextSide.After, "{ PAGE |}x")]
-    public void InAParagraphHoldingOnlyAFieldThatCountsNoText_TheInsertionGoesOnTheRequestedSide(DeletedTextSide side, string flat)
+    [InlineData(DeletedTextSide.Before, false, "x{ PAGE |}")]
+    [InlineData(DeletedTextSide.After, false, "{ PAGE |}x")]
+    [InlineData(DeletedTextSide.Before, true, "x{ PAGE |}")]
+    [InlineData(DeletedTextSide.After, true, "{ PAGE |}x")]
+    public void InAParagraphHoldingOnlyAFieldThatCountsNoText_TheInsertionGoesOnTheRequestedSide(
+        DeletedTextSide side, bool withProperties, string flat)
     {
-        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", EmptyPageField());
+        object[] properties = withProperties ? [new XElement(W.pPr, new XElement(W.jc, new XAttribute(W.val, "center")))] : [];
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", [.. properties, .. EmptyPageField()]);
 
         Assert.True(session.ReplaceTextAtSpan(p, 0, 0, "x", side).Success);
 
         Assert.Equal(flat, Flat(session, p));
+        if (withProperties) Assert.Equal(W.pPr, XElement.Parse(session.Raw.GetXml(p)).Elements().First().Name);
     }
 
     [Theory]
