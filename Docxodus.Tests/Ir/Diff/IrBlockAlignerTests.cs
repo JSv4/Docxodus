@@ -133,6 +133,17 @@ public class IrBlockAlignerTests
         AssertInvariants(left, right, alignment);
     }
 
+    // Issue #1892: two labels share a renumbering key when they differ only in their numbers, each run of digits read as
+    // one numeral; text without a digit has no key, and a literal "#" is no numeral.
+    [Theory]
+    [InlineData("Item 3", "Item 12", true)]
+    [InlineData("3.", "12.", true)]
+    [InlineData("Item 3", "Item 3a", false)]
+    [InlineData("C#", "C1", false)]
+    [InlineData("K#1", "K1#", false)]
+    public void LabelsShareARenumberingKeyWhenOnlyTheirNumbersDiffer(string a, string b, bool shared) =>
+        Assert.Equal(shared, IrBlockAligner.RenumberingKey(a) is { } key && key == IrBlockAligner.RenumberingKey(b));
+
     [Fact]
     public void AShortHeadingSwappedWithANewOneKeepsItsIdentity()
     {

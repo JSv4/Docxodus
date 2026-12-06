@@ -992,7 +992,8 @@ Without the minimum nothing changes. Under it, the repository's `DiffFuzzer` com
 minimum 2 gave byte-identical redlines. A label can still show as moved where entries were
 both added and removed, or removed on both sides of a kept one, in the same stretch: the kept
 entry's label is then the same paragraph in a new position. Lettered and roman-numeral labels
-(`(a)`, `iv.`) are not read as numbers.
+(`(a)`, `iv.`) are not read as numbers, and a label that is only a number (`12`, `12.`) whose
+digits are formatted differently (one bold, one not) still shows as moved, as before.
 
 ### Relevant code
 

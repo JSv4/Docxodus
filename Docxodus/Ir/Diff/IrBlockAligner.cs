@@ -2872,11 +2872,11 @@ internal static class IrBlockAligner
         int?[]? leftBodyFullRewriteGroups, int?[]? rightBodyFullRewriteGroups,
         bool markBodyFullRewriteGaps, ref int nextBodyFullRewriteGroupId, bool[] leftRewrites, bool[] rightRewrites)
     {
-        // A label's text (a field's result, as a SEQ number, included) with each run of digits read as one numeral, or null
-        // for a block that is no numbered label.
+        // A label's renumbering key (a field's result, as a SEQ number, included), or null for a block that is no numbered
+        // label.
         string? Numbered(IrBlock block) =>
             block is IrParagraph p && similarity.WordCount(p) > 0 && IsShortParagraph(p, similarity, settings)
-                && Numerals.Replace(similarity.Text(p), "#") is { } text && text.Contains('#') ? text : null;
+                ? RenumberingKey(similarity.Text(p)) : null;
 
         // Every in-place correspondence, a group contributing one per member, in left order.
         var points = new List<(int Left, int Right)>();
@@ -2932,6 +2932,14 @@ internal static class IrBlockAligner
         }
         return refilled;
     }
+
+    /// <summary>
+    /// The text with each run of digits read as one numeral, so that labels differing only in their numbers share a key, or
+    /// null for text without a digit. The numeral's mark is U+FFFF, which no document text holds (XML forbids it), so a
+    /// "C#" is no numbered label and "K#1" and "K1#" keep different keys.
+    /// </summary>
+    internal static string? RenumberingKey(string text) =>
+        Numerals.IsMatch(text) ? Numerals.Replace(text, "\uFFFF") : null;
 
     private static readonly System.Text.RegularExpressions.Regex Numerals =
         new(@"\p{Nd}+", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
