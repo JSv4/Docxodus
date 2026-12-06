@@ -1122,7 +1122,9 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
  *  in the paragraph and inserted nothing. The selection is taken, then the typed or pasted text, the clipboard's plain
  *  text as `pasteFieldsAsShown` inserts it, goes in at the caret. */
 function editSelectionHoldingFields(block: HTMLElement, ev: InputEvent): void {
-  if (ev.defaultPrevented || ev.isComposing) return;
+  // An edit the browser makes whatever a script does (a spelling correction) is left to it: done by script too, it
+  // would be made twice.
+  if (ev.defaultPrevented || ev.isComposing || !ev.cancelable) return;
   const typed = ev.inputType === "insertText" || ev.inputType === "insertReplacementText"
     || ev.inputType === "insertFromPaste";
   if (!typed && !ev.inputType.startsWith("delete")) return;

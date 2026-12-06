@@ -1657,3 +1657,48 @@ test('a refused part of an edit on both sides of an atom is reported after the o
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   expect(await page.evaluate(() => (window as any).seen)).toEqual(['Lead 1First tail']);
 });
+
+// Issue #1886, second review on main (control): Backspace after a footnote citation just after an atom is held by the
+// guard that keeps note citations, so it does not take the field on the citation's far side.
+test('Backspace after a footnote citation just after an atom keeps the field', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate((content) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replaceXml');
+    const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+    if (!s.insertFootnote(id, 'Lead 7'.length, 'A note.').success) throw new Error('insertFootnote');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, run('Lead ') + field(code(' PAGE '), run('7')) + run(' tail'));
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('a.footnote-ref').length)).toBe(1);
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  expect(await fieldCount(page)).toBe(1);
+});
+
+// Issue #1886, second review on main: an edit over a selected atom the browser makes whatever a script does (a spelling
+// correction, which cannot be cancelled) is left to the browser, not made by script as well.
+test('a replacement that cannot be cancelled over a selected atom is left to the browser', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.selectNode(block.querySelector('[data-field]')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    block.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertReplacementText', data: 'word', cancelable: false, bubbles: true }));
+  });
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field]').length)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).block().textContent)).not.toContain('word');
+});
