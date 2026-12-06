@@ -225,6 +225,28 @@ test.describe('DocxEditor — header/footer region', () => {
     expect(res.bodyPreserved).toBe(true);
   });
 
+  // An undo's repaint covers the body and notes, not the bands: typing pending in a band stays pending through Ctrl+Z,
+  // and the next blur still commits it. Committing it for the undo to take back would leave it on screen but not saved.
+  test('Ctrl+Z with pending typing in the header band leaves the band showing what the document holds', async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__hfUndo = w.__hfMount(w.__hfSeed('seed', ''), { headerFooter: true });
+      w.__hfUndo.container.id = 'hf-undo-host';
+    });
+    await page.locator('#hf-undo-host .docx-body-flow [data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.type('Body');
+    await page.locator('#hf-undo-host [data-hf-band="header"] [data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Head');
+    await page.keyboard.press('Control+z');
+    await page.locator('#hf-undo-host .docx-body-flow [data-anchor][contenteditable="true"]').first().click();
+    const headerText = () => page.evaluate(() =>
+      (document.querySelector('#hf-undo-host [data-hf-band="header"] [data-anchor][contenteditable="true"]')?.textContent ?? '').trim());
+    const onScreen = await headerText();
+    await page.evaluate(() => (window as any).__hfUndo.editor['remount']()); // repaint every story from the session
+    expect(await headerText()).toBe(onScreen);
+  });
+
   test('the ribbon formats band text: bold applies inside the header story', async ({ page }) => {
     const xml = await page.evaluate(() => {
       const w = window as any;

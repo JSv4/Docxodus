@@ -3755,6 +3755,7 @@ export class DocxEditor {
       this.restoreBlock(el, fullId);
       return;
     }
+    this.dropStaleSignatures(el);
 
     const newAnchor = result.modified?.[0]?.id ?? fullId;
     const newUnid = result.modified?.[0]?.unid ?? unid;
@@ -4310,6 +4311,7 @@ export class DocxEditor {
       this.restoreBlock(el, fullId);
       return undefined;
     }
+    this.dropStaleSignatures(el);
     markCommitted(el);
     return result.modified?.[0]?.id ?? fullId;
   }
@@ -5685,7 +5687,7 @@ export class DocxEditor {
 
   /** Undo the last edit (incremental repaint; falls back to a full re-render). */
   undo(): void {
-    if (this.closed) return;
+    if (this.closed || !this.flushActiveBlock()) return;
     if (!this.exports.DocxSessionBridge.Undo(this.handle)) return;
     this.invalidateBlockMoveTargets();
     this.reconcile();
@@ -5693,10 +5695,24 @@ export class DocxEditor {
 
   /** Redo the last undone edit (incremental repaint; falls back to a full re-render). */
   redo(): void {
-    if (this.closed) return;
+    if (this.closed || !this.flushActiveBlock()) return;
     if (!this.exports.DocxSessionBridge.Redo(this.handle)) return;
     this.invalidateBlockMoveTargets();
     this.reconcile();
+  }
+
+  /**
+   * Commit the active block's pending typing before Undo or Redo, as every other edit command does first. That typing is
+   * the newest change, so Undo reverses it (Word's order) rather than an older edit, and a repaint that re-renders the
+   * block's table cannot drop text the session never got. False when the session refused the text (the block is then
+   * restored from it): the history op must not run. A header/footer band is left alone: the repaint after an undo does
+   * not cover the bands, so typing taken back there would stay on screen; it stays pending and its blur commits it.
+   */
+  private flushActiveBlock(): boolean {
+    const block = this.activeBlock;
+    if (!block?.isConnected || this.isBandBlock(block)) return true;
+    const fullId = this.anchorIdOf(block);
+    return !fullId || this.syncBlock(block, fullId) !== undefined;
   }
 
   // ─── Header/footer region commands (no-ops unless `headerFooter` is on) ───────────────
@@ -6723,18 +6739,28 @@ export class DocxEditor {
    * as remount.
    */
   private reconcile(focusIndex = -1, caretAtEnd = false): void {
+    // Where the caret is, when an editor block holds it: a repaint that rebuilds that block gives it back (a keyboard
+    // Ctrl+Z), so the next key still reaches the editor.
+    const active = this.activeBlock;
+    const caret = active && active.ownerDocument.activeElement === active ? caretOffsetIn(active) ?? 0 : null;
+    const caretIndex = active && caret !== null && focusIndex < 0 ? this.editableList().indexOf(active) : -1;
+    const remount = (): void => {
+      // A remount rebuilds every block under new unids, so the caret goes back by position.
+      this.remount(caretIndex >= 0 ? caretIndex : focusIndex, caretAtEnd);
+      if (caretIndex >= 0 && this.activeBlock) placeCaretAtOffset(this.activeBlock, caret ?? 0);
+    };
     if (!this.canReconcile()) {
-      this.remount(focusIndex, caretAtEnd);
+      remount();
       return;
     }
     try {
       if (!this.reconcileCore()) {
-        this.remount(focusIndex, caretAtEnd);
+        remount();
         return;
       }
     } catch (err) {
       this.lastReconcileFallback = `threw: ${err instanceof Error ? err.message : String(err)}`;
-      this.remount(focusIndex, caretAtEnd);
+      remount();
       return;
     }
     if (focusIndex >= 0) {
@@ -6744,6 +6770,16 @@ export class DocxEditor {
         this.activeBlock = target;
         placeCaretAtOffset(target, caretAtEnd ? (target.textContent ?? "").length : 0);
       }
+    } else if (active && !active.isConnected && this.activeBlock === active) {
+      // A substitution re-rendered the unit holding the active block (a table around the active cell): point the ribbon at
+      // its replacement, found by the unid it keeps across edits and undo, and give it back the caret if it had it.
+      // Focus elsewhere (a ribbon button) stays there.
+      const unid = active.getAttribute("data-anchor");
+      const live = unid
+        ? this.editRoot.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(unid)}"][contenteditable="true"]`)
+        : null;
+      this.activeBlock = live;
+      if (live && caret !== null) placeCaretAtOffset(live, caret);
     }
     this.syncRegionToBody(this.activeBlock ?? undefined);
     this.gutter?.schedule();
@@ -7153,6 +7189,26 @@ export class DocxEditor {
   private maybeRenumberNotes(fresh: HTMLElement): void {
     if (fresh.querySelector("a.footnote-ref")) this.renumberNoteChrome("footnote");
     if (fresh.querySelector("a.endnote-ref")) this.renumberNoteChrome("endnote");
+  }
+
+  /**
+   * A block's text was committed: the render signatures of the block and of every container around it (a table, a
+   * note) describe the content BEFORE the edit. Undo gives the session that content back, so the repaint's diff would
+   * match them and leave the edit on screen: undoing a table cell's typing changed nothing on the page. Without a
+   * signature a unit reads as changed and is rendered again. A container split across pages has a piece on each, each
+   * with the signature: all of them lose it.
+   */
+  private dropStaleSignatures(el: HTMLElement): void {
+    el.removeAttribute("data-render-sig");
+    for (let box = el.parentElement; box && box !== this.editRoot; box = box.parentElement) {
+      if (!box.hasAttribute("data-render-sig")) continue;
+      box.removeAttribute("data-render-sig");
+      // (a body table's id is data-anchor; a note's, data-note-anchor)
+      const key = box.hasAttribute("data-anchor") ? "data-anchor" : box.hasAttribute("data-note-anchor") ? "data-note-anchor" : null;
+      if (!key) continue;
+      for (const piece of Array.from(this.editRoot.querySelectorAll(`[${key}="${CSS.escape(box.getAttribute(key)!)}"][data-render-sig]`)))
+        piece.removeAttribute("data-render-sig");
+    }
   }
 
   /** Stamp the DOM state the reconciler diffs against: container signatures on body
