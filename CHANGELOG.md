@@ -4,9 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- An edit that takes all of a complex field's text now takes the whole field, its code and field characters included (marked deleted under tracking, so a reject brings it back): a deletion of the field's text, or a replacement whose text goes before the field (#1886). The emptied field used to stay and showed its result again at the next field update, so a deleted page number came back. A replacement written into a field's result (a page number, a link's display text) keeps the field, a form field is never taken, an edit wholly inside a field's code (part of a merged address) still edits the code in place, a field nested in another field's code keeps its field (only its text goes), and so does a field holding anything besides its text, code, nested fields and markers such as bookmarks (a comment or note reference, a picture, an equation, a permission range, a tracked or formatting change, a simple field, a form field). Simple fields (`w:fldSimple`) are edited as before.
+
 ### Fixed
 
 - With `minimumAnchorWordCount` set, a comparison that adds or removes numbered entries and also edits the text of a later entry shows that edit as a word edit, and renumbers the labels around it in place (#1892). The edited text used to be deleted whole and inserted again, and a label beside it could be shown as moved or left with the wrong entry: an identical label on the far side of the edit outweighed the edited text when the two crossed. A label or a blank line below the minimum no longer outweighs an edited paragraph there, and a deleted and an inserted label that differ only in their numbers, between two matched paragraphs, are paired as a renumbering. Comparisons without the setting are unchanged.
+
+- Text inserted at a complex field's edge (`ReplaceTextAtSpan` with an empty span, and typing beside a field in the editor) goes on that edge when the field's begin character shares a run with the text before it, or its end character a run with the text after it, as generated documents often write them, also in a "Page X of Y" whose field characters and text share runs (#1886). It went to the field's far side, inside the next field's result, or to the end of the text after the field.
 
 ## [17.1.0] - 2026-11-30
 
