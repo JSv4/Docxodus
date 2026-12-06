@@ -10220,13 +10220,12 @@ NUMPAGES result went inside it. An edit that takes all of a field's text (a dele
 before the field: the span starts before the field's text, or in its code and reaches past it) takes the whole field: its code and field
 characters go too, or under tracking are marked deleted, so rejecting brings the field back (`WholeFieldsIn`,
 `RemoveWholeFields`). Left behind, the emptied field showed its result again at the next field update: a deleted page
-number came back. A field holding anything besides its text and code (a comment or note reference, a picture) keeps
-its field, and only its text goes: taken whole under tracking, it would leave its characters deleted on both sides of the
-reference, two revisions that review can restore one at a time. A replacement written into a field's result, or wholly
-in its code, keeps the field, as a link's display text or a form field's value must; a form field is never taken; and a
-field in another field's code, also one begun in an earlier paragraph, is edited in place. An
-untracked deletion of a simple field's text removes the `w:fldSimple`; under tracking its emptied shell stays, as a
-simple field cannot be marked deleted whole.
+number came back. A field holding anything besides its text, code and nested fields (a comment or note reference, a
+picture, a tracked change, a simple field) keeps its field, and only its text goes, as before: taken whole under
+tracking, it would leave its characters deleted on both sides of what stays, two revisions that review can restore one
+at a time. A replacement written into a field's result, or wholly in its code, keeps the field, as a link's display text
+or a form field's value must; a form field is never taken; and a field in another field's code, also one begun in an
+earlier paragraph, is edited in place. Simple fields (`w:fldSimple`) are edited as before.
 
 Known limits:
 
@@ -10238,6 +10237,8 @@ Known limits:
   `my file.pdf`) as one address is not established; Docxodus reads it as one.
 - Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
   comments part.
+- A replace-all that deletes a field's text in pieces (`ReplaceTextRange` deleting each `7` of a page number `77`)
+  leaves the emptied field, as before: no one piece holds all of its text.
 - A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
   shows nothing, and an edit there stays in the code, where it does not show either.
 - A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a

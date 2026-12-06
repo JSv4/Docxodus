@@ -384,8 +384,6 @@ public sealed partial class DocxSession
         var wholeFields = spans.Where(s => s.Length > 0)
             .SelectMany(s => WholeFieldsIn(element, s.Start, s.Length, replace.Length > 0)).Distinct().ToList();
         bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
-        var wholeSimpleFields = tracked ? new List<int>() : spans.Where(s => s.Length > 0)
-            .SelectMany(s => WholeSimpleFieldsIn(element, s.Start, s.Length, replace.Length > 0)).Distinct().ToList();
 
         _history.RecordPreOp(TakeSnapshot());
         try
@@ -405,7 +403,6 @@ public sealed partial class DocxSession
             }
             if (wholeFields.Count > 0)
                 RemoveWholeFields(element, wholeFields, tracked ? new RevisionStamp(_revisionAuthor ?? "docxodus", revisionDate) : null);
-            RemoveWholeSimpleFields(element, wholeSimpleFields);
             InvalidateProjectionCache();
             return new EditResult
             {
@@ -959,8 +956,9 @@ public sealed partial class DocxSession
     /// written into a field's result (a link's display text, a page number) or wholly in its code keeps the field. The
     /// field must begin and end in the paragraph, and not be in another field's code, so a span wholly in a field's code
     /// (part of a merged address) is edited in place (issue #1875). A form field is never taken: its result is the form's
-    /// value. Nor is a field holding anything besides its text and code (a note or comment reference, a picture): only its
-    /// text goes, so no reference is left between field characters that review would restore one side at a time.
+    /// value. Nor is a field holding anything besides its text, code and nested fields (a note or comment reference, a
+    /// picture, a tracked change, a simple field): only its text goes, as before, so no field character is deleted on one
+    /// side of what stays, where review would restore one side at a time.
     /// </summary>
     private static List<(int Begin, int End)> WholeFieldsIn(XElement paragraph, int start, int length, bool replacing)
     {
@@ -986,7 +984,8 @@ public sealed partial class DocxSession
                             var field = open[^1];
                             open.RemoveAt(open.Count - 1);
                             if (field.CodeEnd < 0) field.CodeEnd = offset;
-                            if (!field.InOthersCode && !field.HoldsOther && field.Begin.Element(W.ffData) is null
+                            if (!field.InOthersCode && !field.HoldsOther && !HoldsChanges(paragraph, field.Begin, child)
+                                && field.Begin.Element(W.ffData) is null
                                 && field.First >= 0 && field.First >= start && field.Last <= start + length
                                 && (!replacing || start < field.First || (field.FirstInCode && start + length > field.CodeEnd)))
                                 whole.Add((chars.IndexOf(field.Begin), chars.IndexOf(child)));
@@ -1015,6 +1014,16 @@ public sealed partial class DocxSession
         return whole.Where(f => !whole.Exists(o => o.Begin < f.Begin && f.End < o.End)).ToList();
     }
 
+    /// <summary>Whether a tracked change or a simple field lies between a field's begin and end characters, or holds
+    /// either one; an edit takes such a field's text alone (<see cref="WholeFieldsIn"/>).</summary>
+    private static bool HoldsChanges(XElement paragraph, XElement begin, XElement end)
+    {
+        static bool IsChange(XElement e) => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom
+            || e.Name == W.moveTo || e.Name == W.fldSimple;
+        return paragraph.Descendants().SkipWhile(e => e != begin).TakeWhile(e => e != end).Any(IsChange)
+            || begin.Ancestors().Concat(end.Ancestors()).TakeWhile(a => a != paragraph).Any(IsChange);
+    }
+
     /// <summary>A field being read by <see cref="WholeFieldsIn"/>: where its text starts and ends so far, where its code's
     /// text ends, and whether it holds anything besides text and code.</summary>
     private sealed class FieldText(XElement begin, bool inOthersCode)
@@ -1027,39 +1036,6 @@ public sealed partial class DocxSession
         public int Last { get; set; } = -1;
         public int CodeEnd { get; set; } = -1;
         public bool HoldsOther { get; set; }
-    }
-
-    /// <summary>The simple fields (<c>w:fldSimple</c>) of <paramref name="paragraph"/> an edit of the span takes whole, by the rule of
-    /// <see cref="WholeFieldsIn"/>, as their positions among the paragraph's simple fields.</summary>
-    private static List<int> WholeSimpleFieldsIn(XElement paragraph, int start, int length, bool replacing)
-    {
-        var simple = paragraph.Descendants(W.fldSimple).ToList();
-        var span = new Dictionary<XElement, (int First, int Last)>();
-        int offset = 0;
-        foreach (var run in InlineRuns(paragraph))
-        {
-            int textLength = RunText(run).Length;
-            if (textLength > 0 && run.Ancestors(W.fldSimple).FirstOrDefault() is { } field)
-                span[field] = span.TryGetValue(field, out var seen) ? (seen.First, offset + textLength) : (offset, offset + textLength);
-            offset += textLength;
-        }
-        return span.Where(f => f.Value.First >= start && f.Value.Last <= start + length
-                && (!replacing || start < f.Value.First))
-            .Select(f => simple.IndexOf(f.Key)).ToList();
-    }
-
-    /// <summary>Remove each simple field of <paramref name="paragraph"/> named by its position among them (see
-    /// <see cref="WholeSimpleFieldsIn"/>) whose runs the edit has emptied, in a tracked insertion or link too; one still
-    /// holding other content (a note reference) stays.</summary>
-    private static void RemoveWholeSimpleFields(XElement paragraph, IReadOnlyList<int> fields)
-    {
-        var simple = paragraph.Descendants(W.fldSimple).ToList();
-        foreach (var field in fields.Select(i => simple[i]))
-            if (field.Elements().All(Emptied))
-                field.Remove();
-
-        static bool Emptied(XElement e) => e.Name == W.r ? e.Elements().All(IsFieldChrome)
-            : (e.Name == W.ins || e.Name == W.del || e.Name == W.hyperlink) && e.Elements().All(Emptied);
     }
 
     /// <summary>A field character, field code, empty text or a run's properties: what is left of a field's runs once an

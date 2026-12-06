@@ -167,17 +167,18 @@ public class DocxSessionFieldEdgeTests
             Assert.Equal(($"Gate {shown} wide", FieldCount(xml)), View(session.Save(), reject: true));
     }
 
-    // Control: under tracking, a field whose text goes one deletion at a time goes whole with the last, the text deleted
-    // before being no content the field holds.
+    // Under tracking, a field whose text an earlier edit partly deleted keeps its field when the rest goes: its characters,
+    // deleted around the earlier deletion, would be two revisions that review restores one at a time.
     [Fact]
-    public void DeletingAFieldsTextInTwoTrackedEdits_RemovesTheWholeField()
+    public void DeletingTheRestOfAFieldsPartlyDeletedText_KeepsTheField()
     {
         using var session = Open(Paragraph(Field(Code(" PAGE "), Run("78")), "apart"), tracked: true);
         Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 1, "").Success);
-        Assert.Equal(("Gate 8 wide", 1), View(session.Save()));
         Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 1, "").Success);
-        Assert.Equal(("Gate  wide", 0), View(session.Save()));
+        Assert.Equal(("Gate  wide", 1), View(session.Save()));
         Assert.Equal(("Gate 78 wide", 1), View(session.Save(), reject: true));
+        Assert.True(session.RejectRevision(session.ListRevisions().First().Id).Success);
+        Assert.DoesNotContain(Body(session.Save()).Descendants(W.fldChar), c => c.Ancestors(W.del).Any());
     }
 
     [Theory]
@@ -359,20 +360,20 @@ public class DocxSessionFieldEdgeTests
         }
     }
 
-    // A simple field whose text an untracked deletion takes goes whole, as a complex one does, its result's tracked
-    // insertion included.
+    // A field with a simple field in its code (a link's address a merge field gives) is edited as before: deleting the
+    // address keeps the merge field, and replacing all of the link's text keeps the link and its merge field.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DeletingASimpleFieldsText_RemovesTheSimpleField(bool inserted)
+    [InlineData("#harbor", "")]
+    [InlineData("#harborDock", "Pier")]
+    public void AFieldWithASimpleFieldInItsCode_IsEditedAsBefore(string find, string replace)
     {
-        var result = inserted ? $"<w:ins w:id=\"9\" w:author=\"Rev\" w:date=\"2026-01-01T00:00:00Z\">{Run("7")}</w:ins>" : Run("7");
-        using var session = Open(Run("Gate ") + "<w:fldSimple w:instr=\" PAGE \">" + result + "</w:fldSimple>" + Run(" wide"), tracked: false);
-        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 1, "").Success);
+        var link = Char("begin") + Code(" HYPERLINK \"") + "<w:fldSimple w:instr=\" MERGEFIELD Url \">" + Run("#harbor")
+            + "</w:fldSimple>" + Code("\" ") + Char("separate") + Run("Dock") + Char("end");
+        using var session = Open(Paragraph(link, "apart"), tracked: false);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, find.Length, replace).Success);
         var body = Body(session.Save());
-        Assert.Empty(body.Descendants(W.fldSimple));
-        Assert.Empty(body.Descendants(W.ins));
-        Assert.Equal("Gate  wide", session.GetAnchorInfo(Anchor(session))!.VisibleText);
+        Assert.Single(body.Descendants(W.fldSimple));
+        Assert.Single(body.Descendants(W.fldChar), c => (string?)c.Attribute(W.fldCharType) == "begin");
     }
 
     // Controls: an edit that leaves some of a field's text keeps the field, and a span wholly inside a field's code, which
