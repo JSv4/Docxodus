@@ -194,9 +194,10 @@ const budgetsKiB = {
   // bytes: 168.717/168.825/147.619 KiB, and its second review (a picture's key without the style beside pictures gives it,
   // look-alike pictures refused unless all go, pictures kept from a drag) takes back 18/32/24: 168.699/168.793/147.595
   // KiB, and its third (pictures compared where they stand, look-alikes the session will not remove counted, a refusal
-  // across paragraphs reported once rolled back) adds 129/143/106: 168.825/168.933/147.701 KiB. The editor's field
-  // follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's caret break, a typed
-  // space after a field, hidden text kept off the page in every block) bring them to 169.468/169.532/148.323 KiB. Raise
+  // across paragraphs reported once rolled back) adds 129/143/106: 168.825/168.933/147.701 KiB, and its fourth (a split
+  // paragraph's head compared with the pictures on its later pages) adds 14/11/29: 168.839/168.943/147.729 KiB. The
+  // editor's field follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's caret
+  // break, a typed space after a field, hidden text kept off the page in every block) bring them to 169.482/169.548/148.338 KiB. Raise
   // the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   'embed.bundle.js': 169.6,
   // Floating-picture height measurement brings this bundle just above 138 KiB.

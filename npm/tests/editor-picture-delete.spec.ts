@@ -17,6 +17,7 @@ const PICTURE = Array.from(fs.readFileSync(path.join(
  *  are inserted (the last offset first), their widths in points, text alternative and title. */
 interface Shape {
   vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean; untrackedFirst?: boolean;
+  splitByDeletedBreak?: { theirs: boolean };
   widths?: readonly number[]; altText?: string; titles?: readonly string[];
 }
 
@@ -79,6 +80,15 @@ function linkedPicturesDocx(text: string, pictures: number[]): Uint8Array {
   return pictureDocx(body + textRun(text.slice(from)), pictures.map((_, k) => `https://example.com/page${k + 1}`));
 }
 
+/** A paragraph of two pictures alike, `Picture 1` and `Picture 2`, with a page break between them deleted under tracking:
+ *  the page view shows them on two pages, the paragraph split between them, and the session holds both at offset 0. The
+ *  first is in another author's tracked insertion when it is `theirs`. */
+function splitByDeletedBreakDocx(theirs: boolean): Uint8Array {
+  const first = theirs ? `<w:ins w:id="1" w:author="A. Counsel" w:date="2026-01-01T00:00:00Z">${drawingRun(1)}</w:ins>` : drawingRun(1);
+  const deletedBreak = '<w:del w:id="2" w:author="A. Counsel" w:date="2026-01-01T00:00:00Z"><w:r><w:br w:type="page"/></w:r></w:del>';
+  return pictureDocx(first + deletedBreak + drawingRun(2));
+}
+
 /**
  * Opens `DocxEditor` over one paragraph `text` with a picture inserted at each offset of `pictures` (named `Picture 1`,
  * `Picture 2`, … in the order they stand), by `author` under tracking when one is given.
@@ -88,7 +98,8 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
   const fixture = shape.vmlFirst ? Array.from(vmlThenDrawingDocx(text, pictures))
-    : shape.linked ? Array.from(linkedPicturesDocx(text, pictures)) : null;
+    : shape.linked ? Array.from(linkedPicturesDocx(text, pictures))
+    : shape.splitByDeletedBreak ? Array.from(splitByDeletedBreakDocx(shape.splitByDeletedBreak.theirs)) : null;
   await page.evaluate(({ text, pictures, png, options, author, shape, fixture }) => {
     const w = window as any;
     const D = w.Docxodus;
@@ -523,6 +534,31 @@ test('in page view, Backspace takes an inline picture beside one placed on the p
 
   expect(await saved(page)).toMatchObject({ content: '[Picture 2]ab', failures: [] });
 });
+
+// Review of issue #1906: in page view a paragraph split over pages shows its head on one page and the rest on the next,
+// where the session renders it whole. A picture taken from the head is the one whose removal leaves the head as the page
+// shows it and the rest of the paragraph as it was: one on the next page, alike and at the same offset, is not it. A page
+// break deleted under tracking still splits the paragraph, and counts no offset, so the pictures beside it share one.
+for (const theirs of [true, false]) {
+  test(`in page view, Backspace after ${theirs ? 'another author\'s' : 'a'} picture in a split paragraph's head takes only that picture`, async ({ page }) => {
+    await openWithPictures(page, '', [0, 0], { paginated: true, trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' },
+      undefined, { splitByDeletedBreak: { theirs } });
+    expect(await page.evaluate(() => {
+      const head: HTMLElement = (window as any).block();
+      return [head.dataset.docxSplitParagraph, head.querySelectorAll('img').length];
+    })).toEqual(['true', 1]);
+    await caretBeside(page, 0, 'after');
+    await page.keyboard.press('Backspace');
+
+    const doc = await saved(page);
+    if (theirs) {
+      expect(doc.content).toBe('[Picture 1][Picture 2]');
+      expect(doc.failures).toEqual([expect.objectContaining({ message: expect.stringContaining("another author's tracked insertion") })]);
+    } else {
+      expect(doc).toMatchObject({ content: '[-Picture 1][Picture 2]', failures: [] });
+    }
+  });
+}
 
 // Review of issue #1906: a refusal of the text of an edit that also took a picture is reported once both are undone and
 // the paragraph shows the picture again, also when the text is several spans, as either side of a field is. In page view
