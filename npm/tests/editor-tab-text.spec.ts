@@ -295,8 +295,8 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     ['tab only', '<w:p><w:r><w:tab/></w:r></w:p>', '\t'],
     ['class-styled text', '<w:p><w:r><w:rPr><w:b/><w:i/><w:spacing w:val="40"/></w:rPr><w:t>Bold</w:t><w:tab/><w:t>Italic</w:t></w:r></w:p>', 'Bold\tItalic'],
     ['rich text', '<w:p><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>Bold</w:t><w:tab/><w:t>Italic</w:t></w:r></w:p>', 'Bold\tItalic'],
-    ['plain paragraph control', '<w:p><w:r><w:t>One Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One Two\n\nThree'],
-    ['two paragraphs', '<w:p><w:r><w:t>One</w:t><w:tab/><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One\tTwo\n\nThree'],
+    ['plain paragraph control', '<w:p><w:r><w:t>One Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One Two\nThree'],
+    ['two paragraphs', '<w:p><w:r><w:t>One</w:t><w:tab/><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>', 'One\tTwo\nThree'],
   ] as const) {
     test(`copy retains plain and rich content: ${name}`, async ({ page, context }) => {
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -459,5 +459,87 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     await caretIn(page, 'Plain', 'Plain control text', 5);
     await page.keyboard.type('!');
     expect((await saved(page))[3]).toBe('Plain! control text');
+  });
+  // Issue #1886, review on main: the editor's own copy across paragraphs writes the text the page shows. Hidden text and
+  // a symbol's stored character stay out of it, capitals are as shown, and a selection reaching a paragraph the editor
+  // does not edit (a moved paragraph's source) is left to the browser's copy, which keeps that paragraph's text.
+  async function copyAcross(page: Page, first: string, last: string) {
+    await page.evaluate(({ first, last }) => {
+      const w = window as any;
+      const from: HTMLElement = w.block(first), to: HTMLElement = w.block(last);
+      from.focus();
+      const range = document.createRange();
+      range.setStart(from, 0);
+      range.setEnd(to, to.childNodes.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    }, { first, last });
+    await page.keyboard.press('Control+c');
+    return page.evaluate(() => navigator.clipboard.readText());
+  }
+
+  test('copy across paragraphs leaves hidden text out', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:t>Alpha</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toBe('Alpha\nBeta');
+  });
+
+  test('copy across paragraphs writes the glyph a symbol shows', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:t xml:space="preserve">Box </w:t><w:sym w:font="Wingdings" w:char="F0FE"/></w:r></w:p>'
+      + '<w:p><w:r><w:t>Next</w:t></w:r></w:p>');
+    const glyph = await page.evaluate(() => (window as any).block('Box').querySelector('[data-docx-symbol-text]')?.textContent);
+    expect(glyph).toBeTruthy();
+    expect(glyph).not.toBe('\uF0FE');
+    expect(await copyAcross(page, 'Box', 'Next')).toBe(`Box ${glyph}\nNext`);
+  });
+
+  test('copy across paragraphs writes capitals as the page shows them', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:rPr><w:caps/></w:rPr><w:t>Alpha</w:t></w:r></w:p><w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toBe('ALPHA\nBeta');
+  });
+
+  test('copy across paragraphs writes capitals in the run\'s language', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:rPr><w:caps/><w:lang w:val="tr-TR"/></w:rPr><w:t>istanbul</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await copyAcross(page, 'istanbul', 'Beta')).toBe('\u0130STANBUL\nBeta');
+  });
+
+  test('copy across paragraphs writes capitals in a run whose language the browser does not take', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:rPr><w:caps/><w:lang w:val="x-none"/></w:rPr><w:t>Alpha</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await page.evaluate(() => (window as any).block('Alpha').querySelector('[lang="x-none"]') !== null)).toBe(true);
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toBe('ALPHA\nBeta');
+  });
+
+  test('copy across paragraphs leaves a heading\'s whole text, for a running STYLEREF, out of the HTML', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:t>Alpha</w:t></w:r></w:p><w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    await page.evaluate(() => (window as any).block('Alpha').setAttribute('data-styleref-text', 'Alpha'));
+    await copyAcross(page, 'Alpha', 'Beta');
+    const html = await page.evaluate(async () => {
+      const items = await navigator.clipboard.read();
+      return (await items[0].getType('text/html')).text();
+    });
+    expect(html).toContain('Beta');
+    expect(html).not.toContain('data-styleref-text');
+  });
+
+  test('copy across a moved paragraph\'s source keeps its text', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const mark = 'w:author="Author" w:date="2026-01-01T00:00:00Z"';
+    await openEditor(page, true, '<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>'
+      + `<w:p><w:pPr><w:rPr><w:moveFrom w:id="1" ${mark}/></w:rPr></w:pPr><w:moveFromRangeStart w:id="2" ${mark} w:name="move1"/>`
+      + `<w:moveFrom w:id="3" ${mark}><w:r><w:t>Moved</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="2"/></w:p>`
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>'
+      + `<w:p><w:pPr><w:rPr><w:moveTo w:id="4" ${mark}/></w:rPr></w:pPr><w:moveToRangeStart w:id="5" ${mark} w:name="move1"/>`
+      + `<w:moveTo w:id="6" ${mark}><w:r><w:t>Moved</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="5"/></w:p>`);
+    expect(await page.evaluate(() => (window as any).editor.root.querySelectorAll('p[data-anchor]:not([contenteditable="true"])').length))
+      .toBeGreaterThan(0);
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toContain('Moved');
   });
 });

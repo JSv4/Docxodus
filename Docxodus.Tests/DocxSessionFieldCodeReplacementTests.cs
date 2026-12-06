@@ -159,13 +159,14 @@ public class DocxSessionFieldCodeReplacementTests
                 Assert.Equal(expected, shown.Value);
                 Assert.DoesNotContain(shown.Descendants(Xhtml.a), a => a.Value.Contains('R'));
 
-                // The text is before the field's begin character, in an insertion when tracked; the field stays.
+                // The text is where the field was, in an insertion when tracked, and the field goes whole (issue #1886):
+                // untracked no field character is left, and tracked each one is deleted, after the text.
                 var paragraph = XElement.Parse(session.Raw.GetXml(anchor));
                 var text = Assert.Single(paragraph.Descendants(W.t), t => t.Value == "R");
-                var begin = paragraph.Descendants(W.fldChar).First(c => (string?)c.Attribute(W.fldCharType) == "begin");
-                Assert.True(text.IsBefore(begin));
                 Assert.Equal(tracked, text.Ancestors(W.ins).Any());
-                Assert.Equal(2, paragraph.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
+                var chars = paragraph.Descendants(W.fldChar).ToList();
+                Assert.Equal(tracked ? field.Split("<w:fldChar").Length - 1 : 0, chars.Count);
+                Assert.All(chars, c => Assert.True(c.Ancestors(W.del).Any() && text.IsBefore(c)));
             }
     }
 

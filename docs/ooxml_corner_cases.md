@@ -999,8 +999,8 @@ digits are formatted differently (one bold, one not) still shows as moved, as be
 
 - `Docxodus/Ir/Diff/IrBlockAligner.cs`: the minimum check in `CollectAnchors` and the pass
   before `DetectCrossGapMoves` that turns a recorded exact pair into a move;
-  `EnforceInPlaceOrderMonotonicity`, which weighs a pair of short paragraphs like a blank
-  spacer under the minimum, and `RefillShortLeftovers`.
+  `EnforceInPlaceOrderMonotonicity`, which under the minimum weighs a pair of blank
+  paragraphs as a blank spacer and a pair of labels as one block, and `RefillShortLeftovers`.
 - `Docxodus/Ir/Diff/IrBlockSimilarity.cs`: `HasAnchorWords` counts a word split across
   formatting runs once.
 
@@ -10173,21 +10173,58 @@ read at the text holding them, since one run can hold a separate character and t
 merged address), is edited in place. The session cannot tell typing over a field that shows nothing from an
 agent replacing that field's nested result (the span is the same), so the editor sends typing over an atom as
 two edits in one undo step: the text, inserted beside the field while it stands, then the deletion of the
-field's text wherever the insertion left it (the engine puts text inserted at a field's start after the field
-when the field's begin character shares a run with the text before it). The editor keeps each atom's
+field's text wherever the insertion left it (before #1886 the engine put text inserted at a field's start after
+the field when the field's begin character shared a run with the text before it). The editor keeps each atom's
 element with its place in the committed text (its length without the converter's direction marks). An atom is still
 there when its element is, or when an element nothing accounts for has its kind, type and counted text and the text
 before it or after it is as it was: Chromium swaps the element of the atom after a link built from a merged address
 for a copy during some key presses that change nothing (ArrowRight, then Delete), and an edit must not read that as a
-removed field (#1887). An atom an edit took out goes whole: the text diff is bounded to cover it, so no character of its counted text is matched with the
-same character beside it or typed in its place. An edit the diff puts partly inside an atom still there (text typed
-beside a field whose counted text begins with the typed character) moves to the atom's edge, still covering every
-atom taken out and touching no other, else widens to cover it. A field
+removed field (#1887). The editor commits a block's change part by part (#1886): each atom the edit left divides the committed text and
+the block's text, and each part between atoms that changed is one span, from its first changed character to its
+last (`editSpans`); the spans go to the session last first, in one undo step. As one span from the first changed
+character to the last, edits on both sides of an atom, made before the block committed, covered it and rewrote the
+field as text, its hidden code included, and deleting literal text alike the next atom's counted text could take
+that atom's characters instead of the literal. An atom an edit took out goes whole: the text diff is bounded to cover
+it, so no character of its counted text is matched with the same character beside it or typed in its place. Only
+when the atoms left are not in their recorded order is the edit one span; one the diff then puts partly inside an
+atom still there moves to the atom's edge, still covering every atom taken out and touching no other, else widens to
+cover it. A selection holding an atom, and a link built around one, are not dragged: dropped, the atom would be the
+text it shows, a copy that is no field. The editor also handles the keys and the pointer beside an atom itself
+(#1886): Backspace just after, or Delete just before, an atom removes the atom's box (with a link holding nothing
+else), as a tab's box is removed, where Chromium's own deletion took the atoms after it and the text beyond them,
+even with the atom alone selected, and in a right-to-left paragraph took only the converter's direction mark; a click
+inside an atom puts the caret beside it on the side clicked, and a double click selects it, where typing went
+nowhere. Any edit of a selection holding an atom is made by script: the selection is taken, each atom's whole box with
+it, then typed or pasted text goes in at the caret, and an IME composition starts there. Chromium composes nothing over
+a non-editable box, and with a link built around an atom on each side of the selection
+(`<a href><span contenteditable="false" data-field>…</span></a><span contenteditable="false" data-field>b</span><a
+href><span contenteditable="false" data-field>…</span></a>`, the middle atom selected) its own typing, deletion, paste
+or cut removed the selected atom, the second link and the rest of the paragraph, with no script running, and inserted
+nothing. Only a selection within the atom's paragraph is taken so: one reaching other paragraphs is left to the browser,
+as the editor commits only the paragraph it is in. Backspace and Delete take an atom only when nothing that shows lies
+between it and the caret: an image beside an atom takes no offset. ArrowRight over a link built around an atom stops inside the link, past the
+atom, and Shift+ArrowRight from there selects only the link's edge, over which Chromium's own typing inserted nothing:
+such a selection is a caret at its end outside the link. A field
 pasted in the editor is the clipboard's plain text, what the field shows; its HTML is never inserted. A copy
-or cut across paragraphs writes each field as the text it shows too. A paragraph that shows nothing but fields (an
+or cut across paragraphs writes each field as the text it shows too, and puts one line break between paragraphs, an
+empty paragraph an empty line, a copy each list item's number; the browser's own copy put a blank line between them,
+and the space an empty paragraph renders as was its text in a cut (#1886). The editor writes the clipboard of every
+copy or cut that spans paragraphs or touches a paragraph holding a field, also one that starts in the editor outside
+every paragraph (fired at the document), with each element's formatting in its style and without `data-committed-text`
+or `data-field-cached`, which hold the text the page hides. A copy of a selection that starts outside the editor, in
+the host page, is the browser's own, and its HTML still carries those attributes; keeping hidden text out of the
+page's attributes altogether would close that too. A paragraph that shows nothing but fields (an
 atom with an empty result, a page field with none) renders a placeholder space the session does not hold, after the
-fields; typing after it is an insertion at the end of the session's text, and the editor reads the session's own text
-to know the placeholder is there (#1887), and a replacement of the atom checks the session against the text the session holds, without the placeholder, so the text goes beside the field and not into its hidden result. A field inside a rendered tracked deletion is not part of the paragraph's text.
+fields. The editor, reading the session's own text to know it is the placeholder (#1887), makes it the break Chromium
+holds the caret with on a line that shows nothing, which no offset or commit counts (#1886). The block's text is then
+the session's from the start: a command right after typing there (bold, a font size, a comment, Tab, find and replace,
+a selection into the next paragraph) acts on the typed text, where it was refused or landed one character late, and
+nothing is taken out of the paragraph by script later, which had put the browser's own undo history out of step with
+the page. Backspace at the end of such a paragraph takes the field, as beside any field that shows nothing. The break
+Chromium puts before such fields when a deletion leaves the paragraph showing nothing (Backspace taking the only
+character shown beside them) goes to the paragraph's end right after the deletion, where it is that placeholder too;
+before, it was saved as a line break, at once or once text was typed beside it. A field inside a rendered tracked
+deletion is not part of the paragraph's text.
 Without it, typing at the end of `If: First tail` landed inside `tail`, and an edit after a merged link
 rewrote the hidden address. Fields a revision mark starts are atoms inside it, and the text before a tab
 groups its fields when one hides code text. As a safety net, hidden code text converted outside any field's
@@ -10212,6 +10249,28 @@ Bookmarks, comment ranges and revision marks in a field's code are not run child
 in place (a bookmark there stays a link target); a comment or note reference run there is hidden, as it
 already was in parts with evaluated fields.
 
+Edits at a field's edges (#1886). Generated documents often put a field character in the run of the text beside
+it: `<w:r><w:t>Page </w:t><w:fldChar w:fldCharType="begin"/></w:r>`, or `<w:fldChar w:fldCharType="end"/><w:t> of</w:t>`
+in one run. An insertion at that text's edge (`InsertTextAtBoundary`) resolves to the whole run, and stepping out of
+the field from a run that holds a field character carried the text to the field's far side, or past the end
+character to the end of the run's text (`Page 7X`, `Page 7 ofY`, whether an agent or the editor sent the edit). The
+run is now cut at the boundary (`CutRunBefore`, which `PlaceBesideFieldMark` shares) when the boundary is outside
+every field, inside the insertion's one undo step, and the text goes on its own side. Stepping out of a field counts
+every field character of a run (`FieldEndAfter`, `FieldBeginBefore`): they read only each run's first, so in a
+generated "Page X of Y" whose `<w:fldChar end/><w:t> of </w:t><w:fldChar begin/>` is one run, text typed after the
+NUMPAGES result went inside it. An edit that takes all of a field's text (a deletion, or a replacement whose text goes
+before the field: the span starts before the field's text, or in its code and reaches past it) takes the whole field: its code and field
+characters go too, or under tracking are marked deleted, so rejecting brings the field back (`WholeFieldsIn`,
+`RemoveWholeFields`). Left behind, the emptied field showed its result again at the next field update: a deleted page
+number came back. A field holding anything besides its text, code, nested fields and markers (a comment or note
+reference, a picture, an equation, a permission range, a tracked or formatting change, a simple field, a form field)
+keeps its field, and only its text goes, as before: taken whole, it would lose what it holds, or under tracking leave
+its characters deleted on both sides of it, two revisions that review can restore one at a time. A bookmark in the
+result is a marker and stays where it was when the field goes. A replacement written into a field's result, or wholly
+in its code, keeps the field, as a link's display text or a form field's value must; a form field is never taken; and
+a field in another field's code, also one begun in an earlier paragraph, is edited in place. Simple fields
+(`w:fldSimple`) are edited as before.
+
 Known limits:
 
 - A nested field is not recalculated: in a paginated header `{ IF { PAGE } > 1 "Later" "First" }` shows its
@@ -10222,19 +10281,19 @@ Known limits:
   `my file.pdf`) as one address is not established; Docxodus reads it as one.
 - Not covered: text in a `w:t` placed directly in a field's code outside any nested field, and fields in the
   comments part.
+- A replace-all that deletes a field's text in pieces (`ReplaceTextRange` deleting each `7` of a page number `77`)
+  leaves the emptied field, as before: no one piece holds all of its text.
 - A paragraph that is all code (inside a field begun in an earlier paragraph whose result is in a later one)
-  shows nothing, and an edit there stays in the code, where it does not show either.
+  shows nothing. The converter marks it `data-docx-field-code` in an editor's HTML (from the field annotations,
+  `ReadRenderableFields`: a paragraph's annotation is the field state where it starts, so an empty paragraph in the
+  code is marked too; a field left open has no code region, and text written directly in a field's code shows, so
+  neither marks one). The editor refuses text put there (typing, Tab, Enter, a picture, a selection replaced from
+  there), as it went into the field's code (#1886). It stays editable, so joining it with a neighbour or a selection
+  across it acts as for any paragraph.
 - A field pasted into the editor as HTML with no plain text alongside pastes nothing: the editor reads only a
   paste's plain text when its HTML holds a field marker, and never inserts clipboard HTML.
 - In the editor, an atom's result is not editable in place, as a stamped reference's is not: a merge-built
-  link's text is replaced or deleted whole. Typing after a click inside an atom, and an IME composition over a
-  selected atom, change nothing, for either kind of atom; select the atom and type, or type beside it. Deleting an atom removes the field's text and leaves the field's
-  code with empty results, which is valid and which Word fills in again on an update.
-- The editor commits a block's change as one span of its text: two edits a field atom lies between, committed
-  together (typing beside an atom, then a deletion beyond it, before the block commits), make one span that
-  covers or reaches into the atom, which then goes as an atom typed over does: the field is replaced by the text
-  that span holds in the page's counting, its hidden code text included. A stamped reference field's atom does
-  the same.
+  link's text is replaced or deleted whole.
 
 Tests: `Docxodus.Tests/WmlToHtmlConverterFieldInstructionTests.cs`,
 `Docxodus.Tests/WmlToHtmlConverterFieldCodeEditorTests.cs`, `npm/tests/editor-field-code-atom.spec.ts`.

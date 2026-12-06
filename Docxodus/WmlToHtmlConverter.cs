@@ -7920,6 +7920,11 @@ namespace Docxodus
                 ? new XAttribute("data-anchor", (string)paragraph.Attribute(PtOpenXml.Unid)!)
                 : null;
             var sourceAnchorAttr = implied ? null : SourceAnchorIdentityAttribute(settings, paragraph);
+            // A paragraph wholly in the code of a field begun in an earlier paragraph shows nothing and holds nothing an
+            // editor can edit: typed there, text went into the code (issue #1886). Marked, the editor keeps it read-only.
+            var fieldCodeAttr = anchorAttr != null && IsWhollyFieldCode(paragraph)
+                ? new XAttribute("data-docx-field-code", "true")
+                : null;
             var styleSourceAttrs = paragraph.Attribute(StyleReferenceSourceAttribute) is { } sourceStyle
                 ? new[] { new XAttribute("data-paragraph-style", sourceStyle.Value),
                     new XAttribute("data-styleref-text", (string?)paragraph.Attribute(StyleReferenceTextAttribute) ?? "") }
@@ -7959,6 +7964,7 @@ namespace Docxodus
                     rtl,
                     firstMark,
                     anchorAttr,
+                    fieldCodeAttr,
                     sourceAnchorAttr,
                     styleSourceAttrs,
                     ConvertContentThatCanContainFields(wordDoc, settings, paragraph.Elements()));
@@ -7982,6 +7988,7 @@ namespace Docxodus
                 implied ? new[] { new XAttribute("data-docx-implied-table-end", "true"),
                     new XAttribute("contenteditable", "false"), new XAttribute("aria-hidden", "true") } : null,
                 anchorAttr,
+                fieldCodeAttr,
                 sourceAnchorAttr,
                 styleSourceAttrs,
                 alignedTabContent ?? new List<object?> { txElementsPrecedingTab,
@@ -12609,6 +12616,33 @@ namespace Docxodus
             return kind(prefix.ToString());
         }
 
+        /// <summary>Whether a paragraph of <paramref name="root"/> starts while a field is open in its code, as one in the code
+        /// of a field begun in an earlier paragraph does: the annotation pass then marks the paragraphs that lie wholly in a
+        /// field's code (<see cref="FieldCodeParagraphAttribute"/>).</summary>
+        private static bool HasParagraphInFieldCode(XElement root)
+        {
+            var open = new Stack<bool>(); // For each open field: whether its code is still running.
+            foreach (var element in root.Descendants())
+            {
+                if (element.Name == W.p && open.Contains(true)) return true;
+                if (element.Name != W.fldChar) continue;
+                switch ((string?)element.Attribute(W.fldCharType))
+                {
+                    case "begin":
+                        open.Push(true);
+                        break;
+                    case "separate" when open.Count > 0:
+                        open.Pop();
+                        open.Push(false);
+                        break;
+                    case "end" when open.Count > 0:
+                        open.Pop();
+                        break;
+                }
+            }
+            return false;
+        }
+
         /// <summary>Whether a field's code holds something a nested field would show: a nested field's result (from its
         /// separate character on), or a simple field. That content is part of the code and does not show (issue #1875).
         /// A nested field with no result, such as the data field a citation manager nests in its citation's code, shows
@@ -12660,6 +12694,23 @@ namespace Docxodus
                 : null;
 
         private const string HiddenCodeKind = "code";
+
+        /// <summary>Whether <paramref name="paragraph"/> lies wholly in the code of a field begun in an earlier paragraph
+        /// (<see cref="FieldCodeParagraphAttribute"/>).</summary>
+        private static bool IsWhollyFieldCode(XElement paragraph) => paragraph.Attribute(FieldCodeParagraphAttribute) != null;
+
+        /// <summary>Set by <see cref="ReadRenderableFields"/> on a paragraph that starts in the code of a field that closes and
+        /// whose run content, if any, is all what the code hides (<see cref="HiddenInFieldCode"/>). An attribute, unlike the
+        /// annotations, survives the tree rewrites before the paragraph is converted.</summary>
+        private static readonly XName FieldCodeParagraphAttribute = PtOpenXml.pt + "FieldCodeParagraph";
+
+        /// <summary>Whether a run's child <paramref name="element"/> is something a field's code hides: code text, or a field
+        /// character or a result the converter hides in the code of a field around it.</summary>
+        private static bool HiddenInFieldCode(XElement element) =>
+            element.Name == W.instrText || element.Name == W.delInstrText
+            || element.Attribute(HiddenFieldInstructionAttribute) != null
+            || (element.Name == W.fldChar && element.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?.FirstOrDefault()
+                ?.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText);
 
         private const string FieldAtomKind = "atom";
 
@@ -12733,7 +12784,8 @@ namespace Docxodus
                 && !(part is FootnotesPart or EndnotesPart && !settings.RenderFootnotesAndEndnotes)
                 && part.GetXDocument().Root != null).ToList();
             var resolving = rendered.Where(part => HasResolvableFields(part.GetXDocument().Root!)).ToList();
-            var parts = rendered.Where(part => resolving.Contains(part) || HasFieldInInstruction(part.GetXDocument().Root!)).ToList();
+            var parts = rendered.Where(part => resolving.Contains(part) || HasFieldInInstruction(part.GetXDocument().Root!)
+                || HasParagraphInFieldCode(part.GetXDocument().Root!)).ToList();
             if (parts.Count == 0) return;
             // Main is also the source of running style references. Its field annotations are
             // always required by body conversion, even if it has no supported field of its own.
@@ -12798,6 +12850,18 @@ namespace Docxodus
                     if (!index.TryGetValue(owner.Id, out var list)) index[owner.Id] = list = new List<XElement>();
                     list.Add(element);
                 }
+            }
+            // A paragraph that starts in the code of a field that closes (a paragraph's annotation is the field state where it
+            // starts), and whose run content, if any, is all what that code hides, lies wholly in the code: an empty paragraph
+            // there too. Text written directly in a field's code shows, and a field left open has no code region.
+            foreach (var paragraph in root.Descendants(W.p))
+            {
+                var codeOf = paragraph.Annotation<Stack<FieldRetriever.FieldElementTypeInfo>>()?
+                    .Where(i => i.FieldElementType == FieldRetriever.FieldElementTypeEnum.InstrText).ToList();
+                if (codeOf is { Count: > 0 } && codeOf.All(i => complete.Contains(i.Id))
+                    && paragraph.Descendants(W.r).Where(run => run.Ancestors(W.p).First() == paragraph)
+                        .SelectMany(run => run.Elements()).Where(e => e.Name != W.rPr).All(HiddenInFieldCode))
+                    paragraph.SetAttributeValue(FieldCodeParagraphAttribute, true);
             }
             var fields = root.Descendants().Where(e => e.Name == W.fldSimple
                 || (e.Name == W.fldChar && (string?)e.Attribute(W.fldCharType) == "begin")).ToList();

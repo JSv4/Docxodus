@@ -1,4 +1,8 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
 import { test, expect, Page } from '@playwright/test';
+import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 
 // Issue #1875: a field whose code holds another field's result shows only its own result. The session still counts
 // the hidden result as the paragraph's text, so in the editor the field is one atom, a field marker whose cached text is
@@ -369,6 +373,222 @@ test('a selection across blocks copies and cuts each field as the text it shows'
   expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
 });
 
+// Issue #1886: a copy or cut puts no text the page hides on the clipboard, in the HTML's attributes either, and a copy
+// across paragraphs is the text a cut of it gives: a line for each paragraph, an empty paragraph an empty line.
+async function clipboardAfter(page: Page, key: 'Control+C' | 'Control+X') {
+  await page.keyboard.press(key);
+  return page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return { text: await navigator.clipboard.readText(), html: await (await item.getType('text/html')).text() };
+  });
+}
+
+/** Select from the start of block `from` to the end of block `to`. */
+const selectAcross = (page: Page, from: number, to: number) => page.evaluate(([from, to]) => {
+  const blocks: HTMLElement[] = (window as any).blocks();
+  blocks[from].focus();
+  const range = document.createRange();
+  range.setStart(blocks[from], 0);
+  range.setEnd(blocks[to], blocks[to].childNodes.length);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+}, [from, to]);
+
+for (const key of ['Control+C', 'Control+X'] as const) {
+  for (const [name, to] of [['in one paragraph', 0], ['across paragraphs', 1]] as const) {
+    test(`${key} of fields ${name} writes no hidden text into the clipboard HTML`, async ({ page, context }) => {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await openBlocks(page, [run('Lead ') + fields[0].xml + mergedLink, `<w:p>${run('Next')}</w:p>`]);
+      await selectAcross(page, 0, to);
+      const { text, html } = await clipboardAfter(page, key);
+      expect(text).toBe(to === 0 ? 'Lead FirstVisit' : 'Lead FirstVisit\nNext');
+      expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+    });
+  }
+}
+
+test('a copy across paragraphs is the text a cut of them gives, an empty paragraph an empty line', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('First ') + fields[0].xml, '<w:p/>', `<w:p>${run('Third')}</w:p>`]);
+  await selectAcross(page, 0, 2);
+  const copied = await clipboardAfter(page, 'Control+C');
+  await selectAcross(page, 0, 2);
+  const cut = await clipboardAfter(page, 'Control+X');
+  expect(copied.text).toBe('First First\n\nThird');
+  expect(cut.text).toBe(copied.text);
+});
+
+// Issue #1886: a paragraph wholly in the code of a field begun in an earlier paragraph takes no typed text: typed there,
+// text replaced the field's code. The paragraph stays editable, so the keys and selections beside it act as beside any.
+const codeParagraphs = [run('Mesa ') + char('begin') + code(' IF 1 = 1 '), `<w:p>${code('"Shown" "Other" ')}</w:p>`,
+  `<w:p>${char('separate')}${run('Shown')}${char('end')}${run(' canyon')}</w:p>`];
+
+/** The saved document's paragraphs' XML, joined. */
+async function savedDocumentXml(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:')).map((id) => s.raw.getXml(id)).join('');
+    } finally { s.close(); }
+  });
+}
+
+const caretInBlock = (page: Page, index: number, end: boolean) => page.evaluate(([index, end]) => {
+  const block: HTMLElement = (window as any).blocks()[index];
+  block.focus();
+  window.getSelection()!.selectAllChildren(block);
+  if (end) window.getSelection()!.collapseToEnd(); else window.getSelection()!.collapseToStart();
+}, [index, end] as const);
+
+test('text typed in a paragraph wholly in a field\'s code is refused, and the code stays', async ({ page }) => {
+  await openBlocks(page, codeParagraphs);
+  await expect(page.locator('p[data-docx-field-code]')).toHaveAttribute('contenteditable', 'true');
+  await caretInBlock(page, 1, true);
+  await page.keyboard.type('Q');
+  const { texts, failures } = await paragraphTexts(page);
+  expect(texts).toEqual(['Mesa ', '', 'Shown canyon']);
+  expect(failures).toEqual([expect.objectContaining({ code: 'unsupported_inline_boundary' })]);
+  expect(await savedDocumentXml(page)).toContain('"Shown" "Other" ');
+});
+
+for (const [name, act] of [
+  ['Tab', async (page: Page) => {
+    await caretInBlock(page, 1, true);
+    await page.keyboard.press('Tab');
+  }],
+  ['Enter', async (page: Page) => {
+    await caretInBlock(page, 1, true);
+    await page.keyboard.press('Enter');
+  }],
+  ['Typing over a selection from it into the next paragraph', async (page: Page) => {
+    await page.evaluate(() => {
+      const blocks: HTMLElement[] = (window as any).blocks();
+      blocks[1].focus();
+      const range = document.createRange();
+      range.setStart(blocks[1], 0);
+      range.setEnd(blocks[2].querySelector('span')!.firstChild!, 2);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await page.keyboard.type('Z');
+  }],
+] as const) {
+  test(`${name} in a paragraph wholly in a field's code is refused, and the code stays`, async ({ page }) => {
+    await openBlocks(page, codeParagraphs);
+    await act(page);
+    const { texts, failures } = await paragraphTexts(page);
+    expect(texts).toEqual(['Mesa ', '', 'Shown canyon']);
+    expect(failures).toEqual([expect.objectContaining({ code: 'unsupported_inline_boundary' })]);
+    const xml = await savedDocumentXml(page);
+    expect(xml).toMatch(/<w:instrText[^>]*>"Shown" "Other" <\/w:instrText>/);
+    expect(xml).not.toMatch(/<w:tab\b|>Z</);
+  });
+}
+
+for (const [name, act] of [
+  ['Backspace at the start of the paragraph after it', async (page: Page) => {
+    await caretInBlock(page, 2, false);
+    await page.keyboard.press('Backspace');
+  }],
+  ['Delete at the end of the paragraph before it', async (page: Page) => {
+    await caretInBlock(page, 0, true);
+    await page.keyboard.press('Delete');
+  }],
+] as const) {
+  test(`${name} joins it as beside any paragraph, keeping the field's code`, async ({ page }) => {
+    await openBlocks(page, codeParagraphs);
+    await act(page);
+    expect(await paragraphTexts(page)).toEqual({ texts: ['Mesa ', 'Shown canyon'], failures: [] });
+    expect(await savedDocumentXml(page)).toContain('"Shown" "Other" ');
+  });
+}
+
+test('typing over a selection across a paragraph wholly in a field\'s code replaces it as across any', async ({ page }) => {
+  await openBlocks(page, codeParagraphs);
+  await page.evaluate(() => {
+    const blocks: HTMLElement[] = (window as any).blocks();
+    blocks[0].focus();
+    const range = document.createRange();
+    range.setStart(blocks[0].querySelector('span')!.firstChild!, 2);
+    range.setEnd(blocks[2].querySelector('span')!.firstChild!, 2);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.type('x');
+  expect(await paragraphTexts(page)).toEqual({ texts: ['Mexown canyon'], failures: [] });
+});
+
+// Issue #1886: a copy across paragraphs keeps each list item's number, carries its formatting in each element's style
+// also where the editor styles by class, and is the editor's also when the selection starts in the editor outside
+// every paragraph (such a copy is fired at the document).
+test('a copy across list items keeps each item\'s number, a line for each', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('One'), `<w:p>${run('Two')}</w:p>`, `<w:p>${run('Three')}</w:p>`]);
+  for (let i = 0; i < 3; i++) {
+    await caretInBlock(page, i, false);
+    await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+    await page.waitForTimeout(300);
+  }
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).blocks().every((block: HTMLElement) => block.querySelector(':scope > [data-list-marker]')))).toBe(true);
+  await selectAcross(page, 0, 2);
+  expect((await clipboardAfter(page, 'Control+C')).text).toBe('1.\tOne\n2.\tTwo\n3.\tThree');
+});
+
+// Issue #1886, review on main: a selection that ends where the next list item starts holds none of that item, so its
+// number is not copied.
+test('a copy that ends where a list item starts leaves that item\'s number out', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('One'), `<w:p>${run('Two')}</w:p>`]);
+  for (let i = 0; i < 2; i++) {
+    await caretInBlock(page, i, false);
+    await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+    await page.waitForTimeout(300);
+  }
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).blocks().every((block: HTMLElement) => block.querySelector(':scope > [data-list-marker]')))).toBe(true);
+  await page.evaluate(() => {
+    const blocks: HTMLElement[] = (window as any).blocks();
+    blocks[0].focus();
+    const range = document.createRange();
+    range.setStart(blocks[0], 0);
+    range.setEnd(blocks[1], 0);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  expect((await clipboardAfter(page, 'Control+C')).text).toBe('1.\tOne\n');
+});
+
+test('a copy across paragraphs styled by class carries their formatting', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, ['<w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t>Bold</w:t></w:r>', `<w:p>${run('Next')}</w:p>`],
+    { fabricateClasses: true });
+  await selectAcross(page, 0, 1);
+  const { text, html } = await clipboardAfter(page, 'Control+C');
+  expect(text).toBe('Bold\nNext');
+  expect(html).toMatch(/font-weight: (bold|700)/);
+  expect(html).toMatch(/color: rgb\(255, 0, 0\)/);
+});
+
+test('a copy that starts outside every paragraph writes no hidden text, a line for each paragraph', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('Lead ') + fields[0].xml + run(' tail'), `<w:p>${run('Next')}</w:p>`]);
+  await page.evaluate(() => {
+    const blocks: HTMLElement[] = (window as any).blocks();
+    blocks[0].focus();
+    const host = blocks[0].parentNode!;
+    const range = document.createRange();
+    range.setStart(host, Array.prototype.indexOf.call(host.childNodes, blocks[0]));
+    range.setEnd(blocks[1], blocks[1].childNodes.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const { text, html } = await clipboardAfter(page, 'Control+C');
+  expect(text).toBe('Lead First tail\nNext');
+  expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+});
+
 // Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
 // put text typed at the field's start after the field, and the deletion follows it there.
 for (const shape of ['lead', 'tail', 'apart'] as const) {
@@ -734,19 +954,20 @@ async function fieldCount(page: Page) {
   });
 }
 
-// Keys that change nothing on the page, beside a merge-built link atom directly followed by another atom.
-for (const [keys, text] of [
-  [['ArrowRight', 'Delete'], 'ArrowRight, Delete'],
-  [['ArrowRight', 'ArrowRight', 'Backspace'], 'ArrowRight twice, Backspace'],
+// Beside a merge-built link atom directly followed by another atom, Delete just before an atom and Backspace just after
+// the link take only the adjacent one (issue #1886).
+for (const [keys, text, taken, kept, shown] of [
+  [['ArrowRight', 'Delete'], 'ArrowRight, Delete', 'the next atom', 'Lead #mergedVisit tail', 'Lead Visit tail'],
+  [['ArrowRight', 'ArrowRight', 'Backspace'], 'ArrowRight twice, Backspace', 'the link', 'Lead 1b tail', 'Lead b tail'],
 ] as const) {
-  test(`${text} beside a merge-built link atom leaves the next atom as it was`, async ({ page }) => {
+  test(`${text} beside a merge-built link atom takes only ${taken}`, async ({ page }) => {
     await open(page, mergedLink + ifB);
     await caret(page, 'before');
     for (const key of keys) await page.keyboard.press(key);
-    expect(await saved(page)).toEqual({ text: 'Lead #mergedVisit1b tail', failures: [] });
-    expect(await shownText(page)).toBe('Lead Visitb tail');
+    expect(await saved(page)).toEqual({ text: kept, failures: [] });
+    expect(await shownText(page)).toBe(shown);
     expect((await outsideFields(page)).text).toBe('Lead  tail');
-    expect(await fieldCount(page)).toBe(4);
+    expect(await fieldCount(page)).toBe(2);
   });
 }
 
@@ -950,7 +1171,7 @@ test('typing at the end of a paragraph that shows an atom\'s empty result and a 
 });
 
 for (const tracked of [false, true]) {
-  test(`Backspace at the end of a paragraph that shows only an atom whose result is empty changes nothing${tracked ? ' (tracked)' : ''}`,
+  test(`Backspace at the end of a paragraph that shows only an atom whose result is empty takes the field${tracked ? ' (tracked)' : ''}`,
     async ({ page }) => {
       await openParagraph(page, showsNothing, tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {});
       await page.evaluate(() => {
@@ -960,9 +1181,11 @@ for (const tracked of [false, true]) {
         window.getSelection()!.collapseToEnd();
       });
       await page.keyboard.press('Backspace');
-      expect(await saved(page)).toEqual({ text: 'Dr', failures: [] });
-      // The placeholder was never the document's, so taking it out is no edit, not even a tracked one.
-      expect(await savedXml(page)).not.toMatch(/<w:(ins|del) /);
+      // Nothing stands between the caret and the field (the placeholder is the caret's placeholder break, issue #1886),
+      // so Backspace takes it, as beside any field that shows nothing: removed, or under tracking marked deleted.
+      expect(await saved(page)).toEqual({ text: '', failures: [] });
+      if (tracked) expect(await savedXml(page)).toMatch(/<w:del\b[^>]*>(?:(?!<\/w:del>)[\s\S])*<w:fldChar\b/);
+      else expect(await savedXml(page)).not.toMatch(/<w:fldChar\b/);
     });
 }
 
@@ -978,15 +1201,13 @@ test('typing after a real space that follows an atom whose result is empty', asy
 const innerLink = field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Inner" '),
   field(code(' HYPERLINK "#inner" '), run('Inner')));
 
-test('clicking a link in an atom\'s result after Chromium re-created the atom does not follow it', async ({ page }) => {
+test('clicking a link in an atom\'s result, in an atom replaced by a copy, does not follow it', async ({ page }) => {
   await open(page, mergedLink + innerLink);
   await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
     (window as any).atoms = Array.from(block.querySelectorAll('[data-field="atom"]'));
   });
-  await caret(page, 'before');
-  await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('Delete');
+  await editAtoms(page, { replace: [1] });
   // The shape under test: the atom with the link is now another element.
   expect(await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
@@ -1139,3 +1360,765 @@ test('typing in the first paragraph after Enter, in a paragraph that shows only 
     await page.keyboard.type('y');
     expect(await paragraphTexts(page)).toEqual({ texts: ['Drxy', ''], failures: [] });
   });
+
+// Issue #1886: a paragraph's edit, committed when the caret leaves it, is one span of text per part between the atoms
+// it left. As one span from the first changed character to the last, edits on both sides of an atom covered it and
+// rewrote the field as plain text, its hidden code with it; and deleting literal text alike the next atom's counted text
+// could take the atom's characters in its place.
+for (const { kind, hidden, shown, xml } of fields) {
+  for (const tracked of [false, true]) {
+    const suffix = tracked ? ', tracked' : '';
+    test(`typing on both sides of a ${kind} atom before leaving the paragraph keeps the field${suffix}`, async ({ page }) => {
+      await open(page, xml, tracked);
+      await caret(page, 'before');
+      await page.keyboard.type('see ');
+      await caret(page, 'after');
+      await page.keyboard.type('.');
+      expect(await saved(page)).toEqual({ text: `Lead see ${hidden}${shown}. tail`, failures: [] });
+      expect(await shownText(page)).toBe(`Lead see ${shown}. tail`);
+      expect(await fieldCount(page)).toBe(2);
+    });
+
+    test(`Backspace before and Delete after a ${kind} atom in one visit keep the field${suffix}`, async ({ page }) => {
+      await open(page, xml, tracked);
+      await caret(page, 'before');
+      await page.keyboard.press('Backspace');
+      await caret(page, 'after', 'Lead');
+      await page.keyboard.press('Delete');
+      expect(await saved(page)).toEqual({ text: `Lead${hidden}${shown}tail`, failures: [] });
+      expect(await shownText(page)).toBe(`Lead${shown}tail`);
+      expect(await fieldCount(page)).toBe(2);
+    });
+  }
+}
+
+test('Backspace of the text before an atom and typing at the paragraph\'s end in one visit keep the field', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await caret(page, 'before');
+  await page.keyboard.press('Backspace');
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  });
+  await page.keyboard.type('Y');
+  expect(await saved(page)).toEqual({ text: 'Lead1First tailY', failures: [] });
+  expect(await shownText(page)).toBe('LeadFirst tailY');
+  expect(await fieldCount(page)).toBe(2);
+});
+
+// Issue #1886: a paragraph that shows nothing but fields renders its placeholder as the caret's placeholder break, which
+// no offset counts, so the block's text is the session's from the start. A command right after typing there acts on the
+// typed text before the paragraph is committed; it was refused, or Tab landed one character late.
+async function typedAfterFields(page: Page) {
+  await openParagraph(page, showsNothing, {});
+  await typeAtEnd(page, 'ZY');
+  await page.keyboard.press('Shift+ArrowLeft');
+}
+
+for (const [name, apply, pattern] of [
+  ['bold', (p: Page) => p.keyboard.press('Control+b'), /<w:b\b[^>]*\/>\s*<\/w:rPr>\s*<w:t\b[^>]*>Y<\/w:t>/],
+  ['a font size', (p: Page) => p.evaluate(() => (window as any).editor.setFontSize(14)), /<w:sz w:val="28"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*>Y<\/w:t>/],
+  ['a comment', (p: Page) => p.evaluate(() => { (window as any).editor.addComment('Check.'); }), /<w:commentRangeStart\b[^>]*\/>\s*<w:r\b[^>]*>\s*<w:t\b[^>]*>Y<\/w:t>/],
+] as const) {
+  test(`${name} right after typing in a paragraph that shows only fields goes on the selected text`, async ({ page }) => {
+    await typedAfterFields(page);
+    await apply(page);
+    expect(await saved(page)).toEqual({ text: 'DrZY', failures: [] });
+    expect(await savedXml(page)).toMatch(pattern);
+  });
+}
+
+test('Tab right after typing in a paragraph that shows only fields goes at the caret', async ({ page }) => {
+  await openParagraph(page, showsNothing, {});
+  await typeAtEnd(page, 'ZY');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Tab');
+  expect(await saved(page)).toEqual({ text: 'DrZ\tY', failures: [] });
+});
+
+test('find and replaceMatch right after typing in a paragraph that shows only fields replace the match', async ({ page }) => {
+  await openParagraph(page, showsNothing, {});
+  await typeAtEnd(page, 'ZY');
+  await page.evaluate(() => {
+    const editor = (window as any).editor;
+    const [match] = editor.find('Y');
+    editor.replaceMatch(match, 'Q');
+  });
+  expect(await saved(page)).toEqual({ text: 'DrZQ', failures: [] });
+});
+
+// A selection from text typed in a paragraph that shows only fields into the next paragraph.
+const selectIntoNext = (page: Page) => page.evaluate(() => {
+  const [first, second]: HTMLElement[] = (window as any).blocks();
+  const walker = document.createTreeWalker(first, NodeFilter.SHOW_TEXT);
+  let typed: Text | null = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent!.includes('ZY')) typed = node as Text;
+  const range = document.createRange();
+  range.setStart(typed!, typed!.data.indexOf('Z') + 1);
+  range.setEnd(second.querySelector('span')!.firstChild!, 2);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+});
+for (const [name, key, texts] of [['Delete', 'Delete', ['DrZxt']], ['bold', 'Control+b', ['DrZY', 'next']]] as const) {
+  test(`${name} over a selection from text typed in a paragraph that shows only fields into the next paragraph`, async ({ page }) => {
+    await openBlocks(page, [showsNothing, `<w:p>${run('next')}</w:p>`]);
+    await typeAtEnd(page, 'ZY');
+    await selectIntoNext(page);
+    await page.keyboard.press(key);
+    expect(await paragraphTexts(page)).toEqual({ texts, failures: [] });
+    if (key === 'Control+b') expect(await savedXml(page)).toMatch(/<w:b\b[^>]*\/>\s*<\/w:rPr>\s*<w:t\b[^>]*>Y<\/w:t>/);
+  });
+}
+
+// The browser's own undo and redo after typing and a command in a paragraph that shows only fields do what they do in
+// an ordinary paragraph: the editor takes nothing out of such a paragraph by script, which put the browser's undo
+// history out of step with the page and garbled the text.
+test('native undo and redo after typing and bold in a paragraph that shows only fields match an ordinary paragraph', async ({ page }) => {
+  const outcome = async (content: string) => {
+    await openParagraph(page, content, {});
+    await typeAtEnd(page, 'ZY');
+    await page.keyboard.press('Shift+ArrowLeft');
+    await page.keyboard.press('Control+b');
+    await page.evaluate(() => document.execCommand('undo'));
+    await page.evaluate(() => document.execCommand('redo'));
+    return saved(page);
+  };
+  expect(await outcome(showsNothing)).toEqual(await outcome(run('Dr')));
+});
+
+// Backspace taking the only character shown beside a field that shows nothing leaves Chromium's caret placeholder before
+// the field; it is no line break, also once text is typed there.
+for (const [name, xml, options, counted] of [
+  ['an atom whose result is empty', showsNothing, {}, 'Dr'],
+  ['a page field with an empty result (page view)', field(code(' PAGE '), ''), { paginated: true }, ''],
+] as const) for (const typed of ['', 'z']) {
+  test(`Backspacing the only character shown beside ${name}${typed ? ', then typing,' : ''} writes no line break`, async ({ page }) => {
+    await openParagraph(page, run('x') + xml, options);
+    await page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent === 'x') return window.getSelection()!.collapse(node, 1);
+      }
+    });
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type(typed);
+    expect(await saved(page)).toEqual({ text: typed + counted, failures: [] });
+    expect(await savedXml(page)).not.toMatch(/<w:br\b/);
+  });
+}
+
+
+test('Shift+Enter before a field that shows nothing is a line break', async ({ page }) => {
+  await openParagraph(page, showsNothing, {});
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToStart();
+  });
+  await page.keyboard.press('Shift+Enter');
+  await saved(page);
+  expect(await savedXml(page)).toMatch(/<w:br\b/);
+});
+
+// Text typed at the end of a paragraph that shows only fields goes after them, however the caret got there, a typed
+// space included, and in a tracked, a right-to-left and a table-cell paragraph alike.
+for (const typed of [' ', ' x'] as const) {
+  for (const reach of ['End', 'click'] as const) {
+    test(`${JSON.stringify(typed)} typed at the end of a paragraph that shows only fields, reached by ${reach}`, async ({ page }) => {
+      await openParagraph(page, showsNothing, {});
+      if (reach === 'End') {
+        await typeAtEnd(page, '');
+        await page.keyboard.press('Home');
+        await page.keyboard.press('End');
+      } else {
+        const at = await page.evaluate(() => {
+          const box = (window as any).block().getBoundingClientRect();
+          return { x: box.right - 3, y: box.top + box.height / 2 };
+        });
+        await page.mouse.click(at.x, at.y);
+      }
+      await page.keyboard.type(typed);
+      // A space typed just after a field is a non-breaking one, as after any field: it is text either way.
+      const { text, failures } = await saved(page);
+      expect({ text: text.replace(/\u00a0/g, ' '), failures }).toEqual({ text: `Dr${typed}`, failures: [] });
+    });
+  }
+}
+
+for (const [name, content, options] of [
+  ['tracked', showsNothing, { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' }],
+  ['right-to-left', '<w:pPr><w:bidi/></w:pPr>' + showsNothing, {}],
+] as const) {
+  test(`typing at the end of a ${name} paragraph that shows only fields`, async ({ page }) => {
+    await openParagraph(page, content, options);
+    await typeAtEnd(page, 'x');
+    expect(await saved(page)).toEqual({ text: 'Drx', failures: [] });
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+test('typing at the end of a table-cell paragraph that shows only fields', async ({ page }) => {
+  await openBlocks(page, [run('Before'), cellOf(showsNothing)]);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).blocks()[1];
+    block.focus();
+    window.getSelection()!.selectAllChildren(block);
+    window.getSelection()!.collapseToEnd();
+  });
+  await page.keyboard.type('x');
+  expect(await paragraphTexts(page)).toEqual({ texts: ['Before', 'Drx'], failures: [] });
+});
+
+for (const [name, literal, xml, shown] of [['empty IF', 'Dr', showsNothing, ''], ['IF', '1First', fields[0].xml, 'First']] as const) {
+  test(`deleting literal text alike the next ${name} atom's counted text deletes the literal`, async ({ page }) => {
+    await openParagraph(page, run(literal) + xml + run(' tail'), {});
+    await page.evaluate((literal) => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, literal.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    }, literal);
+    await page.keyboard.press('Delete');
+    expect(await saved(page)).toEqual({ text: `${literal} tail`, failures: [] });
+    expect(await shownText(page)).toBe(`${shown} tail`);
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+// A field atom is not dragged: dropped, it would be the text it shows, which is no field.
+test('dragging a selected atom within its paragraph changes nothing', async ({ page }) => {
+  await openParagraph(page, run('Lead ') + fields[0].xml + run(' tail end'), {});
+  const atom = page.locator('[data-field]').first();
+  const box = (await atom.boundingBox())!;
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  const target = await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf('end');
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, at);
+      range.setEnd(n, at + 1);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left + 1, y: rect.top + rect.height / 2 };
+    }
+    throw new Error('no end');
+  });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 12 });
+  await page.mouse.up();
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tail end', failures: [] });
+  expect(await fieldCount(page)).toBe(2);
+});
+
+test('a drag starting on a merge-built link atom is not started', async ({ page }) => {
+  await open(page, fields[1].xml);
+  const prevented = await page.evaluate(() => {
+    const link = (window as any).block().querySelector('a[href]') as HTMLElement;
+    const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+    link.querySelector('[data-field] span:last-child')!.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+});
+
+test('a drag of text beside an atom is left to the browser', async ({ page }) => {
+  await open(page, fields[0].xml);
+  const prevented = await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 4);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+    text.parentElement!.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(false);
+});
+
+// Issue #1886: Backspace just after, or Delete just before, a field atom takes that atom and nothing else, beside other
+// atoms and links built from merged addresses, and in a right-to-left paragraph, where the converter writes an
+// invisible direction mark beside a field.
+test('Delete after ArrowRight over the first of three atoms takes only the second', async ({ page }) => {
+  await open(page, fields[0].xml + ifB + mergedLink);
+  await caret(page, 'before');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Delete');
+  expect(await saved(page)).toEqual({ text: 'Lead 1First#mergedVisit tail', failures: [] });
+  expect(await shownText(page)).toBe('Lead FirstVisit tail');
+  expect(await fieldCount(page)).toBe(4);
+});
+
+test('Backspace after a merge-built link atom that follows two atoms takes only the link', async ({ page }) => {
+  await open(page, fields[0].xml + ifB + mergedLink);
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  expect(await saved(page)).toEqual({ text: 'Lead 1First1b tail', failures: [] });
+  expect(await shownText(page)).toBe('Lead Firstb tail');
+  expect(await fieldCount(page)).toBe(4);
+});
+
+test('Backspace after an atom in a right-to-left paragraph takes the atom', async ({ page }) => {
+  await openParagraph(page, '<w:pPr><w:bidi/></w:pPr>' + run('שלום ') + fields[0].xml + run(' עולם'), {});
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf(' עולם');
+      if (at >= 0) return window.getSelection()!.collapse(n, at);
+    }
+  });
+  await page.keyboard.press('Backspace');
+  expect(await saved(page)).toEqual({ text: 'שלום  עולם', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
+});
+
+// Issue #1886: a click inside an atom puts the caret beside it, on the side clicked, and a double click selects it, so
+// typing goes beside the field or replaces it; inside the non-editable atom, typing went nowhere.
+for (const side of ['left', 'right'] as const) {
+  test(`typing after a click on the ${side} of an atom goes beside it`, async ({ page }) => {
+    await open(page, fields[0].xml);
+    const box = (await page.locator('[data-field]').first().boundingBox())!;
+    await page.mouse.click(box.x + box.width * (side === 'left' ? 0.35 : 0.65), box.y + box.height / 2);
+    await page.keyboard.type('Z');
+    expect(await saved(page)).toEqual({ text: side === 'left' ? 'Lead Z1First tail' : 'Lead 1FirstZ tail', failures: [] });
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+test('typing after a double click on an atom replaces the field', async ({ page }) => {
+  await open(page, fields[0].xml);
+  const box = (await page.locator('[data-field]').first().boundingBox())!;
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.type('Z');
+  expect(await saved(page)).toEqual({ text: 'Lead Z tail', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
+});
+
+// Issue #1886: an edit of a selected atom between two links built around atoms takes that atom only. Chromium's own
+// edit took everything after the atom in the paragraph and inserted nothing.
+for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', ''], ['paste', 'pp'], ['cut', '']] as const) {
+  test(`${gesture} over an atom selected between two merge-built links takes only that atom`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, mergedLink + ifB + mergedLink);
+    await caret(page, 'before');
+    for (const key of ['ArrowRight', 'ArrowRight', 'Shift+ArrowRight']) await page.keyboard.press(key);
+    // The shape under test: the selection holds the middle atom and nothing else.
+    expect(await page.evaluate(() => window.getSelection()!.toString())).toBe('b');
+    if (gesture === 'type') await page.keyboard.type(added);
+    else if (gesture === 'paste') {
+      await page.evaluate((text) => navigator.clipboard.writeText(text), added);
+      await page.keyboard.press('Control+V');
+    } else if (gesture === 'cut') await page.keyboard.press('Control+X');
+    else await page.keyboard.press(gesture);
+    expect(await saved(page)).toEqual({ text: `Lead #mergedVisit${added}#mergedVisit tail`, failures: [] });
+    expect(await fieldCount(page)).toBe(4);
+  });
+}
+
+// A document of several blocks: the blank document's paragraph holding the first, the others after it.
+async function openBlocks(page: Page, blocks: string[], options: Record<string, unknown> = {}) {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(({ blocks, options }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    for (const xml of blocks.slice(1).reverse()) {
+      const edit = s.raw.insertXml(anchor, 'after', xml.replace(/^<w:(\w+)/, `<w:$1 ${ns}`));
+      if (!edit.success) throw new Error(JSON.stringify(edit));
+    }
+    if (!s.raw.replaceXml(anchor, `${start}${blocks[0]}</w:p>`).success) throw new Error('replace');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e), ...options });
+    w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
+    w.block = () => w.blocks()[0];
+  }, { blocks, options });
+}
+
+/** The text each paragraph shows on the page, once committed, and the text each shows when the saved document is
+ *  opened again: the page and the document must agree. */
+async function pageAndDocument(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate(() => {
+    const w = window as any;
+    const shown = (blocks: HTMLElement[]) => blocks.map((b) => (b.textContent ?? '').replace(/[‎‏ ]/g, '').trim());
+    const onPage = shown(w.blocks());
+    const again = document.createElement('div');
+    document.body.appendChild(again);
+    const reopened = w.Docxodus.DocxEditor.open(again, w.editor.save(), w.Docxodus, {});
+    const saved = shown(Array.from(again.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]')));
+    reopened.close?.();
+    again.remove();
+    return { onPage, saved, failures: w.failures as unknown[] };
+  });
+}
+
+const cellOf = (...paragraphs: string[]) => '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>'
+  + '<w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>' + paragraphs.map((p) => `<w:p>${p}</w:p>`).join('')
+  + '</w:tc></w:tr></w:tbl>';
+
+// Issue #1886, review: a selection holding an atom that reaches other paragraphs is not taken by the editor, which
+// commits only the paragraph it is in. Taken, the other paragraphs' text left the page and stayed in the document.
+test('typing over a selection from an atom\'s paragraph into the next ones in a table cell keeps the page and the document alike', async ({ page }) => {
+  await openBlocks(page, [run('Before'), cellOf(run('Lead ') + fields[0].xml + run(' tail'), run('Second para'), run('Third para'))]);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).blocks()[1];
+    block.focus();
+    const lead = block.querySelector('span')!.firstChild!;
+    window.getSelection()!.collapse(lead, 2);
+  });
+  for (const key of ['Shift+ArrowDown', 'Shift+ArrowDown']) await page.keyboard.press(key);
+  await page.keyboard.type('x');
+  const { onPage, saved: inDocument, failures } = await pageAndDocument(page);
+  expect(failures).toEqual([]);
+  expect(onPage).toEqual(inDocument);
+});
+
+test('an IME composition over a selection from an atom\'s paragraph into the next keeps the page and the document alike', async ({ page }) => {
+  await openBlocks(page, [run('Lead ') + fields[0].xml + run(' tail'), `<w:p>${run('Second para')}</w:p>`]);
+  await page.evaluate(() => {
+    const [first, second]: HTMLElement[] = (window as any).blocks();
+    first.focus();
+    const range = document.createRange();
+    range.setStart(first.querySelector('span')!.firstChild!, 2);
+    range.setEnd(second.querySelector('span')!.firstChild!, 3);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+  await cdp.send('Input.insertText', { text: 'か' });
+  const { onPage, saved: inDocument, failures } = await pageAndDocument(page);
+  expect(failures).toEqual([]);
+  expect(onPage).toEqual(inDocument);
+});
+
+// Issue #1886, review: an image beside an atom takes no offset, so Backspace just after the image, or Delete just before
+// it, is beside the image, not the atom: the field stays.
+const PICTURE = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'TestFiles', 'img.png'))
+  .toString('base64');
+/** A document of one paragraph, `Lead `, `before`, a picture, `after` and ` tail`, built as a package: the session puts
+ *  no picture in a paragraph holding a complex field, and its XML edits take no picture markup. */
+async function openWithPicture(page: Page, before: string, after: string) {
+  const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+  const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+    + '<wp:extent cx="254000" cy="254000"/><wp:docPr id="1" name="Picture 1"/>'
+    + `<a:graphic xmlns:a="${A}"><a:graphicData uri="${PIC}"><pic:pic xmlns:pic="${PIC}">`
+    + '<pic:nvPicPr><pic:cNvPr id="1" name="img.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+    + `<pic:blipFill><a:blip r:embed="rIdPicture" xmlns:r="${R_NS}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
+    + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="254000" cy="254000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+    + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+  const relationship = (id: string, kind: string, target: string) =>
+    `<Relationship Id="${id}" Type="${R_NS}/${kind}" Target="${target}"/>`;
+  const bytes = storedZip([
+    { name: '[Content_Types].xml', data: xml('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
+      + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+      + '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>') },
+    { name: '_rels/.rels', data: xml('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + relationship('rId1', 'officeDocument', 'word/document.xml') + '</Relationships>') },
+    { name: 'word/_rels/document.xml.rels', data: xml('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + relationship('rId1', 'styles', 'styles.xml') + relationship('rIdPicture', 'image', 'media/img.png') + '</Relationships>') },
+    { name: 'word/styles.xml', data: xml(`<w:styles xmlns:w="${W_NS}"/>`) },
+    { name: 'word/media/img.png', data: Buffer.from(PICTURE, 'base64') },
+    { name: 'word/document.xml', data: xml(`<w:document xmlns:w="${W_NS}"><w:body><w:p>${run('Lead ')}${before}${picture}${after}`
+      + `${run(' tail')}</w:p><w:sectPr/></w:body></w:document>`) },
+  ]);
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate((docx) => {
+    const w = window as any;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(docx), w.Docxodus,
+      { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, Array.from(bytes));
+}
+
+for (const [key, side] of [['Backspace', 'after'], ['Delete', 'before']] as const) {
+  test(`${key} beside an image ${side} an atom keeps the field`, async ({ page }) => {
+    await openWithPicture(page, side === 'after' ? fields[0].xml : '', side === 'after' ? '' : fields[0].xml);
+    // The caret on the image's far side from the atom.
+    await page.evaluate((side) => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      const img = block.querySelector('img')!;
+      const parent = img.parentNode!;
+      window.getSelection()!.collapse(parent, Array.prototype.indexOf.call(parent.childNodes, img) + (side === 'after' ? 1 : 0));
+    }, side);
+    await page.keyboard.press(key);
+    expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+    expect(await fieldCount(page)).toBe(2);
+  });
+}
+
+// Issue #1886, review: committed in two parts, text typed after a shown deletion stays after it when the part before
+// the atom changed length too.
+test('text typed after a shown deletion, with text typed before an atom too, is inserted after the deletion', async ({ page }) => {
+  const del = '<w:del w:id="7" w:author="Author" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>XY</w:delText></w:r></w:del>';
+  await openParagraph(page, run('Lead ') + fields[0].xml + run(' ab') + del + run('cd tail'),
+    { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' });
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const deletion = block.querySelector('del')!;
+    window.getSelection()!.collapse(deletion.parentNode!, Array.prototype.indexOf.call(deletion.parentNode!.childNodes, deletion) + 1);
+  });
+  await page.keyboard.type('Q');
+  await caret(page, 'before');
+  await page.keyboard.type('ZZZ');
+  expect(await saved(page)).toEqual({ text: 'Lead ZZZ1First abQcd tail', failures: [] });
+  expect(await savedXml(page)).toMatch(/>XY<\/w:delText>[\s\S]*<w:ins\b[\s\S]*>Q<\/w:t>/);
+});
+
+// Issue #1886, review: edits on both sides of an atom that Chromium then replaces with a copy keep the field.
+test('edits on both sides of an atom replaced by a copy keep the field', async ({ page }) => {
+  await open(page, mergedLink + ifB);
+  await caret(page, 'before');
+  await page.keyboard.type('X');
+  await caret(page, 'after');
+  await page.keyboard.type('.');
+  await editAtoms(page, { replace: [1] });
+  expect(await saved(page)).toEqual({ text: 'Lead X#mergedVisit1b. tail', failures: [] });
+  expect(await fieldCount(page)).toBe(4);
+});
+
+// Issue #1886: after ArrowRight over a merge-built link, Shift+ArrowRight selects only the link's edge, and the character
+// typed over that selection was lost. It goes after the link.
+test('a character typed after ArrowRight and Shift+ArrowRight over a merge-built link atom goes after the link', async ({ page }) => {
+  await open(page, mergedLink + ifB);
+  await caret(page, 'before');
+  for (const key of ['ArrowRight', 'Shift+ArrowRight']) await page.keyboard.press(key);
+  // The shape under test: a selection that holds nothing.
+  expect(await page.evaluate(() => { const s = window.getSelection()!; return [s.isCollapsed, s.toString()]; })).toEqual([false, '']);
+  await page.keyboard.type('x');
+  expect(await saved(page)).toEqual({ text: 'Lead #mergedVisitx1b tail', failures: [] });
+  expect(await fieldCount(page)).toBe(4);
+});
+
+// Issue #1886: an IME composition over a selected atom composed nothing; the browser does not compose over a
+// non-editable box.
+test('an IME composition over a selected atom replaces the field with the composed text', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.selectNode(block.querySelector('[data-field]')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+  await cdp.send('Input.imeSetComposition', { text: 'ka', selectionStart: 2, selectionEnd: 2 });
+  await cdp.send('Input.insertText', { text: 'か' });
+  expect(await saved(page)).toEqual({ text: 'Lead か tail', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
+});
+
+test('Backspace after a page-number field in a right-to-left paragraph (page view) takes the field', async ({ page }) => {
+  const rtl = (inner: string) => `<w:r><w:rPr><w:rtl/></w:rPr>${inner}</w:r>`;
+  await openParagraph(page, '<w:pPr><w:bidi/></w:pPr>' + rtl('<w:t xml:space="preserve">שלום </w:t>')
+    + rtl('<w:fldChar w:fldCharType="begin"/>') + rtl('<w:instrText xml:space="preserve"> PAGE </w:instrText>')
+    + rtl('<w:fldChar w:fldCharType="separate"/>') + rtl('<w:t>1</w:t>') + rtl('<w:fldChar w:fldCharType="end"/>')
+    + rtl('<w:t xml:space="preserve"> עולם</w:t>'), { paginated: true });
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field]').length)).toBe(1);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf(' עולם');
+      if (at >= 0) return window.getSelection()!.collapse(n, at);
+    }
+  });
+  await page.keyboard.press('Backspace');
+  expect(await saved(page)).toEqual({ text: 'שלום  עולם', failures: [] });
+  expect(await fieldCount(page)).toBe(0);
+});
+
+// Issue #1886, review on main: Backspace on an atom just after an image leaves the caret after the image, so the next
+// Backspace takes the image from the page, not the text before it.
+test('Backspace on an atom just after an image, then Backspace again, takes the image', async ({ page }) => {
+  await openWithPicture(page, '', fields[0].xml);
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('img').length)).toBe(0);
+  expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+});
+
+// Issue #1886, review on main: an IME composition over a selected atom that is cancelled leaves the field.
+test('an IME composition over a selected atom, cancelled, keeps the field', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.selectNode(block.querySelector('[data-field]')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+  await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+  expect(await fieldCount(page)).toBe(2);
+});
+
+// Issue #1886, review on main: edits on both sides of an atom, one changing an emoji for another, commit whole
+// characters: the engine takes no edit that starts inside a character written as two UTF-16 units.
+test('text typed before an atom and an emoji after it changed for another commit together', async ({ page }) => {
+  await open(page, fields[0].xml + run(' \u{1F600}'));
+  await caret(page, 'before');
+  await page.keyboard.type('X');
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = (n.textContent ?? '').indexOf('\u{1F600}');
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, at);
+      range.setEnd(n, at + 2);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      return;
+    }
+  });
+  await page.keyboard.insertText('\u{1F601}');
+  expect(await saved(page)).toEqual({ text: 'Lead X1First \u{1F601} tail', failures: [] });
+});
+
+// Issue #1886, review on main: a paragraph's edit committed in parts reports a refused part only once the parts made
+// before it are rolled back, so the host's handler sees the paragraph as it was.
+test('a refused part of an edit on both sides of an atom is reported after the other part is undone', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const w = window as any;
+    const bridge = w.editor.exports.DocxSessionBridge;
+    const real = bridge.ReplaceTextAtSpan;
+    let calls = 0;
+    bridge.ReplaceTextAtSpan = (...args: unknown[]) => ++calls > 1
+      ? JSON.stringify({ success: false, error: { code: 'refused', message: 'refused by the test' } })
+      : real.apply(bridge, args);
+    w.seen = [];
+    w.editor.options.onEditFailed = () => {
+      const id = w.editor.unidToFullId.get(w.block().getAttribute('data-anchor'));
+      w.seen.push(JSON.parse(bridge.GetAnchorInfo(w.editor.handle, id)).visibleText);
+    };
+  });
+  await caret(page, 'before');
+  await page.keyboard.type('X');
+  await caret(page, 'after');
+  await page.keyboard.type('.');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await page.evaluate(() => (window as any).seen)).toEqual(['Lead 1First tail']);
+});
+
+// Issue #1886, second review on main: a footnote citation between the caret and an atom stands between them as an
+// image does, so Backspace after the citation does not take the field on its far side.
+test('Backspace after a footnote citation just after an atom keeps the field', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(({ content, at }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const anchor = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
+    if (!s.raw.replaceXml(anchor, `${start}${content}</w:p>`).success) throw new Error('replaceXml');
+    let id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+    // The citation goes in before the field, then its run moves to just after the field's end.
+    if (!s.insertFootnote(id, at, 'A note.').success) throw new Error('insertFootnote');
+    id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+    const doc = new DOMParser().parseFromString(s.raw.getXml(id), 'application/xml');
+    const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const citation = doc.getElementsByTagNameNS(W, 'footnoteReference')[0].parentNode as Element;
+    const ends = Array.from(doc.getElementsByTagNameNS(W, 'fldChar')).filter((c) => c.getAttributeNS(W, 'fldCharType') === 'end');
+    citation.remove();
+    (ends[ends.length - 1].parentNode as Element).after(citation);
+    if (!s.raw.replaceXml(id, new XMLSerializer().serializeToString(doc)).success) throw new Error('move citation');
+    const bytes = s.save();
+    s.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e) });
+    w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
+  }, { content: paragraph(fields[0].xml, 'apart'), at: 'Lead'.length });
+  // The citation follows the atom, outside it.
+  expect(await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const atom = block.querySelector('[data-field="atom"]'), citation = block.querySelector('a.footnote-ref');
+    return !!atom && !!citation && !atom.contains(citation)
+      && !!(atom.compareDocumentPosition(citation!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })).toBe(true);
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field="atom"]').length)).toBe(1);
+  expect((await saved(page)).failures).toEqual([]);
+  expect(await fieldCount(page)).toBe(2);
+});
+
+// Issue #1886, second review on main: an edit over a selected atom the browser makes whatever a script does (a spelling
+// correction, which cannot be cancelled) is left to the browser, not made by script as well.
+test('a replacement that cannot be cancelled over a selected atom is left to the browser', async ({ page }) => {
+  await open(page, fields[0].xml);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.selectNode(block.querySelector('[data-field]')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    block.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertReplacementText', data: 'word', cancelable: false, bubbles: true }));
+  });
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field]').length)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).block().textContent)).not.toContain('word');
+});
+
+// Issue #1886, review on main of #1902: a link built around an atom is the atom's box only when it holds nothing else.
+// With a picture before the atom in the link (or another field that shows nothing, which text alone cannot tell),
+// Backspace after the link takes the atom, not the whole link.
+test('Backspace after a merge-built link that also holds a picture takes only the atom', async ({ page }) => {
+  await open(page, mergedLink);
+  await page.evaluate(() => {
+    const link = (window as any).block().querySelector('a[href]')!;
+    const img = document.createElement('img');
+    img.src = 'data:,';
+    link.insertBefore(img, link.firstChild);
+  });
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  expect(await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    return [block.querySelectorAll('img').length, block.querySelectorAll('[data-field="atom"]').length];
+  })).toEqual([1, 0]);
+});
