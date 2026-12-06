@@ -4235,20 +4235,26 @@ export class DocxEditor {
     const paged = !!this.options.paginated;
     const counted = (picture: Element) => !picture.closest(RENDERED_TEXT_DELETION_SELECTOR)
       && !(paged && picture.closest(PROMOTED_DRAWING_SELECTOR));
-    // The head of a paragraph the page view splits shows the first of its pictures; the session renders them all.
-    const split = el.dataset.docxSplitParagraph === "true";
     // A picture as the paragraph shows it: what it shows, and where it stands in the text.
     const placed = (picture: Element, offset: number) => JSON.stringify([pictureKey(picture), offset]);
-    const shows = (id: string, want: string[]) => {
+    // The pictures of block `id` as the session renders it, or null when it cannot.
+    const rendered = (id: string) => {
       const html = this.renderBlockHtml(id);
-      if (html.charCodeAt(0) === 0x7b /* error object */) return false;
+      if (html.charCodeAt(0) === 0x7b /* error object */) return null;
       const box = el.ownerDocument.createElement("template");
       box.innerHTML = `<div>${html}</div>`;
       const root = box.content.firstElementChild as HTMLElement;
-      const now = livePictures(root).filter(counted).map((picture) => placed(picture, elementOffset(root, picture)));
-      return (split ? now.length >= want.length : now.length === want.length) && want.every((key, k) => key === now[k]);
+      return livePictures(root).filter(counted).map((picture) => placed(picture, elementOffset(root, picture)));
     };
     let shown = (committedPictures.get(el) ?? []).filter(([picture]) => counted(picture));
+    // The head of a paragraph the page view splits shows the first of its pictures; the session renders them all. The
+    // rest, on later pages, the edit did not touch: they must stay as the session held them, so a picture alike at the
+    // same offset on the next page is not taken for one the head lost.
+    const rest = el.dataset.docxSplitParagraph === "true" ? (rendered(fullId) ?? []).slice(shown.length) : [];
+    const shows = (id: string, want: string[]) => {
+      const now = rendered(id);
+      return !!now && now.length === want.length + rest.length && [...want, ...rest].every((key, k) => key === now[k]);
+    };
     let result: EditResultLite | null = null;
     for (const [k, [picture, at]] of removed.entries()) {
       // The pictures beside it, alike and at its offset, that the page cannot tell it from.
