@@ -152,7 +152,7 @@ internal static class DocxDiffOps
         var right = new WmlDocument("modified.docx", rightBytes);
         var policy = DocxCompare.ApplyFrontDoorRevisionPolicy(settings);
         var comparison = DocxDiff.CreateComparison(left, right, policy);
-        return Products(comparison, DocxCompare.ExactNoOpResult(left, right, policy),
+        return Products(comparison, redline ? DocxCompare.ExactNoOpResult(left, right, policy) : null,
             redline, revisions, editScript, semanticChanges);
     }
 
@@ -266,6 +266,9 @@ internal static class DocxDiffOps
         // ONE read of the baseline for the whole batch — the point of the op.
         var baselineDocument = new WmlDocument("baseline.docx", baselineBytes);
         var baseline = DocxDiff.CreateSnapshot(baselineDocument, settings);
+        // Every candidate identical to the baseline gets the same front-door redline, so it is worked
+        // out once, and only when a redline is asked for: it can read the whole baseline package.
+        var exactNoOp = new Lazy<WmlDocument?>(() => DocxCompare.ExactNoOpResult(baselineDocument, baselineDocument, settings));
 
         var sb = new StringBuilder(1024);
         sb.Append("{\"results\":[");
@@ -281,8 +284,9 @@ internal static class DocxDiffOps
                 var candidate = new WmlDocument($"{name}.docx", bytes);
                 var comparison = DocxDiff.CreateComparison(
                     baseline, DocxDiff.CreateSnapshot(candidate, settings), settings);
-                AppendProducts(sb, comparison,
-                    frontDoor ? DocxCompare.ExactNoOpResult(baselineDocument, candidate, settings) : null, selection);
+                var identical = frontDoor && selection.Redline
+                    && DocxCompare.HasIdenticalPackageBytes(baselineDocument, candidate);
+                AppendProducts(sb, comparison, identical ? exactNoOp.Value : null, selection);
             }
             catch (Exception ex)
             {
