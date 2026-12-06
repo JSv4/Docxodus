@@ -232,7 +232,8 @@ class Program
 
     static int RevisionCount(WmlDocument document)
     {
-        using var session = new DocxSession(document.DocumentByteArray);
+        using var session = new DocxSession(document.DocumentByteArray,
+            new DocxSessionSettings { CaptureInitialProjection = false });
         return session.ListRevisions().Count;
     }
 
