@@ -360,17 +360,20 @@ public class DocxSessionFieldEdgeTests
         }
     }
 
-    // A field holding a form field, or a run with a pending formatting change, keeps its field when its text goes, as a
-    // field holding a tracked change does: taken whole, it would take the form field or the change with it.
+    // A field holding a form field, a run with a pending formatting change, or an equation keeps its field when its text
+    // goes, as a field holding a tracked change does: taken whole, it would take the form field or the change with it, or
+    // under tracking delete its characters on both sides of the equation.
     [Theory]
     [InlineData("form")]
     [InlineData("format")]
     [InlineData("format-begin")]
-    public void DeletingTheTextOfAFieldHoldingAFormFieldOrAFormatChange_KeepsTheField(string inner)
+    [InlineData("equation")]
+    public void DeletingTheTextOfAFieldHoldingOtherContent_KeepsTheField(string inner)
     {
         const string change = "<w:rPrChange w:id=\"9\" w:author=\"Rev\" w:date=\"2026-01-01T00:00:00Z\"><w:rPr/></w:rPrChange>";
         var result = inner == "form" ? FormText + Code(" FORMTEXT ") + Char("separate") + Run("78") + Char("end")
-            : inner == "format" ? $"<w:r><w:rPr><w:b/>{change}</w:rPr><w:t>78</w:t></w:r>" : Run("78");
+            : inner == "format" ? $"<w:r><w:rPr><w:b/>{change}</w:rPr><w:t>78</w:t></w:r>"
+            : inner == "equation" ? Run("78") + $"<m:oMath xmlns:m=\"{M.m}\"><m:r><m:t>x</m:t></m:r></m:oMath>" : Run("78");
         var field = Field(Code(inner == "form" ? " IF 1 = 1 " : " PAGE "), result);
         if (inner == "format-begin")
             field = $"<w:r><w:rPr><w:b/>{change}</w:rPr><w:fldChar w:fldCharType=\"begin\"/></w:r>" + field[Char("begin").Length..];
