@@ -30,6 +30,7 @@ redline <original.docx> <modified.docx> <output.docx> [--author=<name>]
 |--------|-------------|
 | `--author=<name>` | Author name for tracked changes (default: "Redline") |
 | `--minimum-anchor-word-count=<n>` | How many words a paragraph needs before the comparison uses it to line the two documents up (default: 0). Use 2 for documents whose entries each start with a one-word number label on its own line; see the example below. |
+| `--preserve-input-revisions` | Keep tracked changes the inputs already carry, under their own authors; see [Documents that already carry tracked changes](#documents-that-already-carry-tracked-changes). |
 | `-h, --help` | Show help message |
 | `-v, --version` | Show version information |
 
@@ -53,6 +54,31 @@ shows its number changing:
 ```bash
 redline schedule-v1.docx schedule-v2.docx changes.docx --minimum-anchor-word-count=2
 ```
+
+## Documents that already carry tracked changes
+
+By default both documents are compared as if their pending tracked changes had been accepted. A change both
+documents share becomes plain text in the redline, and any difference that remains is marked under the
+`--author` name, so the earlier reviewer's changes are no longer theirs. When that happens, the tool writes a
+note to stderr for each input, counting the changes it accepted. Pending changes inside comments are left as
+they are and not counted.
+
+```text
+Note: contract-v1.docx: 3 pending tracked change(s) were compared as accepted, so the redline does not keep them; --preserve-input-revisions keeps them.
+```
+
+With `--preserve-input-revisions` the redline keeps pending changes under their own authors where the
+comparison leaves a paragraph, header, footer or note unchanged, and in inserted paragraphs. If the original has
+pending changes of its own, the modified document's are kept only where both documents carry the same change.
+Everywhere else they are still accepted. Reject All on such a redline also rejects the changes it kept, so it
+gives the original with those changes rejected rather than as it was. See
+[`docs/ooxml_corner_cases.md`](https://github.com/JSv4/Docxodus/blob/main/docs/ooxml_corner_cases.md) for how this compares with Word.
+
+```bash
+redline contract-v1.docx contract-v2.docx changes.docx --preserve-input-revisions
+```
+
+Two identical files are returned unchanged, pending changes included, with no note.
 
 ## Output
 

@@ -127,8 +127,9 @@ public static class DocxCompare
     /// <para>Earlier releases ALSO preserved the inputs' own markup here — Word's COMBINE behavior,
     /// decoded from a batch of oracle documents that turned out to be Combine-shaped. Compare is the
     /// operation this surface models, so only the pre-accept flatten runs. Callers who want the inputs'
-    /// revisions carried through use the raw <see cref="DocxDiff"/> API with
-    /// <see cref="DocxDiffSettings.PreserveInputRevisions"/>.</para>
+    /// revisions carried through set <see cref="DocxDiffSettings.PreserveInputRevisions"/>, which wins over
+    /// the pre-accept here as on the raw <see cref="DocxDiff"/> API; the <c>redline</c> CLI sets it for
+    /// <c>--preserve-input-revisions</c>.</para>
     ///
     /// <para>This is unconditional, exactly as the pre-v11 settings mapping was: it is the front door's
     /// defining behavior, not a default a caller is expected to opt into. A caller who wants the
@@ -140,6 +141,16 @@ public static class DocxCompare
         result.PreAcceptInputRevisions = true;
         return result;
     }
+
+    /// <summary>
+    /// Whether <see cref="Compare"/> accepts the pending tracked changes in <paramref name="left"/> and
+    /// <paramref name="right"/> before it compares them. It does, unless
+    /// <see cref="DocxDiffSettings.PreserveInputRevisions"/> is set or the inputs are the same package,
+    /// which the exact no-op returns as it came. The <c>redline</c> CLI asks this to tell its user when
+    /// an input's pending changes were accepted.
+    /// </summary>
+    internal static bool PreAcceptsInputRevisions(WmlDocument left, WmlDocument right, DocxDiffSettings? settings) =>
+        settings?.PreserveInputRevisions != true && !CanReturnExactNoOp(left, right);
 
     /// <summary>
     /// Layer the front-door input-revision policy (<see cref="ApplyFrontDoorRevisionPolicy"/>)

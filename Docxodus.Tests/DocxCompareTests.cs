@@ -140,6 +140,20 @@ public class DocxCompareTests
     }
 
     [Fact]
+    public void PreAcceptsInputRevisions_UnlessPreservedOrIdentical()
+    {
+        var left = Doc("The quick brown fox");
+        var right = Doc("The quick red fox");
+
+        Assert.True(DocxCompare.PreAcceptsInputRevisions(left, right, null));
+        Assert.True(DocxCompare.PreAcceptsInputRevisions(left, right, new DocxDiffSettings()));
+        Assert.False(DocxCompare.PreAcceptsInputRevisions(
+            left, right, new DocxDiffSettings { PreserveInputRevisions = true }));
+        // The exact no-op returns the input as it came, its pending changes included (issue #1894).
+        Assert.False(DocxCompare.PreAcceptsInputRevisions(left, new WmlDocument(left), null));
+    }
+
+    [Fact]
     public void Output_IsRevisionCountable()
     {
         var left = Doc("The quick brown fox");
