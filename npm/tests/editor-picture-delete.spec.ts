@@ -514,6 +514,24 @@ test('a drag of a picture, or of a selection holding one, is not started; one of
   expect(prevented).toEqual({ alone: true, across: true, beside: false });
 });
 
+// A link is dragged by itself, as the HTML of all it holds: one holding a picture is not dragged either.
+test('a drag of a link holding a picture is not started; one of text beside it is', async ({ page }) => {
+  await openWithPictures(page, 'Lead  tail', [5], {}, undefined, { linked: true });
+  const prevented = await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    const drag = (target: Element) => {
+      const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    window.getSelection()!.collapse(block, 0);
+    const lead = document.createTreeWalker(block, NodeFilter.SHOW_TEXT,
+      { acceptNode: (node) => node.textContent!.includes('Lead') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP }).nextNode()!;
+    return { link: drag(block.querySelector('a[href]')!), beside: drag(lead.parentElement!) };
+  });
+  expect(prevented).toEqual({ link: true, beside: false });
+});
+
 // Review of issue #1906: the page view moves a floating picture placed on the page out of its paragraph, into the page.
 // A paragraph drawn again alone after an edit would also draw the picture in it, so the page shows it once.
 const drawnPictures = (page: Page) => page.evaluate(() => (window as any).container.querySelectorAll('img').length);

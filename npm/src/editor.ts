@@ -1289,13 +1289,13 @@ function keepAtomsFromDrag(ev: DragEvent): void {
   const selection = window.getSelection();
   const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
   const block = ev.currentTarget as HTMLElement;
-  // A link holding an atom (a link built from a merged address) is dragged by itself, selected or not.
+  // A link holding an atom (a link built from a merged address) or a picture is dragged by itself, selected or not.
   const source = ev.target instanceof Element ? ev.target : (ev.target as Node | null)?.parentElement ?? null;
   // A selection can reach past the block the drag starts in.
   const common = range?.commonAncestorContainer;
   const reach = common?.nodeType === 1 ? common as Element : common?.parentElement;
   if (source?.closest("[data-field]") || source?.closest(EMBEDDED_OBJECT_SELECTOR)
-    || source?.closest("a[href]")?.querySelector("[data-field]")
+    || source?.closest("a[href]")?.querySelector(`[data-field], ${EMBEDDED_OBJECT_SELECTOR}`)
     || (range && !range.collapsed && (liveFields(block).some((field) => range.intersectsNode(field))
       || Array.from(reach?.querySelectorAll(EMBEDDED_OBJECT_SELECTOR) ?? []).some((picture) => range.intersectsNode(picture))))) {
     ev.preventDefault();
