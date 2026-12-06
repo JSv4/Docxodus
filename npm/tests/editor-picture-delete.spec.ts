@@ -515,15 +515,36 @@ test('a drag of a picture, or of a selection holding one, is not started; one of
 });
 
 // Review of issue #1906: the page view moves a floating picture placed on the page out of its paragraph, into the page.
-test('in page view, text typed in a paragraph showing only a picture placed on the page is saved with the picture', async ({ page }) => {
-  await openWithPictures(page, '', [0], { paginated: true }, undefined, { placedFirst: true });
+// A paragraph drawn again alone after an edit would also draw the picture in it, so the page shows it once.
+const drawnPictures = (page: Page) => page.evaluate(() => (window as any).container.querySelectorAll('img').length);
+
+for (const text of ['', 'ab']) {
+  test(`in page view, text typed in a paragraph ${text ? 'holding text and' : 'showing only'} a picture placed on the page is saved with the picture, drawn once`, async ({ page }) => {
+    await openWithPictures(page, text, [0], { paginated: true }, undefined, { placedFirst: true });
+    await page.locator('[data-anchor][contenteditable="true"]').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('Cap');
+
+    const doc = await saved(page);
+    expect(doc.failures).toEqual([]);
+    expect(doc.content).toMatch(text ? /^\[Picture 1\]abCap$/ : /^(Cap\[Picture 1\]|\[Picture 1\]Cap)$/);
+    expect(await drawnPictures(page)).toBe(1);
+  });
+}
+
+test('in page view, Enter and Backspace in a paragraph with a picture placed on the page draw the picture once', async ({ page }) => {
+  await openWithPictures(page, 'abcd', [0], { paginated: true }, undefined, { placedFirst: true });
   await page.locator('[data-anchor][contenteditable="true"]').first().click();
   await page.keyboard.press('End');
-  await page.keyboard.type('Cap');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Enter');
+  expect(await drawnPictures(page)).toBe(1);
+  await page.keyboard.press('Backspace');
+  expect(await drawnPictures(page)).toBe(1);
 
-  const doc = await saved(page);
-  expect(doc.failures).toEqual([]);
-  expect(doc.content).toMatch(/^(Cap\[Picture 1\]|\[Picture 1\]Cap)$/);
+  // The join puts a space between `ab` and `cd`, as it does with no picture (`MergeParagraphs`).
+  expect(await saved(page)).toMatchObject({ content: '[Picture 1]ab cd', failures: [] });
 });
 
 test('in page view, Backspace takes an inline picture beside one placed on the page, which stays', async ({ page }) => {

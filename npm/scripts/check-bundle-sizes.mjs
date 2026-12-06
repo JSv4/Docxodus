@@ -197,7 +197,8 @@ const budgetsKiB = {
   // then shows, and text typed beside a picture kept with it (#1906), with its four review rounds (pictures told apart
   // by size and look-alikes refused unless all go, page view's floating pictures, pictures kept from a drag, a split
   // paragraph's head compared with the pictures on its later pages), add 1121/1139/1107 gzip bytes over main 9373dd27:
-  // 169.258/169.336/148.134 KiB. Raised the same way.
+  // 169.258/169.336/148.134 KiB, and its fifth (a paragraph whose floating picture the page view placed on the page
+  // redrawn with the page) adds 22/24/21: 169.279/169.359/148.154 KiB. Raised the same way.
   'embed.bundle.js': 169.4,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
@@ -229,7 +230,7 @@ const budgetsKiB = {
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
   // Undo repaints a table cell or note (#1893, above).
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
-  'embed.iife.js': 169.4,
+  'embed.iife.js': 169.5,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -247,7 +248,7 @@ const budgetsKiB = {
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
   // Undo repaints a table cell or note (#1893): see the embed budget.
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
-  'editor.bundle.js': 148.2,
+  'editor.bundle.js': 148.3,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
