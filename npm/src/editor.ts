@@ -4311,6 +4311,7 @@ export class DocxEditor {
       this.restoreBlock(el, fullId);
       return undefined;
     }
+    this.dropStaleSignatures(el);
     markCommitted(el);
     return result.modified?.[0]?.id ?? fullId;
   }
@@ -5686,7 +5687,7 @@ export class DocxEditor {
 
   /** Undo the last edit (incremental repaint; falls back to a full re-render). */
   undo(): void {
-    if (this.closed) return;
+    if (this.closed || !this.flushActiveBlock()) return;
     if (!this.exports.DocxSessionBridge.Undo(this.handle)) return;
     this.invalidateBlockMoveTargets();
     this.reconcile();
@@ -5694,10 +5695,24 @@ export class DocxEditor {
 
   /** Redo the last undone edit (incremental repaint; falls back to a full re-render). */
   redo(): void {
-    if (this.closed) return;
+    if (this.closed || !this.flushActiveBlock()) return;
     if (!this.exports.DocxSessionBridge.Redo(this.handle)) return;
     this.invalidateBlockMoveTargets();
     this.reconcile();
+  }
+
+  /**
+   * Commit the active block's pending typing before Undo or Redo, as every other edit command does first. That typing is
+   * the newest change, so Undo reverses it (Word's order) rather than an older edit, and a repaint that re-renders the
+   * block's table cannot drop text the session never got. False when the session refused the text (the block is then
+   * restored from it): the history op must not run. A header/footer band is left alone: the repaint after an undo does
+   * not cover the bands, so typing taken back there would stay on screen; it stays pending and its blur commits it.
+   */
+  private flushActiveBlock(): boolean {
+    const block = this.activeBlock;
+    if (!block?.isConnected || this.isBandBlock(block)) return true;
+    const fullId = this.anchorIdOf(block);
+    return !fullId || this.syncBlock(block, fullId) !== undefined;
   }
 
   // ─── Header/footer region commands (no-ops unless `headerFooter` is on) ───────────────
@@ -6728,6 +6743,8 @@ export class DocxEditor {
       this.remount(focusIndex, caretAtEnd);
       return;
     }
+    const active = this.activeBlock;
+    const caret = active && active.ownerDocument.activeElement === active ? caretOffsetIn(active) ?? 0 : null;
     try {
       if (!this.reconcileCore()) {
         this.remount(focusIndex, caretAtEnd);
@@ -6745,6 +6762,16 @@ export class DocxEditor {
         this.activeBlock = target;
         placeCaretAtOffset(target, caretAtEnd ? (target.textContent ?? "").length : 0);
       }
+    } else if (active && !active.isConnected && this.activeBlock === active) {
+      // A substitution re-rendered the unit holding the active block (a table around the active cell): point the ribbon at
+      // its replacement, found by the unid it keeps across edits and undo, and give it back the caret if it had it (a
+      // keyboard Ctrl+Z), so the next key still reaches the editor. Focus elsewhere (a ribbon button) stays there.
+      const unid = active.getAttribute("data-anchor");
+      const live = unid
+        ? this.editRoot.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(unid)}"][contenteditable="true"]`)
+        : null;
+      this.activeBlock = live;
+      if (live && caret !== null) placeCaretAtOffset(live, caret);
     }
     this.syncRegionToBody(this.activeBlock ?? undefined);
     this.gutter?.schedule();
