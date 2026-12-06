@@ -360,6 +360,44 @@ public class DocxSessionFieldEdgeTests
         }
     }
 
+    // A field holding a form field, or a run with a pending formatting change, keeps its field when its text goes, as a
+    // field holding a tracked change does: taken whole, it would take the form field or the change with it.
+    [Theory]
+    [InlineData("form")]
+    [InlineData("format")]
+    [InlineData("format-begin")]
+    public void DeletingTheTextOfAFieldHoldingAFormFieldOrAFormatChange_KeepsTheField(string inner)
+    {
+        const string change = "<w:rPrChange w:id=\"9\" w:author=\"Rev\" w:date=\"2026-01-01T00:00:00Z\"><w:rPr/></w:rPrChange>";
+        var result = inner == "form" ? FormText + Code(" FORMTEXT ") + Char("separate") + Run("78") + Char("end")
+            : inner == "format" ? $"<w:r><w:rPr><w:b/>{change}</w:rPr><w:t>78</w:t></w:r>" : Run("78");
+        var field = Field(Code(inner == "form" ? " IF 1 = 1 " : " PAGE "), result);
+        if (inner == "format-begin")
+            field = $"<w:r><w:rPr><w:b/>{change}</w:rPr><w:fldChar w:fldCharType=\"begin\"/></w:r>" + field[Char("begin").Length..];
+        using var session = Open(Paragraph(field, "apart"), tracked: false);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 2, "").Success);
+        var body = Body(session.Save());
+        Assert.Equal(FieldCount(field), body.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
+        Assert.Equal(inner == "form" ? 1 : 0, body.Descendants(W.ffData).Count());
+    }
+
+    // A bookmark in a field's result is a marker, not content: the field goes whole around it, and the bookmark stays.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeletingTheTextOfAFieldHoldingABookmark_RemovesTheWholeField(bool tracked)
+    {
+        var field = Field(Code(" PAGE "), "<w:bookmarkStart w:id=\"5\" w:name=\"Mark\"/>" + Run("78") + "<w:bookmarkEnd w:id=\"5\"/>");
+        using var session = Open(Paragraph(field, "apart"), tracked);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 2, "").Success);
+        Assert.Equal(("Gate  wide", 0), View(session.Save()));
+        Assert.Single(Body(session.Save()).Descendants(W.bookmarkStart));
+        if (!tracked)
+            return;
+        Assert.Single(session.ListRevisions());
+        Assert.Equal(("Gate 78 wide", 1), View(session.Save(), reject: true));
+    }
+
     // A field with a simple field in its code (a link's address a merge field gives) is edited as before: deleting the
     // address keeps the merge field, and replacing all of the link's text keeps the link and its merge field.
     [Theory]

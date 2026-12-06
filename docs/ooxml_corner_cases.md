@@ -10220,10 +10220,11 @@ NUMPAGES result went inside it. An edit that takes all of a field's text (a dele
 before the field: the span starts before the field's text, or in its code and reaches past it) takes the whole field: its code and field
 characters go too, or under tracking are marked deleted, so rejecting brings the field back (`WholeFieldsIn`,
 `RemoveWholeFields`). Left behind, the emptied field showed its result again at the next field update: a deleted page
-number came back. A field holding anything besides its text, code and nested fields (a comment or note reference, a
-picture, a tracked change, a simple field) keeps its field, and only its text goes, as before: taken whole under
-tracking, it would leave its characters deleted on both sides of what stays, two revisions that review can restore one
-at a time. A replacement written into a field's result, or wholly in its code, keeps the field, as a link's display text
+number came back. A field holding anything besides its text, code, nested fields and markers (a comment or note
+reference, a picture, a tracked or formatting change, a simple field, a form field) keeps its field, and only its text
+goes, as before: taken whole, it would lose what it holds, or under tracking leave its characters deleted on both sides
+of it, two revisions that review can restore one at a time. A bookmark in the result is a marker and stays where it was
+when the field goes. A replacement written into a field's result, or wholly in its code, keeps the field, as a link's display text
 or a form field's value must; a form field is never taken; and a field in another field's code, also one begun in an
 earlier paragraph, is edited in place. Simple fields (`w:fldSimple`) are edited as before.
 

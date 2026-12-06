@@ -956,9 +956,10 @@ public sealed partial class DocxSession
     /// written into a field's result (a link's display text, a page number) or wholly in its code keeps the field. The
     /// field must begin and end in the paragraph, and not be in another field's code, so a span wholly in a field's code
     /// (part of a merged address) is edited in place (issue #1875). A form field is never taken: its result is the form's
-    /// value. Nor is a field holding anything besides its text, code and nested fields (a note or comment reference, a
-    /// picture, a tracked change, a simple field): only its text goes, as before, so no field character is deleted on one
-    /// side of what stays, where review would restore one side at a time.
+    /// value. Nor is a field holding anything besides its text, code, nested fields and markers (a note or comment
+    /// reference, a picture, a tracked change, a simple field, a form field): only its text goes, as before, so nothing it
+    /// holds is lost and no field character is deleted on one side of what stays, where review would restore one side at
+    /// a time. A field nested in another field's code keeps its field too: the edit takes only its text.
     /// </summary>
     private static List<(int Begin, int End)> WholeFieldsIn(XElement paragraph, int start, int length, bool replacing)
     {
@@ -984,7 +985,7 @@ public sealed partial class DocxSession
                             var field = open[^1];
                             open.RemoveAt(open.Count - 1);
                             if (field.CodeEnd < 0) field.CodeEnd = offset;
-                            if (!field.InOthersCode && !field.HoldsOther && !HoldsChanges(paragraph, field.Begin, child)
+                            if (!field.InOthersCode && !field.HoldsOther && !HoldsKeptContent(paragraph, field.Begin, child)
                                 && field.Begin.Element(W.ffData) is null
                                 && field.First >= 0 && field.First >= start && field.Last <= start + length
                                 && (!replacing || start < field.First || (field.FirstInCode && start + length > field.CodeEnd)))
@@ -1014,14 +1015,16 @@ public sealed partial class DocxSession
         return whole.Where(f => !whole.Exists(o => o.Begin < f.Begin && f.End < o.End)).ToList();
     }
 
-    /// <summary>Whether a tracked change or a simple field lies between a field's begin and end characters, or holds
-    /// either one; an edit takes such a field's text alone (<see cref="WholeFieldsIn"/>).</summary>
-    private static bool HoldsChanges(XElement paragraph, XElement begin, XElement end)
+    /// <summary>Whether a tracked change (a formatting change too), a simple field or a form field lies between a field's
+    /// begin and end characters, or holds them; an edit takes such a field's text alone (<see cref="WholeFieldsIn"/>).
+    /// Markers such as bookmarks are no content: they stay where they are when the field goes.</summary>
+    private static bool HoldsKeptContent(XElement paragraph, XElement begin, XElement end)
     {
-        static bool IsChange(XElement e) => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom
-            || e.Name == W.moveTo || e.Name == W.fldSimple;
-        return paragraph.Descendants().SkipWhile(e => e != begin).TakeWhile(e => e != end).Any(IsChange)
-            || begin.Ancestors().Concat(end.Ancestors()).TakeWhile(a => a != paragraph).Any(IsChange);
+        static bool IsKept(XElement e) => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom
+            || e.Name == W.moveTo || e.Name == W.rPrChange || e.Name == W.fldSimple || e.Name == W.ffData;
+        return paragraph.Descendants().SkipWhile(e => e != begin).TakeWhile(e => e != end).Any(IsKept)
+            || begin.Ancestors().Concat(end.Ancestors()).TakeWhile(a => a != paragraph).Any(IsKept)
+            || begin.Parent?.Element(W.rPr)?.Element(W.rPrChange) is not null;
     }
 
     /// <summary>A field being read by <see cref="WholeFieldsIn"/>: where its text starts and ends so far, where its code's
