@@ -165,10 +165,32 @@ const budgetsKiB = {
   // session's offset (#1887), adds 78/82/84 gzip bytes to embed/IIFE/editor over the previous commit:
   // 165.148/165.183/144.010 KiB. Raise only the exhausted gates, IIFE and editor, to the next 0.1 KiB with at least
   // 0.05 KiB to spare; the ESM embed bundle keeps 0.052 KiB under its gate.
+  // Committing a block's edit as one span per part between the field atoms it left, and keeping a selection that holds
+  // an atom from being dragged (#1886), add 587/629/601 gzip bytes to embed/IIFE/editor over main a0e37584:
+  // 165.148/165.183/144.010 -> 165.722/165.797/144.597 KiB. Raise the three gates to the next 0.1 KiB with at least
+  // 0.05 KiB to spare.
+  // Backspace or Delete beside a field atom taking that atom only, a click inside one putting the caret beside it, and
+  // an edit or IME composition over a selection holding one, or over the edge of a link built around one, made by
+  // script (#1886) add 823/797/876 gzip bytes over that: 166.525/166.575/145.452 KiB. Raise the three gates to the next
+  // 0.1 KiB with at least 0.05 KiB to spare.
+  // The review of those on main (#1886): the caret kept where a removed atom was, an IME composition cancelled over one
+  // putting it back, emoji kept whole in a commit, and a refused part reported after the rest is undone, add about
+  // 330/330/340 gzip bytes: 166.847/166.897/145.784 KiB. Raised the same way.
+  // A paragraph that shows only fields holding the caret's placeholder break instead of a placeholder space (#1886) adds
+  // 68/72/82 gzip bytes over that: 166.913/166.969/145.864 KiB. Raise the three gates by the same rule.
+  // A link around an atom taken as its box only when it holds nothing else, and a note citation keeping Backspace off an
+  // atom (#1886, the review of #1902 on main), bring them to 166.963/167.019/145.896 KiB: this gate by the same rule.
+  // Copy and cut written by the editor (a line per paragraph, list numbers, formatting in the style, no hidden text) and
+  // edits refused in a paragraph wholly in a field's code (#1886) add 465/465/454 gzip bytes over that:
+  // 167.417/167.473/146.340 KiB. Raise the three gates by the same rule.
+  // Their review on main (#1886): copied text read from the page (no hidden text, a symbol's glyph, capitals as shown in
+  // the run's language, no number for a list item the selection only touches), a heading's STYLEREF text kept out of the
+  // HTML, and a selection reaching a paragraph the editor does not edit left to the browser, bring them to
+  // 167.758/167.789/146.636 KiB.
   // Clearing render signatures of an edited block and its signed ancestors, so undo repaints a table cell or
-  // note (#1893), measures 165.274/165.313/144.133 KiB for embed/IIFE/editor. Raise the three exhausted gates
-  // to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 165.4,
+  // note (#1893), adds about 133/153/122 gzip bytes over that: 167.888/167.938/146.755 KiB for embed/IIFE/editor. Raise the
+  // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 168,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -193,8 +215,12 @@ const budgetsKiB = {
   // Field atoms in the editor (#1875, above).
   // Atoms told by what they are, and typing in a paragraph that shows only fields (#1887, above).
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
+  // Committing an edit part by part between field atoms (#1886, above).
+  // Keys, clicks and IME beside field atoms (#1886, above), and their review on main.
+  // The caret's placeholder break in a paragraph that shows only fields (#1886, above).
+  // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
   // Undo repaints a table cell or note (#1893, above).
-  'embed.iife.js': 165.4,
+  'embed.iife.js': 168,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -206,8 +232,12 @@ const budgetsKiB = {
   // Field atoms in the editor (#1875): see the embed budget.
   // Atoms told by what they are, and typing in a paragraph that shows only fields (#1887): see the embed budget.
   // Enter after the placeholder space of a paragraph that shows only fields (#1887, above).
+  // Committing an edit part by part between field atoms (#1886): see the embed budget.
+  // Keys, clicks and IME beside field atoms (#1886), and their review on main: see the embed budget.
+  // The caret's placeholder break in a paragraph that shows only fields (#1886): see the embed budget.
+  // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
   // Undo repaints a table cell or note (#1893): see the embed budget.
-  'editor.bundle.js': 144.2,
+  'editor.bundle.js': 146.9,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
