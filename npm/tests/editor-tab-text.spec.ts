@@ -501,6 +501,13 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     expect(await copyAcross(page, 'Alpha', 'Beta')).toBe('ALPHA\nBeta');
   });
 
+  test('copy across paragraphs writes capitals in the run\'s language', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:rPr><w:caps/><w:lang w:val="tr-TR"/></w:rPr><w:t>istanbul</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await copyAcross(page, 'istanbul', 'Beta')).toBe('\u0130STANBUL\nBeta');
+  });
+
   test('copy across a moved paragraph\'s source keeps its text', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const mark = 'w:author="Author" w:date="2026-01-01T00:00:00Z"';

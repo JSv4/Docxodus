@@ -536,6 +536,30 @@ test('a copy across list items keeps each item\'s number, a line for each', asyn
   expect((await clipboardAfter(page, 'Control+C')).text).toBe('1.\tOne\n2.\tTwo\n3.\tThree');
 });
 
+// Issue #1886, review on main: a selection that ends where the next list item starts holds none of that item, so its
+// number is not copied.
+test('a copy that ends where a list item starts leaves that item\'s number out', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openBlocks(page, [run('One'), `<w:p>${run('Two')}</w:p>`]);
+  for (let i = 0; i < 2; i++) {
+    await caretInBlock(page, i, false);
+    await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+    await page.waitForTimeout(300);
+  }
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).blocks().every((block: HTMLElement) => block.querySelector(':scope > [data-list-marker]')))).toBe(true);
+  await page.evaluate(() => {
+    const blocks: HTMLElement[] = (window as any).blocks();
+    blocks[0].focus();
+    const range = document.createRange();
+    range.setStart(blocks[0], 0);
+    range.setEnd(blocks[1], 0);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  expect((await clipboardAfter(page, 'Control+C')).text).toBe('1.\tOne\n');
+});
+
 test('a copy across paragraphs styled by class carries their formatting', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await openBlocks(page, ['<w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t>Bold</w:t></w:r>', `<w:p>${run('Next')}</w:p>`],

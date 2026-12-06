@@ -1521,9 +1521,13 @@ function shownTextIn(block: HTMLElement, part: Range): string {
       const text = node.textContent ?? "";
       const shown = text.slice(node === part.startContainer ? part.startOffset : 0,
         node === part.endContainer ? part.endOffset : text.length);
-      // Capitals the page shows (`w:caps` is `text-transform: uppercase`) are the text a copy gives.
-      const transform = node.parentElement ? view.getComputedStyle(node.parentElement).textTransform : "none";
-      out += stripBidi(transform === "uppercase" ? shown.toUpperCase() : transform === "lowercase" ? shown.toLowerCase() : shown);
+      // Capitals the page shows (`w:caps` is `text-transform: uppercase`) are the text a copy gives, in the run's language
+      // (a Turkish i is İ).
+      const parent = node.parentElement;
+      const transform = parent ? view.getComputedStyle(parent).textTransform : "none";
+      const lang = parent?.closest("[lang]")?.getAttribute("lang") || undefined;
+      out += stripBidi(transform === "uppercase" ? shown.toLocaleUpperCase(lang)
+        : transform === "lowercase" ? shown.toLocaleLowerCase(lang) : shown);
       return;
     }
     if (node.nodeType !== 1) return;
@@ -4814,7 +4818,8 @@ export class DocxEditor {
       if (startsHere) part.setStart(range.startContainer, range.startOffset);
       if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
       const text = shownTextIn(block, part);
-      const marker = numbers ? block.querySelector<HTMLElement>(":scope > [data-list-marker]") : null;
+      // A selection that ends where a list item starts holds none of it, its number included.
+      const marker = numbers && !part.collapsed ? block.querySelector<HTMLElement>(":scope > [data-list-marker]") : null;
       const number = marker && (!startsHere || contentOffsetOf(block, range.startContainer, range.startOffset) === 0)
         ? listNumberText(marker) : "";
       const id = trimSpaces(text) ? undefined : this.anchorIdOf(block);

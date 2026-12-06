@@ -183,9 +183,9 @@ const budgetsKiB = {
   // Copy and cut written by the editor (a line per paragraph, list numbers, formatting in the style, no hidden text) and
   // edits refused in a paragraph wholly in a field's code (#1886) add 465/465/454 gzip bytes over that:
   // 167.417/167.473/146.340 KiB. Raise the three gates by the same rule.
-  // Their review on main (#1886): copied text read from the page (no hidden text, a symbol's glyph, capitals as shown),
-  // and a selection reaching a paragraph the editor does not edit left to the browser, bring them to
-  // 167.678/167.712/146.566 KiB.
+  // Their review on main (#1886): copied text read from the page (no hidden text, a symbol's glyph, capitals as shown in
+  // the run's language, no number for a list item the selection only touches), and a selection reaching a paragraph the
+  // editor does not edit left to the browser, bring them to 167.715/167.747/146.594 KiB.
   'embed.bundle.js': 167.8,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
