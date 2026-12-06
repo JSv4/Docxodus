@@ -187,18 +187,18 @@ const budgetsKiB = {
   // the run's language, no number for a list item the selection only touches), a heading's STYLEREF text kept out of the
   // HTML, and a selection reaching a paragraph the editor does not edit left to the browser, bring them to
   // 167.758/167.789/146.636 KiB.
+  // Clearing render signatures of an edited block and its signed ancestors, so undo repaints a table cell or
+  // note (#1893), adds about 133/153/122 gzip bytes over that: 167.888/167.938/146.755 KiB for embed/IIFE/editor. Raise the
+  // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  // Undo and Redo committing the focused paragraph's pending typing first, every swap of a block alone dropping its
+  // container's signature, and the caret and ribbon found again after a repaint (#1893, its review) add about
+  // 282/293/305 gzip bytes: 168.163/168.224/147.053 KiB. Raised the same way.
   // A picture removed with Backspace or Delete saved to the document, the removal checked against what the paragraph
-  // then shows, and text typed beside a picture kept with it (#1906) add 671/735/700 gzip bytes over main 85c0209c:
-  // 167.758/167.789/146.636 -> 168.413/168.507/147.319 KiB. Its review (pictures told apart by size and refused when
-  // they cannot be, page view's floating pictures, refusals reported once the paragraph is put back) adds 311/326/307
-  // bytes: 168.717/168.825/147.619 KiB, and its second review (a picture's key without the style beside pictures gives it,
-  // look-alike pictures refused unless all go, pictures kept from a drag) takes back 18/32/24: 168.699/168.793/147.595
-  // KiB, and its third (pictures compared where they stand, look-alikes the session will not remove counted, a refusal
-  // across paragraphs reported once rolled back) adds 129/143/106: 168.825/168.933/147.701 KiB, and its fourth (a split
-  // paragraph's head compared with the pictures on its later pages) adds 14/11/29: 168.839/168.943/147.729 KiB, which
-  // the gates still hold with at least 0.05 KiB to spare. (A gate that does not is raised to the next 0.1 KiB with at
-  // least 0.05 KiB to spare.)
-  'embed.bundle.js': 168.9,
+  // then shows, and text typed beside a picture kept with it (#1906), with its four review rounds (pictures told apart
+  // by size and look-alikes refused unless all go, page view's floating pictures, pictures kept from a drag, a split
+  // paragraph's head compared with the pictures on its later pages), add 1121/1139/1107 gzip bytes over main 9373dd27:
+  // 169.258/169.336/148.134 KiB. Raised the same way.
+  'embed.bundle.js': 169.4,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -227,8 +227,9 @@ const budgetsKiB = {
   // Keys, clicks and IME beside field atoms (#1886, above), and their review on main.
   // The caret's placeholder break in a paragraph that shows only fields (#1886, above).
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
+  // Undo repaints a table cell or note (#1893, above).
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
-  'embed.iife.js': 169.0,
+  'embed.iife.js': 169.4,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -244,8 +245,9 @@ const budgetsKiB = {
   // Keys, clicks and IME beside field atoms (#1886), and their review on main: see the embed budget.
   // The caret's placeholder break in a paragraph that shows only fields (#1886): see the embed budget.
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
+  // Undo repaints a table cell or note (#1893): see the embed budget.
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
-  'editor.bundle.js': 147.8,
+  'editor.bundle.js': 148.2,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
