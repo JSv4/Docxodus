@@ -80,6 +80,9 @@
     <InternalsVisibleTo Include="docxodus-pyhost" />
     <InternalsVisibleTo Include="docxodus-mcp" />
     <InternalsVisibleTo Include="Docxodus.Tests" />
+    <!-- The redline CLI asks DocxCompare whether a comparison accepted its inputs' pending
+         tracked changes, so it can say so. -->
+    <InternalsVisibleTo Include="redline" />
     <!-- Out-of-solution perf harness (benchmarks/docxdiff-stress); times internal
          pipeline stages directly. Never referenced by shipped code. -->
     <InternalsVisibleTo Include="DocxDiffStress" />

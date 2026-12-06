@@ -610,29 +610,14 @@ public class DocxSessionDeepNestingTests
     {
         // The tool opens the file as a package itself; far past the limit the render used to overflow
         // the stack and abort the process.
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        var configuration = directory.Parent!.Name;
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Docxodus.Tests", "Docxodus.Tests.csproj")))
-            directory = directory.Parent;
-        var tool = Path.Combine(directory!.FullName, "tools", "docx2html", "bin", configuration, "net10.0", "docx2html.dll");
-        Assert.True(File.Exists(tool), "Project-reference-built docx2html is missing: " + tool);
         var root = Directory.CreateTempSubdirectory("docx2html-depth-").FullName;
         try
         {
             var input = Path.Combine(root, "deep.docx");
             File.WriteAllBytes(input, DeepPackages.Build("body", depth, "Closing text"));
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            foreach (var value in new[] { tool, input, Path.Combine(root, "deep.html") }) start.ArgumentList.Add(value);
-            using var process = Process.Start(start)!;
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            try { await process.WaitForExitAsync(timeout.Token); }
-            catch { if (!process.HasExited) process.Kill(entireProcessTree: true); throw; }
-            var text = await stdout + await stderr;
-            Assert.True(process.ExitCode == exitCode, $"exit {process.ExitCode}: {text}");
-            if (exitCode != 0) Assert.Contains("Error: xml_depth_limit_exceeded:", await stderr, StringComparison.Ordinal);
+            var (exit, stdout, stderr) = await ToolProcess.RunAsync("docx2html", input, Path.Combine(root, "deep.html"));
+            Assert.True(exit == exitCode, $"exit {exit}: {stdout}{stderr}");
+            if (exitCode != 0) Assert.Contains("Error: xml_depth_limit_exceeded:", stderr, StringComparison.Ordinal);
         }
         finally { Directory.Delete(root, recursive: true); }
     }

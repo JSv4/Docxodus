@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The `redline` CLI can keep the tracked changes its inputs already carry (#1895). `--preserve-input-revisions` sets `PreserveInputRevisions`, so pending changes stay in the redline under their own authors where the comparison leaves a paragraph, header, footer or note unchanged, and in inserted paragraphs. If the original has pending changes of its own, the modified document's are kept only where both documents carry the same change. Reject All on that redline also rejects the changes it kept. Without the flag both documents are still compared as if their pending changes had been accepted, and the tool now says so: a note on stderr counts the changes accepted in each input. Two identical files are still returned unchanged, with no note.
+
 ### Changed
 
 - An edit that takes all of a complex field's text now takes the whole field, its code and field characters included (marked deleted under tracking, so a reject brings it back): a deletion of the field's text, or a replacement whose text goes before the field (#1886). The emptied field used to stay and showed its result again at the next field update, so a deleted page number came back. A replacement written into a field's result (a page number, a link's display text) keeps the field, a form field is never taken, an edit wholly inside a field's code (part of a merged address) still edits the code in place, a field nested in another field's code keeps its field (only its text goes), and so does a field holding anything besides its text, code, nested fields and markers such as bookmarks (a comment or note reference, a picture, an equation, a permission range, a tracked or formatting change, a simple field, a form field). Simple fields (`w:fldSimple`) are edited as before.
