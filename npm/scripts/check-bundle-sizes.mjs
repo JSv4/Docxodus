@@ -178,7 +178,9 @@ const budgetsKiB = {
   // 330/330/340 gzip bytes: 166.847/166.897/145.784 KiB. Raised the same way.
   // A paragraph that shows only fields holding the caret's placeholder break instead of a placeholder space (#1886) adds
   // 68/72/82 gzip bytes over that: 166.913/166.969/145.864 KiB. Raise the three gates by the same rule.
-  'embed.bundle.js': 167.0,
+  // A link around an atom taken as its box only when it holds nothing else, and a note citation keeping Backspace off an
+  // atom (#1886, the review of #1902 on main), bring them to 166.963/167.019/145.896 KiB: this gate by the same rule.
+  'embed.bundle.js': 167.1,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).

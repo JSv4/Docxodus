@@ -956,7 +956,10 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
 /** The box a field atom occupies: the atom, or a link holding nothing else (a link built from a merged address). */
 function atomBox(block: HTMLElement, atom: HTMLElement): HTMLElement {
   const link = atom.parentElement?.closest<HTMLElement>("a[href]");
-  return link && block.contains(link) && link.textContent === atom.textContent ? link : atom;
+  if (!link || !block.contains(link) || link.textContent !== atom.textContent) return atom;
+  // Text alone does not tell: another field showing nothing, or a picture, in the link is not the atom's to take.
+  const other = Array.from(link.querySelectorAll(STEP_BLOCKER_SELECTOR)).some((e) => e !== atom && !atom.contains(e));
+  return other ? atom : link;
 }
 
 /**

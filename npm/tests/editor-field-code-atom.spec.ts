@@ -1887,3 +1887,22 @@ test('a replacement that cannot be cancelled over a selected atom is left to the
   expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field]').length)).toBeGreaterThan(0);
   expect(await page.evaluate(() => (window as any).block().textContent)).not.toContain('word');
 });
+
+// Issue #1886, review on main of #1902: a link built around an atom is the atom's box only when it holds nothing else.
+// With a picture before the atom in the link (or another field that shows nothing, which text alone cannot tell),
+// Backspace after the link takes the atom, not the whole link.
+test('Backspace after a merge-built link that also holds a picture takes only the atom', async ({ page }) => {
+  await open(page, mergedLink);
+  await page.evaluate(() => {
+    const link = (window as any).block().querySelector('a[href]')!;
+    const img = document.createElement('img');
+    img.src = 'data:,';
+    link.insertBefore(img, link.firstChild);
+  });
+  await caret(page, 'after');
+  await page.keyboard.press('Backspace');
+  expect(await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    return [block.querySelectorAll('img').length, block.querySelectorAll('[data-field="atom"]').length];
+  })).toEqual([1, 0]);
+});
