@@ -999,8 +999,8 @@ digits are formatted differently (one bold, one not) still shows as moved, as be
 
 - `Docxodus/Ir/Diff/IrBlockAligner.cs`: the minimum check in `CollectAnchors` and the pass
   before `DetectCrossGapMoves` that turns a recorded exact pair into a move;
-  `EnforceInPlaceOrderMonotonicity`, which weighs a pair of short paragraphs like a blank
-  spacer under the minimum, and `RefillShortLeftovers`.
+  `EnforceInPlaceOrderMonotonicity`, which under the minimum weighs a pair of blank
+  paragraphs as a blank spacer and a pair of labels as one block, and `RefillShortLeftovers`.
 - `Docxodus/Ir/Diff/IrBlockSimilarity.cs`: `HasAnchorWords` counts a word split across
   formatting runs once.
 
