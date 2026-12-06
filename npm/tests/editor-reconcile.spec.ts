@@ -108,6 +108,202 @@ test.describe('DocxEditor — incremental structural reconcile', () => {
     expect(afterReconcile).toBe(afterRemount);
   });
 
+  // Typing in a table cell commits the cell's paragraph alone: the table's content signature still
+  // describes the cell before it. Undo gives the session that content back, so the diff matched the stale signature and
+  // the typing stayed on the page.
+  test('undo of typing in a stamped table cell repaints the cell', async ({ page }) => {
+    await buildParagraphs(page, ['AAA', 'BBB']);
+    await focusBlock(page, 0);
+    await page.evaluate(() => (window as any).__rec.editor.insertTable(2, 2));
+    await page.evaluate(() => (window as any).__rec.editor['remount']()); // every unit stamped
+    expect(await page.evaluate(() => !!(window as any).__rec.container.querySelector('table[data-render-sig]'))).toBe(true);
+    await page.evaluate(() => {
+      const cell = (window as any).__rec.container.querySelector('table td p[contenteditable="true"]') as HTMLElement;
+      cell.focus();
+      cell.textContent = 'Typed in a cell';
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      cell.blur();
+    });
+    const cellText = () => page.evaluate(() =>
+      ((window as any).__rec.container.querySelector('table td p[contenteditable="true"]') as HTMLElement).textContent);
+    expect(await cellText()).toBe('Typed in a cell');
+    await page.evaluate(() => (window as any).__rec.editor.undo());
+    expect((await cellText())?.trim()).toBe(''); // (an empty cell shows its placeholder space)
+  });
+
+  /** A stamped 2x2 table; `first` typed in its first cell, then a click on the second cell (committing the first). */
+  async function typeInFirstCellThenClickSecond(page: Page, first: string) {
+    await buildParagraphs(page, ['AAA', 'BBB']);
+    await focusBlock(page, 0);
+    await page.evaluate(() => (window as any).__rec.editor.insertTable(2, 2));
+    await page.evaluate(() => (window as any).__rec.editor['remount']());
+    const cell = (i: number) => page.locator('#reconcile-host table td p[contenteditable="true"]').nth(i);
+    await cell(0).click();
+    await page.keyboard.type(first);
+    await cell(1).click();
+  }
+  const firstTwoCells = (page: Page) =>
+    page.evaluate(() =>
+      Array.from((window as any).__rec.container.querySelectorAll('table td p[contenteditable="true"]') as NodeListOf<HTMLElement>)
+        .slice(0, 2)
+        .map((p) => (p.textContent ?? '').trim()));
+
+  // Committing the first cell clears the table's signature, so the next undo re-renders the whole table from the session:
+  // typing still pending in the second cell has to reach the session first, or the repaint drops it from the page.
+  test('Ctrl+Z in a table cell undoes its pending typing first, then the other cell, and Ctrl+Y redoes both', async ({ page }) => {
+    await typeInFirstCellThenClickSecond(page, 'one');
+    await page.keyboard.type('two');
+    await page.keyboard.press('Control+z');
+    expect(await firstTwoCells(page)).toEqual(['one', '']);
+    await page.keyboard.press('Control+z'); // the caret is still in a cell of the re-rendered table
+    expect(await firstTwoCells(page)).toEqual(['', '']);
+    await page.keyboard.press('Control+y');
+    await page.keyboard.press('Control+y');
+    expect(await firstTwoCells(page)).toEqual(['one', 'two']);
+  });
+
+  // Undo commits the pending typing and then reverses it: the paragraph's stamped signature described it before the typing,
+  // so it must not survive that commit, or the repaint would match it and leave the typing on screen.
+  test('Ctrl+Z with pending typing in a stamped paragraph takes the typing off the page', async ({ page }) => {
+    await buildParagraphs(page, ['AAA', 'BBB']);
+    await focusBlock(page, 1);
+    await page.keyboard.type(' more');
+    await page.keyboard.press('Control+z');
+    expect(await page.evaluate(() =>
+      ((window as any).__rec.editor['editableList']() as HTMLElement[]).map((p) => (p.textContent ?? '').trim())))
+      .toEqual(['AAA', 'BBB']);
+  });
+
+  // The undo takes away the paragraph the Enter made, with the caret in it: the caret and the ribbon go back to the end of
+  // the paragraph it split (and the header/footer bands keep following that paragraph's section).
+  test('Ctrl+Z after Enter puts the caret and the ribbon back at the end of the paragraph it split', async ({ page }) => {
+    await buildParagraphs(page, ['AAA', 'BBB']);
+    await focusBlock(page, 0);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Control+z');
+    expect(await page.evaluate(() => {
+      const { editor } = (window as any).__rec;
+      return editor['activeBlock'] === editor['editableList']()[0];
+    })).toBe(true);
+    await page.keyboard.type('x');
+    expect(await page.evaluate(() =>
+      ((window as any).__rec.editor['editableList']() as HTMLElement[]).map((p) => (p.textContent ?? '').trim())))
+      .toEqual(['AAAx', 'BBB']);
+  });
+
+  /** A page-view editor over a blank document with `names` typed as successive paragraphs. */
+  async function buildPageView(page: Page, names: string[]) {
+    await page.evaluate(() => {
+      const D = (window as any).Docxodus;
+      const container = document.createElement('div');
+      container.id = 'reconcile-host';
+      document.body.appendChild(container);
+      const editor = D.DocxEditor.open(container, D.DocxSessionBridge.CreateBlankDocx(), D, { paginated: true });
+      (window as any).__rec = { editor, container };
+    });
+    await page.locator('#reconcile-host p[data-anchor][contenteditable="true"]').first().click();
+    for (let i = 0; i < names.length; i++) {
+      if (i > 0) await page.keyboard.press('Enter');
+      await page.keyboard.type(names[i]);
+    }
+  }
+  const blockTexts = (page: Page) =>
+    page.evaluate(() => ((window as any).__rec.editor['editableList']() as HTMLElement[]).map((p) => (p.textContent ?? '').trim()));
+  const caretBlock = (page: Page) =>
+    page.evaluate(() => ((window as any).__rec.editor['editableList']() as HTMLElement[]).indexOf(document.activeElement as HTMLElement));
+
+  // Page view repaints an undo with a full remount, which rebuilds every block: the caret goes back to the paragraph it was
+  // in, or, when the undo took that paragraph away, to the end of the paragraph before it, as Word does.
+  test('page view: Ctrl+Z keeps the caret in its paragraph, and an undone Enter puts it back where the Enter was', async ({ page }) => {
+    await buildPageView(page, ['one', 'two']);
+    await page.keyboard.press('Control+z');
+    expect(await blockTexts(page)).toEqual(['one', '']);
+    expect(await caretBlock(page)).toBe(1);
+    await page.keyboard.press('Control+z');
+    expect(await blockTexts(page)).toEqual(['one']);
+    await page.keyboard.type('x');
+    expect(await blockTexts(page)).toEqual(['onex']);
+  });
+
+  test('page view: an undo that takes away a paragraph above the caret leaves the caret in its own paragraph', async ({ page }) => {
+    await buildPageView(page, ['AAA', 'BBB', 'CCC']);
+    await focusBlock(page, 0);
+    await page.keyboard.press('Enter');
+    await page.locator('#reconcile-host p[data-anchor][contenteditable="true"]').nth(2).click(); // BBB
+    await page.keyboard.press('End');
+    await page.keyboard.press('Control+z');
+    expect(await blockTexts(page)).toEqual(['AAA', 'BBB', 'CCC']);
+    expect(await caretBlock(page)).toBe(1);
+    await page.keyboard.type('x');
+    expect(await blockTexts(page)).toEqual(['AAA', 'BBBx', 'CCC']);
+  });
+
+  /** A stamped 2x2 table whose first cell holds "Hello world", with the caret placed in that cell at `start`..`end`. */
+  async function stampedCellSelection(page: Page, options: object, start: number, end: number) {
+    await buildParagraphs(page, ['AAA']);
+    await focusBlock(page, 0);
+    await page.evaluate((o) => (window as any).__rec.editor.insertTable(2, 2, { ...o, cellContents: ['Hello world', 'B', 'C', 'D'] }), options);
+    await page.evaluate(() => (window as any).__rec.editor['remount']());
+    await page.evaluate(({ start, end }) => {
+      const p = (window as any).__rec.container.querySelector('table td p[contenteditable="true"]') as HTMLElement;
+      p.focus();
+      const text = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode()!;
+      const r = document.createRange();
+      r.setStart(text, start);
+      r.setEnd(text, end);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(r);
+    }, { start, end });
+  }
+  /** The body as painted, then as a full remount from the session paints it (less the attributes only one of the two
+   *  render paths writes). */
+  const paintedThenSession = async (page: Page) => {
+    const body = async () =>
+      (await normalizedBody(page)).replace(/ (data-source-anchor-id="[^"]*"|xmlns="http:\/\/www\.w3\.org\/1999\/xhtml")/g, '');
+    const painted = await body();
+    await page.evaluate(() => (window as any).__rec.editor['remount']());
+    return [painted, await body()];
+  };
+
+  // Enter or a format in a cell re-renders that cell's paragraph alone, so the table's signature still describes the cell
+  // before it: the undo's repaint must not take the table for unchanged.
+  test('Ctrl+Z after Enter in a table cell joins the cell on screen', async ({ page }) => {
+    await stampedCellSelection(page, { borderless: true }, 5, 5);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Control+z');
+    const [painted, session] = await paintedThenSession(page);
+    expect(painted).toBe(session);
+  });
+
+  test('Ctrl+Z after Ctrl+B in a table cell takes the bold off the screen', async ({ page }) => {
+    await stampedCellSelection(page, {}, 0, 5);
+    await page.keyboard.press('Control+b');
+    await page.keyboard.press('Control+z');
+    const [painted, session] = await paintedThenSession(page);
+    expect(painted).toBe(session);
+  });
+
+  // The undo re-renders the table around the active cell; the ribbon keeps its focus, and its next command acts on the
+  // cell on screen.
+  test('a ribbon command after an undo that re-rendered the active cell\'s table formats the cell on screen', async ({ page }) => {
+    await typeInFirstCellThenClickSecond(page, 'one');
+    const focusAfterUndo = await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.id = 'ribbon-stand-in';
+      document.body.appendChild(button);
+      button.focus();
+      (window as any).__rec.editor.undo();
+      return document.activeElement?.id;
+    });
+    expect(focusAfterUndo).toBe('ribbon-stand-in');
+    expect(await firstTwoCells(page)).toEqual(['', '']);
+    await page.evaluate(() => (window as any).__rec.editor.setAlignment('center'));
+    expect(await page.evaluate(() => {
+      const cells = (window as any).__rec.container.querySelectorAll('table td p[contenteditable="true"]');
+      return getComputedStyle(cells[1]).textAlign;
+    })).toBe('center');
+  });
+
   test('redo restores the table incrementally', async ({ page }) => {
     await buildParagraphs(page, ['AAA', 'BBB']);
     await focusBlock(page, 0);
