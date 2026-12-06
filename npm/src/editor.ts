@@ -1175,10 +1175,11 @@ function eachClonedElement(range: Range, clone: ParentNode,
   clone.querySelectorAll<HTMLElement>("*").forEach(copy => visit(copy, source.nextNode() as HTMLElement));
 }
 
-/** Attributes that hold text the page does not show: a block's committed text and a field's counted text, its hidden
- *  code text included (a merged address, a nested result). They are the editor's own and stay out of the clipboard
- *  (issue #1886): an editor receiving the HTML that keeps `data-*` attributes would get the hidden merge values. */
-const HIDDEN_TEXT_ATTRIBUTES = ["data-committed-text", "data-field-cached"] as const;
+/** Attributes that hold text the page does not show: a block's committed text, a field's counted text, its hidden
+ *  code text included (a merged address, a nested result), and a heading's whole text, which a running STYLEREF reads.
+ *  They stay out of the clipboard (issue #1886): an editor receiving the HTML that keeps `data-*` attributes would get
+ *  the hidden merge values, or the part of a heading the selection left out. */
+const HIDDEN_TEXT_ATTRIBUTES = ["data-committed-text", "data-field-cached", "data-styleref-text"] as const;
 
 /** A list marker's text, its tab a tab character. */
 function listNumberText(marker: HTMLElement): string {
@@ -1526,8 +1527,8 @@ function shownTextIn(block: HTMLElement, part: Range): string {
       const parent = node.parentElement;
       const transform = parent ? view.getComputedStyle(parent).textTransform : "none";
       const lang = parent?.closest("[lang]")?.getAttribute("lang") || undefined;
-      out += stripBidi(transform === "uppercase" ? shown.toLocaleUpperCase(lang)
-        : transform === "lowercase" ? shown.toLocaleLowerCase(lang) : shown);
+      out += stripBidi(transform === "uppercase" ? inLanguage(lang, (l) => shown.toLocaleUpperCase(l))
+        : transform === "lowercase" ? inLanguage(lang, (l) => shown.toLocaleLowerCase(l)) : shown);
       return;
     }
     if (node.nodeType !== 1) return;
@@ -1540,6 +1541,15 @@ function shownTextIn(block: HTMLElement, part: Range): string {
   };
   block.childNodes.forEach(walk);
   return out;
+}
+
+/** `convert` in `lang`, or with no language when the browser takes no such tag (Word's `x-none`). */
+function inLanguage(lang: string | undefined, convert: (lang: string | undefined) => string): string {
+  try {
+    return convert(lang);
+  } catch {
+    return convert(undefined);
+  }
 }
 
 /** Visible content text of `block`, excluding generated list-marker text (the same content

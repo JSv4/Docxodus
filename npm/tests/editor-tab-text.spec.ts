@@ -508,6 +508,27 @@ test.describe('a tab is one character of the session text (#1387)', () => {
     expect(await copyAcross(page, 'istanbul', 'Beta')).toBe('\u0130STANBUL\nBeta');
   });
 
+  test('copy across paragraphs writes capitals in a run whose language the browser does not take', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:rPr><w:caps/><w:lang w:val="x-none"/></w:rPr><w:t>Alpha</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    expect(await page.evaluate(() => (window as any).block('Alpha').querySelector('[lang="x-none"]') !== null)).toBe(true);
+    expect(await copyAcross(page, 'Alpha', 'Beta')).toBe('ALPHA\nBeta');
+  });
+
+  test('copy across paragraphs leaves a heading\'s whole text, for a running STYLEREF, out of the HTML', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openEditor(page, false, '<w:p><w:r><w:t>Alpha</w:t></w:r></w:p><w:p><w:r><w:t>Beta</w:t></w:r></w:p>');
+    await page.evaluate(() => (window as any).block('Alpha').setAttribute('data-styleref-text', 'Alpha'));
+    await copyAcross(page, 'Alpha', 'Beta');
+    const html = await page.evaluate(async () => {
+      const items = await navigator.clipboard.read();
+      return (await items[0].getType('text/html')).text();
+    });
+    expect(html).toContain('Beta');
+    expect(html).not.toContain('data-styleref-text');
+  });
+
   test('copy across a moved paragraph\'s source keeps its text', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const mark = 'w:author="Author" w:date="2026-01-01T00:00:00Z"';
