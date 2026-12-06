@@ -1861,6 +1861,9 @@ async function openWithPicture(page: Page, before: string, after: string) {
   }, Array.from(bytes));
 }
 
+/** The failure the editor reports when an edit takes a picture from a paragraph that holds a complex field. */
+const PICTURE_IN_FIELD_PARAGRAPH = expect.objectContaining({ code: 'unsupported_image_markup' });
+
 for (const [key, side] of [['Backspace', 'after'], ['Delete', 'before']] as const) {
   test(`${key} beside an image ${side} an atom keeps the field`, async ({ page }) => {
     await openWithPicture(page, side === 'after' ? fields[0].xml : '', side === 'after' ? '' : fields[0].xml);
@@ -1873,8 +1876,11 @@ for (const [key, side] of [['Backspace', 'after'], ['Delete', 'before']] as cons
       window.getSelection()!.collapse(parent, Array.prototype.indexOf.call(parent.childNodes, img) + (side === 'after' ? 1 : 0));
     }, side);
     await page.keyboard.press(key);
-    expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [] });
+    // The session does not remove a picture from a paragraph that holds a complex field, so the editor refuses the
+    // deletion and the page shows the picture again (issue #1906).
+    expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [PICTURE_IN_FIELD_PARAGRAPH] });
     expect(await fieldCount(page)).toBe(2);
+    expect(await page.evaluate(() => (window as any).block().querySelectorAll('img').length)).toBe(1);
   });
 }
 
@@ -1964,14 +1970,16 @@ test('Backspace after a page-number field in a right-to-left paragraph (page vie
 });
 
 // Issue #1886, review on main: Backspace on an atom just after an image leaves the caret after the image, so the next
-// Backspace takes the image from the page, not the text before it.
+// Backspace takes the image from the page, not the text before it. The session does not remove a picture from a paragraph
+// that holds a complex field, so the edit is refused whole and the field and picture stay (issue #1906).
 test('Backspace on an atom just after an image, then Backspace again, takes the image', async ({ page }) => {
   await openWithPicture(page, '', fields[0].xml);
   await caret(page, 'after');
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   expect(await page.evaluate(() => (window as any).block().querySelectorAll('img').length)).toBe(0);
-  expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+  expect(await saved(page)).toEqual({ text: 'Lead 1First tail', failures: [PICTURE_IN_FIELD_PARAGRAPH] });
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('img').length)).toBe(1);
 });
 
 // Issue #1886, review on main: an IME composition over a selected atom that is cancelled leaves the field.
