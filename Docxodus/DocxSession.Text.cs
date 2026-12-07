@@ -578,11 +578,11 @@ public sealed partial class DocxSession
         // A run being split straddles the boundary, so it is no container's edge.
         else if (after is not null && !splitRun)
         {
-            var pastText = after.Name == W.r ? after.Elements().LastOrDefault(CountsText)?.ElementsAfterSelf().FirstOrDefault() : null;
+            var pastText = after.Name == W.r ? after.Elements().LastOrDefault(ShowsText)?.ElementsAfterSelf().FirstOrDefault() : null;
             if (pastText is not null && OutsideEveryField(pastText)
                 && ((pastText.ElementsAfterSelf().Prepend(pastText).FirstOrDefault(e => e.Name == W.fldChar) is { } opens
                     && (string?)opens.Attribute(W.fldCharType) == "begin")
-                    || (deletedTextSide is not null && IsPicture(pastText))))
+                    || (deletedTextSide is not null && pastText.ElementsAfterSelf().Prepend(pastText).TakeWhile(TakesNoRoomInARun).Any(IsPicture))))
                 cutAt = pastText;
             else
             {
@@ -597,9 +597,10 @@ public sealed partial class DocxSession
         }
         if (before is not null && inLink is null)
         {
-            var text = before.Name == W.r ? before.Elements().FirstOrDefault(HoldsText) : null;
+            var text = before.Name == W.r ? before.Elements().FirstOrDefault(ShowsText) : null;
             if (text is not null && OutsideEveryField(text)
-                && (text.ElementsBeforeSelf(W.fldChar).Any() || (deletedTextSide is not null && text.ElementsBeforeSelf().Any(IsPicture))))
+                && (text.ElementsBeforeSelf(W.fldChar).Any()
+                    || (deletedTextSide is not null && text.ElementsBeforeSelf().Reverse().TakeWhile(TakesNoRoomInARun).Any(IsPicture))))
                 cutAt = text;
             else
             {
@@ -874,6 +875,10 @@ public sealed partial class DocxSession
         return null;
     }
 
+    /// <summary>Whether a run's child <paramref name="c"/> holds text that takes room in the offsets: unlike
+    /// <see cref="HoldsText"/>, an empty text does not, so it is not the edge of the run's text.</summary>
+    private static bool ShowsText(XElement c) => TextOf(c).Length > 0;
+
     private static bool TakesNoRoomInARun(XElement c) => c.Name == W.rPr || IsPicture(c) || c.Name == W.fldChar
         || c.Name == W.instrText || c.Name == W.delInstrText || c.Name == W.lastRenderedPageBreak
         || (c.Name == W.t && c.Value.Length == 0);
@@ -961,11 +966,6 @@ public sealed partial class DocxSession
         return null;
     }
 
-    /// <summary>Whether <paramref name="node"/> counts a character. An empty text holds no character, so the text on
-    /// either side of a boundary is the nearest that counts one: an empty text after a field's begin character in the
-    /// run of the text before the field leaves the boundary at the field's edge (review of issue #1899).</summary>
-    private static bool CountsText(XElement node) => TextOf(node).Length > 0;
-
     /// <summary>A point in a link field's shown text (<see cref="PointInLinkText"/>): text goes right after
     /// <paramref name="Child"/>, a run's child; <paramref name="AfterInCode"/> when the text before the boundary is a
     /// field's code, as a merged link's address is.</summary>
@@ -992,8 +992,8 @@ public sealed partial class DocxSession
     private static LinkTextPoint? PointInLinkText(XElement paragraph, XElement after, XElement next, DeletedTextSide? side)
     {
         if (!paragraph.Descendants(W.fldChar).Any()
-            || after.Elements().LastOrDefault(CountsText) is not { } from
-            || next.Elements().FirstOrDefault(CountsText) is not { } to)
+            || after.Elements().LastOrDefault(ShowsText) is not { } from
+            || next.Elements().FirstOrDefault(ShowsText) is not { } to)
             return null;
         // Each run child from `after`'s text up to `next`'s, but a run's properties: a point after them would cut the run
         // before its first content, leaving an empty run. The texts are the last and first that count a character: an
