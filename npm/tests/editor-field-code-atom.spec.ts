@@ -709,6 +709,39 @@ test('a field that lands as the editor closes keeps no hidden text on the page',
   expect(html).not.toMatch(/data-field-cached|Hidden/);
 });
 
+// Closing with the caret in a header runs the host's story callback; whatever it throws, the editor still lets go of the
+// fields' texts and its session.
+test('an editor closed from a header whose story callback throws still closes its session', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const out = await page.evaluate((bytes) => {
+    const w = window as any;
+    const bridge = w.Docxodus.DocxSessionBridge;
+    const closeSession = bridge.CloseSession;
+    const closed: unknown[] = [];
+    bridge.CloseSession = (handle: unknown) => { closed.push(handle); return closeSession.call(bridge, handle); };
+    const stories: unknown[] = [];
+    const container = document.body.appendChild(document.createElement('div'));
+    const editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, {
+      paginated: true,
+      headerFooter: true,
+      onStoryChange: (which: unknown) => {
+        stories.push(which);
+        if (which === null) throw new Error('host');
+      },
+    });
+    const area = container.querySelector('.page-header') as HTMLElement;
+    const rect = area.getBoundingClientRect();
+    area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: rect.left + 30, clientY: rect.top + 8 }));
+    let thrown = '';
+    try { editor.close(); } catch (error) { thrown = (error as Error).message; }
+    return { stories, thrown, closed: closed.length };
+  }, Array.from(fieldInHeaderDocx()));
+  expect(out.stories).toEqual(['header', null]);
+  expect(out.thrown).toBe('host');
+  expect(out.closed).toBe(1);
+});
+
 // The ribbon renders a document it opens in a stand-in surface and moves it into its own in the same task, so a field the
 // editor does not wire (a read-only paragraph's, a header's on a page) is kept off the page in that move too.
 for (const [name, options] of [
@@ -1402,6 +1435,23 @@ for (const [name, lead, typed, text] of [
     for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
     await page.keyboard.type('  v');
   }, 'Lead 1Firstw  vx\u00a0y'],
+  // Each edit is read against the text before it, so edits on both its sides before the paragraph is saved move it along,
+  // the caret put on each side as a click puts it.
+  ['letters typed on both sides of an entered U+00A0', 'Lead ', async (page: Page) => {
+    await page.keyboard.type('w');
+    await page.keyboard.insertText('x\u00a0y');
+    const place = (beforeX: boolean) => page.evaluate((beforeX) => {
+      const block: HTMLElement = (window as any).block();
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      let entered: Text | null = null;
+      while (walker.nextNode()) if ((walker.currentNode as Text).data.includes('\u00a0')) entered = walker.currentNode as Text;
+      window.getSelection()!.collapse(entered!, beforeX ? entered!.data.indexOf('x') : entered!.length);
+    }, beforeX);
+    await place(true);
+    await page.keyboard.type('a');
+    await place(false);
+    await page.keyboard.type('b');
+  }, 'Lead 1Firstwax\u00a0yb'],
 ] as const) {
   test(`${name} after a field at the end of a paragraph is saved as typed`, async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);

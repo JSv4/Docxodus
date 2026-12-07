@@ -1666,7 +1666,8 @@ function enteredNbspIn(node: Text): number[] {
 }
 
 /** Record the U+00A0s the user enters, typed or pasted: see {@link typedText}. Called on `beforeinput`, whose paste data
- *  every Chromium gives, and on `input`, when the entered text sits just before the caret. */
+ *  every Chromium gives, and on `input`, when the entered text sits just before the caret. Every edit of a text node
+ *  holding one moves the record along at once, so edits on both its sides are each read against the text before them. */
 function noteEnteredNbsp(block: HTMLElement, event: Event): void {
   const input = event as InputEvent;
   const data = input.data || input.dataTransfer?.getData("text/plain") || "";
@@ -1676,11 +1677,11 @@ function noteEnteredNbsp(block: HTMLElement, event: Event): void {
   }
   const entered = data || enteringNbsp;
   enteringNbsp = "";
-  const selection = entered.includes("\u00a0") ? window.getSelection() : null;
+  const selection = window.getSelection();
   if (!selection?.rangeCount) return;
   const range = selection.getRangeAt(0);
   const holder = range.endContainer.nodeType === 3 ? range.endContainer : range.endContainer.childNodes[range.endOffset - 1];
-  if (!(holder instanceof Text) || !block.contains(holder)) return;
+  if (!(holder instanceof Text) || !block.contains(holder) || !(entered.includes("\u00a0") || enteredNbsp.has(holder))) return;
   const end = holder === range.endContainer ? range.endOffset : holder.length;
   const at = new Set(enteredNbspIn(holder));
   for (let i = Math.max(0, end - entered.length); i < end; i++)
@@ -2804,12 +2805,16 @@ export class DocxEditor {
     this.teardownBlockDrag();
     this.gutter?.dispose();
     this.gutter = null;
-    this.region?.detachPages();
-    this.viewport.dispose();
-    this.keepFieldTextsNow();
-    this.fieldTextKeeper?.disconnect();
-    this.fieldTexts.release();
-    this.exports.DocxSessionBridge.CloseSession(this.handle);
+    try {
+      this.region?.detachPages();
+    } finally {
+      // Detaching runs the host's story callback; whatever it throws, the editor lets go of what it holds.
+      this.viewport.dispose();
+      this.keepFieldTextsNow();
+      this.fieldTextKeeper?.disconnect();
+      this.fieldTexts.release();
+      this.exports.DocxSessionBridge.CloseSession(this.handle);
+    }
   }
 
   /**

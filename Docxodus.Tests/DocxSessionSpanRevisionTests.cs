@@ -888,19 +888,56 @@ public class DocxSessionSpanRevisionTests
         Assert.Equal(flat, Flat(session, p));
     }
 
+    // An empty text ending the run shows nothing, so it is not the run's text: with no side asked for, text typed before
+    // a whole field sharing the run goes before the field, as when the run ends at the field.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TextTypedBeforeAFieldSharingItsRun_GoesBeforeTheField_PastAnEmptyTextEndingTheRun(bool emptyText)
+    {
+        static XElement Text(string text) => new(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), text);
+        static XElement Mark(string kind) => new(W.fldChar, new XAttribute(W.fldCharType, kind));
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", new XElement(W.r, Text("Pg "), Mark("begin"),
+            new XElement(W.instrText, " PAGE "), Mark("separate"), Mark("end"), emptyText ? Text("") : null), Run(" tail"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, 3, 0, "x").Success);
+
+        Assert.Equal("Pg x{ PAGE |} tail", Flat(session, p));
+    }
+
+    // Word marks where it last broke a page inside a run, and an empty text shows nothing: neither is the run's text. A
+    // note reference between the text and the picture shows something, so the side does not pass it: the run is left
+    // whole, and text put after the picture goes after the run.
     [Theory]
     [InlineData("after the text", DeletedTextSide.Before, "Lead x▣ tail")]
     [InlineData("after the text", DeletedTextSide.After, "Lead ▣x tail")]
     [InlineData("before the text", DeletedTextSide.Before, "Lead x▣ tail")]
     [InlineData("before the text", DeletedTextSide.After, "Lead ▣x tail")]
+    [InlineData("after the text, past a page-break mark", DeletedTextSide.Before, "Lead x▣ tail")]
+    [InlineData("after the text, past a page-break mark", DeletedTextSide.After, "Lead ▣x tail")]
+    [InlineData("after the text, before an empty text", DeletedTextSide.Before, "Lead x▣ tail")]
+    [InlineData("after the text, before an empty text", DeletedTextSide.After, "Lead ▣x tail")]
+    [InlineData("after the text, past a note reference", DeletedTextSide.After, "Lead ^fn▣x tail")]
+    [InlineData("opening the paragraph, past an empty text", DeletedTextSide.Before, "x▣Lead tail")]
+    [InlineData("opening the paragraph, past an empty text", DeletedTextSide.After, "▣xLead tail")]
     public void TheSideOfAPicture_HoldsWhenItSharesARunWithText(string shape, DeletedTextSide side, string flat)
     {
         static XElement Text(string text) => new(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), text);
-        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", shape == "after the text"
-            ? new object[] { new XElement(W.r, Text("Lead "), new XElement(W.drawing)), Run(" tail") }
-            : new object[] { Run("Lead "), new XElement(W.r, new XElement(W.drawing), Text(" tail")) });
+        static XElement Note() => new(W.footnoteReference, new XAttribute(W.id, 1));
+        var picture = new XElement(W.drawing);
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", shape switch
+        {
+            "after the text" => new object[] { new XElement(W.r, Text("Lead "), picture), Run(" tail") },
+            "after the text, past a page-break mark" =>
+                new object[] { new XElement(W.r, Text("Lead "), new XElement(W.lastRenderedPageBreak), picture), Run(" tail") },
+            "after the text, before an empty text" => new object[] { new XElement(W.r, Text("Lead "), picture, Text("")), Run(" tail") },
+            "after the text, past a note reference" => new object[] { new XElement(W.r, Text("Lead "), Note(), picture), Run(" tail") },
+            "opening the paragraph, past an empty text" => new object[] { new XElement(W.r, Text(""), picture, Text("Lead")), Run(" tail") },
+            _ => new object[] { Run("Lead "), new XElement(W.r, picture, Text(" tail")) },
+        });
+        var offset = shape.StartsWith("opening", StringComparison.Ordinal) ? 0 : 5;
 
-        Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", side).Success);
+        Assert.True(session.ReplaceTextAtSpan(p, offset, 0, "x", side).Success);
 
         Assert.Equal(flat, Flat(session, p));
     }

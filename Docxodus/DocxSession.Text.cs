@@ -524,11 +524,11 @@ public sealed partial class DocxSession
         // A run being split straddles the boundary, so it is no container's edge.
         if (after is not null && !splitRun)
         {
-            var pastText = after.Name == W.r ? after.Elements().LastOrDefault(HoldsText)?.ElementsAfterSelf().FirstOrDefault() : null;
+            var pastText = after.Name == W.r ? after.Elements().LastOrDefault(ShowsText)?.ElementsAfterSelf().FirstOrDefault() : null;
             if (pastText is not null && OutsideEveryField(pastText)
                 && ((pastText.ElementsAfterSelf().Prepend(pastText).FirstOrDefault(e => e.Name == W.fldChar) is { } opens
                     && (string?)opens.Attribute(W.fldCharType) == "begin")
-                    || (deletedTextSide is not null && IsPicture(pastText))))
+                    || (deletedTextSide is not null && pastText.ElementsAfterSelf().Prepend(pastText).TakeWhile(TakesNoRoomInARun).Any(IsPicture))))
                 cutAt = pastText;
             else
             {
@@ -543,7 +543,7 @@ public sealed partial class DocxSession
         }
         if (before is not null)
         {
-            var text = before.Name == W.r ? before.Elements().FirstOrDefault(HoldsText) : null;
+            var text = before.Name == W.r ? before.Elements().FirstOrDefault(ShowsText) : null;
             if (text is not null && OutsideEveryField(text)
                 && (text.ElementsBeforeSelf(W.fldChar).Any() || (deletedTextSide is not null && text.ElementsBeforeSelf().Any(IsPicture))))
                 cutAt = text;
@@ -818,6 +818,10 @@ public sealed partial class DocxSession
         }
         return null;
     }
+
+    /// <summary>Whether a run's child <paramref name="c"/> holds text that takes room in the offsets: unlike
+    /// <see cref="HoldsText"/>, an empty text does not, so it is not the edge of the run's text.</summary>
+    private static bool ShowsText(XElement c) => TextOf(c).Length > 0;
 
     private static bool TakesNoRoomInARun(XElement c) => c.Name == W.rPr || IsPicture(c) || c.Name == W.fldChar
         || c.Name == W.instrText || c.Name == W.delInstrText || c.Name == W.lastRenderedPageBreak
