@@ -6572,7 +6572,9 @@ export class DocxEditor {
     options: { focus?: boolean } = {},
   ): boolean {
     const block = match.block;
-    if (this.closed || !block.isConnected) return false;
+    // Typing still pending in another block reaches the session first, as before Undo: in page view the replacement
+    // can redraw the page (`swapBlock`), which rebuilds that block from the session.
+    if (this.closed || (this.activeBlock !== block && !this.flushActiveBlock()) || !block.isConnected) return false;
     const unid = block.getAttribute("data-anchor");
     if (!unid) return false;
     let fullId = this.anchorIdOf(block);
@@ -6599,18 +6601,28 @@ export class DocxEditor {
     options: { matchCase?: boolean; focus?: boolean } = {},
   ): number {
     if (this.closed || !query) return 0;
-    const matches = this.find(query, options);
+    // Group by block, in document order.
+    const byBlock = (): EditorMatch[][] => {
+      const groups = new Map<HTMLElement, EditorMatch[]>();
+      for (const m of this.find(query, options)) {
+        const list = groups.get(m.block) ?? [];
+        list.push(m);
+        groups.set(m.block, list);
+      }
+      return [...groups.values()];
+    };
+    let groups = byBlock();
     let count = 0;
-    // Group by block and replace from the END so earlier offsets stay valid.
-    const byBlock = new Map<HTMLElement, EditorMatch[]>();
-    for (const m of matches) {
-      const list = byBlock.get(m.block) ?? [];
-      list.push(m);
-      byBlock.set(m.block, list);
-    }
-    for (const [block, list] of byBlock) {
-      let current: HTMLElement = block;
-      for (const m of list.slice().sort((a, b) => b.start - a.start)) {
+    for (let i = 0; i < groups.length; i++) {
+      if (!groups[i][0].block.isConnected) {
+        // A page redraw (`swapBlock` in page view) rebuilt every block: find the rest again in the blocks now shown.
+        const left = new Set(groups.slice(i).map((list) => list[0].block.getAttribute("data-anchor")));
+        groups = [...groups.slice(0, i), ...byBlock().filter((list) => left.has(list[0].block.getAttribute("data-anchor")))];
+        if (i === groups.length) break;
+      }
+      let current: HTMLElement = groups[i][0].block;
+      // From the END, so earlier offsets stay valid.
+      for (const m of groups[i].slice().sort((a, b) => b.start - a.start)) {
         if (!current.isConnected) break;
         const before = current;
         if (this.replaceMatch(
