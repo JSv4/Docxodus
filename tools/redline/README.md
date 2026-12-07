@@ -78,7 +78,7 @@ gives the original with those changes rejected rather than as it was. See
 redline contract-v1.docx contract-v2.docx changes.docx --preserve-input-revisions
 ```
 
-Two identical files are returned unchanged, pending changes included, with no note.
+Two identical files follow the same rule (#1894): their pending changes are compared as accepted, and noted. Identical files without pending changes come back unchanged.
 
 ## Output
 

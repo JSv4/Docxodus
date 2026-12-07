@@ -1155,6 +1155,14 @@ tracked insertion in the redline, so in the "rejected" row Word's accept-all giv
 revised document's `quick fox`. (Docxodus cannot run Word; the Word column is the reported behavior, not a
 measurement made here.)
 
+**Identical inputs follow the same policy (issue #1894).** Comparing a document with an exact copy of itself
+returns its accepted view, so the earlier author's pending changes are resolved just as they are when the two
+documents differ by one word. Before the fix, `DocxCompare`'s exact no-op shortcut returned the input
+unchanged, pending changes and all: whether they survived a comparison depended on whether the other input
+differed by a byte, and the `redline` CLI counted them as revisions it had found. The shortcut now applies only
+when the input has nothing for the accept to resolve. A document without pending changes still comes back byte
+for byte, and so does one with them when `PreserveInputRevisions` turns the accept off.
+
 ### Analysis — why the difference is deliberate
 
 Every Docxodus comparison surface promises one contract: **accept all ≡ the revised document, reject all ≡
@@ -1180,13 +1188,17 @@ changes no longer reproduced either the base or its accepted view in those parts
 
 - `Docxodus/DocxCompare.cs` — `ApplyFrontDoorRevisionPolicy` (pre-accept only) and its N-way counterpart
   `ApplyFrontDoorConsolidatePolicy`, which `Consolidate` and `Internal/DocxDiffOps.cs` apply.
+  `ExactNoOpResult` / `CanReturnExactNoOp` take the identical-input shortcut only when that policy has
+  nothing to accept, which `RevisionProcessor.HasRevisionsToAccept` answers for every part the accept walks.
 - `Docxodus/DocxDiff.cs` — `PreAcceptInputRevisions`, `PreserveInputRevisions`.
 
 ### Tests
 
 `Docxodus.Tests/DocxCompareOriginalPendingRevisionsTests.cs` pins every row above through the front door
 (redline markup, accept-all, reject-all, and that no change by the earlier author survives);
-`DocxCompareTests.FrontDoorPolicy_*` pin the policy flags themselves.
+`DocxCompareTests.FrontDoorPolicy_*` pin the policy flags themselves, and `DocxCompareTests.ByteIdentical*`
+the identical-input cases (body, header and note changes, a style change alone, a strict package, and the
+`PreserveInputRevisions` clone). `McpCompareFrontDoorTests` pins them through the transports' front doors.
 `ConsolidateFrontDoorTests` pins the N-way policy through `DocxCompare.Consolidate`, the facade, the
 stdio host and the MCP consolidate form.
 
@@ -1538,7 +1550,7 @@ stateless `RevisionProcessor` reverses `w:del` only under `w:p`, `w:hyperlink`, 
 deletions are written per run inside their carriers and never as `w:del > w:sdt` or under
 `w:customXml`.
 
-## Office Math: revision wrappers nested inside `m:r` are invalid, and Docxodus preserves them
+## Office Math: revision wrappers nested inside `m:r` are invalid, and the engine preserves them
 
 **Status:** Deliberate — not repaired (decided 2026-09-02, issue #642)
 
@@ -1574,7 +1586,8 @@ is `m:rPr?`, `w:rPr?`, then the text elements, and revision marking on a math ru
 |---|---|
 | `OpenXmlValidator` | 1 schema finding |
 | LibreOffice 25.8 | loads and renders the document without complaint |
-| `DocxDiff` / `DocxCompare` | returns the input's bytes unchanged, finding included |
+| `DocxDiff` (exact comparison, input revisions not accepted) | returns the input's bytes unchanged, finding included |
+| `DocxCompare` | accepts the wrapper as a pending revision, as it accepts any other (issue #1894); the accepted view happens to be valid |
 | `WmlComparer` (removed in v11.0.0) | emitted a repaired package — 0 findings, different bytes |
 
 ### The decision
@@ -1586,22 +1599,26 @@ document from its own model — the same whole-package reserialization that made
 elsewhere (it also took this document's validator findings from 80 to 29 on unrelated markup). That
 is not a property worth reconstructing deliberately.
 
-The consequence is stated rather than implicit: an invalid input stays invalid on the way out, and
-Docxodus is not a document-repair tool. A caller that needs the shape normalized should validate its
+The consequence is stated rather than implicit: an invalid input the engine passes through stays
+invalid on the way out (the front door's accept resolves this one only because it is a pending
+revision), and Docxodus is not a document-repair tool. A caller that needs the shape normalized should validate its
 inputs before feeding them in. If a consumer is ever found that genuinely fails on this markup, the
 right home for a repair is `StrictOoxmlNormalizer`, so every entry point benefits rather than only
 comparison.
 
-This also explains why `DocxCompare.CanReturnExactNoOp` is now plain byte equality. Through v10 it
-deliberately refused the exact-clone shortcut for this shape, so the document would be routed
-through the repairing legacy path instead. With no engine repairing it, that guard only bought a
-full comparison that returned the same bytes and the same finding.
+This also explains why `DocxCompare.CanReturnExactNoOp` no longer looks for this shape. Through v10
+it deliberately refused the exact-clone shortcut for it, so the document would be routed through
+the repairing legacy path instead. With no engine repairing it, that guard only bought a full
+comparison that returned the same bytes and the same finding. The front door does still route this
+document through the engine, for another reason: the wrapper is a pending revision, and the front
+door compares every input as accepted (issue #1894). That is the revision policy, not a repair.
 
 ### Tests
 
 `Docxodus.Tests/DocxCompareTests.cs` —
-`ByteIdenticalMalformedMathRevision_PassesThroughUnrepaired` pins the behavior: the shortcut is
-taken, and the schema finding survives on both sides.
+`ByteIdenticalMalformedMathRevision_PassesThroughTheEngineUnrepaired` pins the behavior: an exact
+`DocxDiff` comparison returns the input's bytes, schema finding included, and the front door returns
+the accepted view.
 
 ---
 

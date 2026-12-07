@@ -48,6 +48,27 @@ public class RedlineCliTests
         return stream.ToArray();
     }
 
+    // A document whose only pending change is to a style definition's run properties.
+    private static byte[] WithOnlyAPendingStyleChange()
+    {
+        using var stream = new MemoryStream();
+        stream.Write(Plain("Effective Date"));
+        using (var package = WordprocessingDocument.Open(stream, true))
+        {
+            using var writer = new StreamWriter(package.MainDocumentPart!.StyleDefinitionsPart!.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write($"<w:styles xmlns:w=\"{IrTestDocuments.W}\"><w:style w:type=\"paragraph\" w:styleId=\"Defined\">" +
+                $"<w:name w:val=\"Defined\"/><w:rPr><w:b/><w:rPrChange w:id=\"7\" {Prior}><w:rPr/></w:rPrChange></w:rPr></w:style></w:styles>");
+        }
+        return stream.ToArray();
+    }
+
+    private static string StylesXml(byte[] bytes)
+    {
+        using var package = WordprocessingDocument.Open(new MemoryStream(bytes), false);
+        using var reader = new StreamReader(package.MainDocumentPart!.StyleDefinitionsPart!.GetStream());
+        return reader.ReadToEnd();
+    }
+
     private static int PendingCount(byte[] bytes)
     {
         using var session = new DocxSession(bytes);
@@ -66,7 +87,7 @@ public class RedlineCliTests
         }).ToArray();
     }
 
-    private static async Task<(string Stderr, byte[] Redline, string Original, string Modified)> Redline(
+    private static async Task<(string Stdout, string Stderr, byte[] Redline, string Original, string Modified)> Redline(
         byte[] original, byte[] modified, params string[] flags)
     {
         var root = Directory.CreateTempSubdirectory("redline-cli-").FullName;
@@ -78,7 +99,7 @@ public class RedlineCliTests
             var output = Path.Combine(root, "redline.docx");
             var (exit, stdout, stderr) = await ToolProcess.RunAsync("redline", new[] { originalPath, modifiedPath, output }.Concat(flags).ToArray());
             Assert.True(exit == 0, $"exit {exit}: {stdout}{stderr}");
-            return (stderr, File.ReadAllBytes(output), originalPath, modifiedPath);
+            return (stdout, stderr, File.ReadAllBytes(output), originalPath, modifiedPath);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -113,12 +134,40 @@ public class RedlineCliTests
     }
 
     [Fact]
-    public async Task IdenticalInputs_AreReturnedUnchanged_WithoutANote()
+    public async Task IdenticalInputs_HaveTheirPendingChangesAccepted_AsAnyOtherPair()
     {
-        // The exact no-op path hands the document back as it came, pending changes included.
+        // Issue #1894: identical inputs used to come back with their pending changes, which the CLI then
+        // reported as revisions it had found.
         var original = Contract("Effective Date");
 
         var run = await Redline(original, original);
+
+        Assert.Empty(Authors(run.Redline));
+        Assert.Contains("Redline complete: 0 revision(s) found", run.Stdout);
+        Assert.Equal(2, run.Stderr.Split('\n').Count(line =>
+            line.Contains($": {PendingCount(original)} pending tracked change(s) were compared as accepted")));
+    }
+
+    [Fact]
+    public async Task IdenticalInputs_WithOnlyAPendingStyleChange_AreNotedAsAccepted()
+    {
+        // The comparison accepts a pending change to a style definition too; the note says so.
+        var original = WithOnlyAPendingStyleChange();
+
+        var run = await Redline(original, original);
+
+        Assert.DoesNotContain("rPrChange", StylesXml(run.Redline));
+        Assert.Equal(2, run.Stderr.Split('\n').Count(line => line.Contains(": 1 pending tracked change(s) were compared as accepted")));
+    }
+
+    [Theory]
+    [InlineData(false)] // nothing pending to accept
+    [InlineData(true)]  // pending changes, kept by --preserve-input-revisions
+    public async Task IdenticalInputs_WithNothingToAccept_AreReturnedUnchanged_WithoutANote(bool pending)
+    {
+        var original = pending ? Contract("Effective Date") : Plain("Effective Date");
+
+        var run = await Redline(original, original, pending ? new[] { "--preserve-input-revisions" } : Array.Empty<string>());
 
         Assert.Equal(original, run.Redline);
         Assert.Equal("", run.Stderr);

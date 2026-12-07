@@ -185,7 +185,7 @@ class Program
             Console.WriteLine($"Redline complete: {revisions.Count} revision(s) found");
             Console.WriteLine($"  Output: {outputFilePath}");
 
-            if (DocxCompare.PreAcceptsInputRevisions(originalDocument, modifiedDocument, settings))
+            if (DocxCompare.PreAcceptsInputRevisions(settings))
             {
                 NoteAcceptedRevisions(originalFilePath, originalDocument);
                 NoteAcceptedRevisions(modifiedFilePath, modifiedDocument);
@@ -214,7 +214,9 @@ class Program
     {
         try
         {
-            if (!RevisionAccepter.HasTrackedRevisions(document))
+            // The same test the comparison's acceptance makes, which also finds pending changes to style
+            // definitions.
+            if (!RevisionProcessor.HasRevisionsToAccept(document))
                 return;
             // Count what the accept resolves, not every listed revision: the comments and glossary
             // parts keep theirs.
