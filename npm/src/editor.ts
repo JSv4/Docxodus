@@ -1008,6 +1008,14 @@ function linkPieces(el: HTMLElement, link: HTMLElement): HTMLElement[] {
  *  of; the session can keep them (`keepAddressesTheSessionKept`). */
 const droppedCodeMarkers = new WeakMap<HTMLElement, HTMLElement[][]>();
 
+/** The content between `first` and `second`, a node after it. */
+function contentBetween(first: Node, second: Node): DocumentFragment {
+  const range = first.ownerDocument!.createRange();
+  range.setStartAfter(first);
+  range.setEndBefore(second);
+  return range.cloneContents();
+}
+
 /** What `link` shows: whether it holds any text or content that shows, its code markers aside. */
 function linkShows(link: HTMLElement): boolean {
   const content = link.ownerDocument.createRange();
@@ -1024,14 +1032,18 @@ function linkShows(link: HTMLElement): boolean {
  * note citation or a comment marker in its text (`linkPieces`), keeps them while any piece shows text, at the start of
  * its first piece left. A link whose shown text the edit took, all it had, or which the edit took itself, loses its
  * markers too, and the edit takes its address with its text: the session takes the field whole, as any link's, or keeps
- * the address with the field when the field stays, holding a citation or a tracked change the edit leaves.
+ * the address with the field when the field stays, holding a citation or a tracked change the edit leaves. Markers the
+ * session kept that way stand outside any link; an edit taking some of them drops the rest, and the session keeps the
+ * address again.
  */
 function keepCodeMarkers(el: HTMLElement): void {
   const records = committedCodeLinks.get(el) ?? [];
   // Chromium can put an equal copy in a marker's place as it edits around it (issue #1887): the copy is the marker then,
   // and the original, put back too, would count the address twice. A copy is a marker the last commit did not record.
   const recorded = new Set((committedFields.get(el) ?? []).map(([field]) => field));
-  const copies = liveFields(el).filter((field) => isCodeMarker(field) && !recorded.has(field));
+  // A copy a link took at an earlier edit, still unrecorded, is that link's marker now, no other's to take.
+  const held = new Set(records.flatMap(([, markers]) => markers));
+  const copies = liveFields(el).filter((field) => isCodeMarker(field) && !recorded.has(field) && !held.has(field));
   const dropped: HTMLElement[][] = [];
   droppedCodeMarkers.set(el, dropped);
   for (const [pieces, markers, showed] of records) {
@@ -1039,6 +1051,8 @@ function keepCodeMarkers(el: HTMLElement): void {
       const copy = el.contains(marker) ? -1 : copies.findIndex((other) => fieldKey(other) === fieldKey(marker));
       if (copy >= 0) markers[i] = copies.splice(copy, 1)[0];
     });
+    // Markers outside a link stay while the edit leaves them all; taken in part, the rest go with them.
+    if (!pieces.length && markers.every((marker) => el.contains(marker))) continue;
     const live = pieces.filter((piece) => piece.isConnected && el.contains(piece));
     const link = live[0];
     if (link && (live.some(linkShows) || !showed)) {
@@ -1529,14 +1543,21 @@ function markCommitted(el: HTMLElement): void {
   const fields = liveFields(el);
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
   const links = new Map<HTMLElement, HTMLElement[]>();
+  // Markers outside any link, of a link the session kept showing nothing (`keepAddressesTheSessionKept`): each run of
+  // them with nothing shown between is one link's.
+  const bare: HTMLElement[][] = [];
+  let last: HTMLElement | null = null;
   for (const marker of fields.filter(isCodeMarker)) {
     const link = linkOfCode(el, marker);
     if (link) links.set(link, [...(links.get(link) ?? []), marker]);
+    else if (last && !showsAnything(contentBetween(last, marker))) bare[bare.length - 1].push(marker);
+    else bare.push([marker]);
+    last = link ? null : marker;
   }
-  committedCodeLinks.set(el, Array.from(links, ([link, markers]) => {
+  committedCodeLinks.set(el, [...Array.from(links, ([link, markers]): [HTMLElement[], HTMLElement[], boolean] => {
     const pieces = linkPieces(el, link);
     return [pieces, markers, pieces.some(linkShows)];
-  }));
+  }), ...bare.map((markers): [HTMLElement[], HTMLElement[], boolean] => [[], markers, false])]);
   committedPictures.set(el, livePictures(el).map((picture) => [picture, elementOffset(el, picture)]));
 }
 
@@ -4022,6 +4043,8 @@ export class DocxEditor {
       noteEnteredNbsp(el, ev);
       keepPlaceholderBreakLast(el, ev);
       noteTypedSpace(el, ev);
+      // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
+      if (!(ev as InputEvent).isComposing) queueMicrotask(() => this.settleCodeMarkers(el));
     });
     el.addEventListener("beforeinput", (ev) => {
       noteEnteredNbsp(el, ev);
@@ -4809,12 +4832,44 @@ export class DocxEditor {
   }
 
   /**
+   * Keep the code markers of `el`'s links as an edit takes them (`keepCodeMarkers`), so the block's text counts each
+   * merged address wherever a command measures it before the block is committed (#1899). An edit that took all of a
+   * link's shown text drops its markers, and the session may keep the address, as of a link holding a note citation: that
+   * edit is committed at once, as a command's is, and the block shown again from the session, the caret where it was
+   * (`keepAddressesTheSessionKept` counts the address the session kept before it), or, as on blur, a list item's page
+   * given the address back. A header or footer band outside page view waits for the blur, as before an undo
+   * (`flushActiveBlock`): the repaint after an undo does not reach it.
+   */
+  private settleCodeMarkers(el: HTMLElement): void {
+    if (this.closed || this.replacing || !el.isConnected || !committedCodeLinks.get(el)?.length) return;
+    keepCodeMarkers(el);
+    if (this.isBandBlock(el) && !this.options.paginated) return;
+    const unid = el.getAttribute("data-anchor");
+    const fullId = droppedCodeMarkers.get(el)?.length && unid ? this.anchorIdOf(el) : undefined;
+    const result = fullId ? this.commitOrRestore(el, fullId) : null;
+    if (!unid || !fullId || !result?.success) return;
+    this.dropStaleSignatures(el);
+    const ref = result.modified?.[0];
+    this.keepAddressesTheSessionKept(el, ref?.id ?? fullId);
+    // A list item is not shown again, as on blur (`commitBlock`): its number needs the whole list.
+    if (isListBlock(el)) {
+      markCommitted(el);
+      this.options.onEdit?.({ anchorId: ref?.id ?? fullId, unid: ref?.unid ?? unid });
+      return;
+    }
+    const caret = caretOffsetIn(el);
+    const fresh = this.swapBlock(el, unid, ref);
+    if (fresh && caret !== null) selectRange(fresh, caret, 0);
+  }
+
+  /**
    * Put back the code markers `keepCodeMarkers` dropped from `el` for the edit just committed whose address the session
    * kept: it keeps the address of a link it leaves when an edit takes all of the link's text, as one holding a note
    * citation or a tracked change, which the editor cannot tell (#1899). Each link's markers go where the session's text
-   * has its address, so the block's text stays the session's after a commit that keeps the block's markup, as a list
-   * item's or one made before a key's own edit (`syncBlock`). A caret in the block keeps its place in the text, before an
-   * address put back where it is.
+   * has its address: of the places the text before matches the session's, the one where the most of the session's text
+   * then matches, the first of equals, as when the text after the link starts like the address. So the block's text
+   * stays the session's after a commit that keeps the block's markup, as a list item's or one made before a command's
+   * own edit (`syncBlock`). A caret in the block keeps its place in the text, before an address put back where it is.
    */
   private keepAddressesTheSessionKept(el: HTMLElement, fullId: string): void {
     const dropped = droppedCodeMarkers.get(el) ?? [];
@@ -4822,15 +4877,36 @@ export class DocxEditor {
     const kept = dropped.length ? this.sessionTextOf(fullId) : null;
     if (kept === null) return;
     let caret = el.contains(el.ownerDocument.activeElement) ? caretOffsetIn(el) : null;
+    const matching = (a: string, b: string) => {
+      let n = 0;
+      while (n < a.length && n < b.length && a[n] === b[n]) n++;
+      return n;
+    };
+    // In their order in the text, each one's place found past those before it.
+    const recordedAt = new Map((committedFields.get(el) ?? []).map(([field, at]) => [field, at]));
+    dropped.sort((a, b) => (recordedAt.get(a[0]) ?? 0) - (recordedAt.get(b[0]) ?? 0));
     for (const markers of dropped) {
-      const text = blockContentText(el);
-      let at = 0;
-      while (at < text.length && text[at] === kept[at]) at++;
+      const text = blockContentText(el).replace(/\u00a0$/, " ");
       const address = markers.map((marker) => stripBidi(fieldText(marker))).join("");
-      if (!address || text.length + address.length > kept.length || !kept.startsWith(address, at)) continue;
+      if (!address || text.length + address.length > kept.length) continue;
+      let at = -1, best = -1;
+      for (let i = 0, same = matching(text, kept); i <= same; i++) {
+        const score = kept.startsWith(address, i) ? i + matching(text.slice(i), kept.slice(i + address.length)) : -1;
+        if (score > best) [at, best] = [i, score];
+      }
+      if (at < 0) continue;
       const { node, offset } = contentPositionIn(el, at);
       const range = el.ownerDocument.createRange();
       range.setStart(node, offset);
+      // Not into a link ending there: the markers are of a link that shows nothing, which no other holds.
+      for (let link = (node instanceof Element ? node : node.parentElement)?.closest("a[href]"); link && el.contains(link);
+        link = link.parentElement?.closest("a[href]")) {
+        const rest = el.ownerDocument.createRange();
+        rest.setStart(range.startContainer, range.startOffset);
+        rest.setEnd(link, link.childNodes.length);
+        if (showsAnything(rest.cloneContents())) break;
+        range.setStartAfter(link);
+      }
       const markup = el.ownerDocument.createDocumentFragment();
       markup.append(...markers);
       range.insertNode(markup);
@@ -5327,6 +5403,9 @@ export class DocxEditor {
         if (typeof bridge.DeleteRange === "function") step(bridge.DeleteRange(this.handle, ids[1]!, lastId));
         else for (const id of ids.slice(1, -1)) step(bridge.DeleteBlock(this.handle, id!));
       }
+      // The two ends as the session holds them: it can keep a link's address the page no longer shows (#1899).
+      const kept = this.sessionTextOf(firstId) ?? blockContentText(first.block).slice(0, firstSpan.start) + lines[0];
+      const rest = this.sessionTextOf(lastId) ?? keptInLast + blockContentText(last.block).slice(lastSpan.start + lastSpan.length);
       let current = step(bridge.MergeParagraphs(this.handle, firstId, lastId)).modified?.[0]?.id ?? firstId;
       // MergeParagraphs puts a space between the two when neither side has one (right for
       // Backspace joining two paragraphs, which Word does the same way); deleting a selection
@@ -5334,8 +5413,6 @@ export class DocxEditor {
       // The space is taken out only where the merged paragraph has one: an engine that joins
       // without it leaves the text as it is.
       const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
-      const kept = blockContentText(first.block).slice(0, firstSpan.start) + lines[0];
-      const rest = keptInLast + blockContentText(last.block).slice(lastSpan.start + lastSpan.length);
       if (!tracked && kept && rest && !/\s$/.test(kept) && !/^\s/.test(rest)
         && this.sessionTextOf(current)?.[kept.length] === " ") {
         current = step(bridge.ReplaceTextAtSpan(this.handle, current, kept.length, 1, "", "")).modified?.[0]?.id ?? current;

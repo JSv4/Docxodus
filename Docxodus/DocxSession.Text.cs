@@ -1036,14 +1036,16 @@ public sealed partial class DocxSession
         }
     }
 
-    /// <summary><paramref name="node"/>, or the simple field (<c>w:fldSimple</c>) short of <paramref name="paragraph"/> it is
-    /// the last content of, climbing while it is.</summary>
+    /// <summary><paramref name="node"/>, or the outermost simple field (<c>w:fldSimple</c>) short of
+    /// <paramref name="paragraph"/> it is the last content of, through any container between them it also ends, as a
+    /// tracked insertion holding the simple field's result.</summary>
     private static XElement StepOutOfFieldsAtEnd(XElement node, XElement paragraph)
     {
-        while (node.Parent is { } parent && !ReferenceEquals(parent, paragraph) && parent.Name == W.fldSimple
-            && !node.ElementsAfterSelf().Any(e => !IsInlineMarker(e)))
-            node = parent;
-        return node;
+        var stepped = node;
+        for (var at = node; at.Parent is { } parent && !ReferenceEquals(parent, paragraph)
+            && !at.ElementsAfterSelf().Any(e => !IsInlineMarker(e)); at = parent)
+            if (parent.Name == W.fldSimple) stepped = parent;
+        return stepped;
     }
 
     /// <summary><paramref name="run"/>, or the removed text (a tracked deletion or move source) it is the last content of,
@@ -1244,12 +1246,13 @@ public sealed partial class DocxSession
 
     /// <summary>
     /// The parts of the span [<paramref name="start"/>, <paramref name="start"/>+<paramref name="length"/>) an edit
-    /// takes, each with the text that takes its place: the span, less the merged address of every link field it holds all
-    /// the text of but must keep (<see cref="FieldText.Kept"/>), as a link holding a note reference: taken, the address
-    /// would leave the link that stays going nowhere. The address is the code's text, a nested merge field's result; a span
-    /// wholly in it is the link's own to edit (issue #1875). <paramref name="replace"/> takes the place of the first part;
-    /// when the span starts at a kept link's address, it goes before the link (<c>BeforeField</c>), as text typed over a
-    /// field from its code does (issue #1875).
+    /// takes, each with the text that takes its place: the span, less the merged address of every link field it takes the
+    /// address of but leaves, as one whose display text it leaves some of, or one it takes all the text of but must keep
+    /// (<see cref="FieldText.Kept"/>), as a link holding a note reference: taken, the address would leave the link that
+    /// stays going nowhere. The address is the code's text, a nested merge field's result; a span wholly in it is the
+    /// link's own to edit (issue #1875). <paramref name="replace"/> takes the place of the first part; when the span starts
+    /// at such a link's address, it goes before the link (<c>BeforeField</c>), as text typed over a field from its code
+    /// does (issue #1875).
     /// </summary>
     private static List<(int Start, int Length, string Text, FieldText? BeforeField)> PartsOfSpan(
         XElement paragraph, int start, int length, string replace)
@@ -1257,15 +1260,20 @@ public sealed partial class DocxSession
         var parts = new List<(int Start, int Length, string Text, FieldText? BeforeField)>();
         FieldText? beforeField = null;
         int from = start;
-        foreach (var field in ReadFields(paragraph).Where(field => field.FirstInCode && field.Last > field.CodeEnd && field.IsLink
-            && !field.InOthersCode && field.Covered(start, length) && field.Kept(paragraph)).OrderBy(field => field.First))
+        foreach (var field in ReadFields(paragraph).Where(field => field.FirstInCode && field.IsLink && !field.InOthersCode
+            && start <= field.First && start + length >= field.CodeEnd && (start < field.First || start + length > field.CodeEnd)
+            && (!field.Covered(start, length) || field.Kept(paragraph))).OrderBy(field => field.First))
         {
             if (field.First > from)
                 parts.Add((from, field.First - from, parts.Count == 0 ? replace : string.Empty, parts.Count == 0 ? beforeField : null));
             else if (parts.Count == 0) beforeField ??= field;
             from = Math.Max(from, field.CodeEnd);
         }
-        parts.Add((from, start + length - from, parts.Count == 0 ? replace : string.Empty, parts.Count == 0 ? beforeField : null));
+        // A span of nothing but such addresses edits them, as a span of exactly one does (issue #1875); one ending at an
+        // address it keeps leaves nothing after it to take.
+        if (parts.Count == 0 && from >= start + length) return [(start, length, replace, null)];
+        if (from < start + length)
+            parts.Add((from, start + length - from, parts.Count == 0 ? replace : string.Empty, parts.Count == 0 ? beforeField : null));
         return parts;
     }
 

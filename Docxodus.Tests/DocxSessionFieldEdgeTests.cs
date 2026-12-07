@@ -361,13 +361,17 @@ public class DocxSessionFieldEdgeTests
     }
 
     /// <summary>Text at the end of a simple field nested in a link's display text goes after the simple field, still in the
-    /// link (review of issue #1899): it was put inside the simple field's result and refused.</summary>
+    /// link (review of issue #1899): it was put inside the simple field's result and refused. So it does when the result
+    /// is another author's tracked insertion, which the simple field's end is also the end of.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void TextInsertedAfterASimpleFieldInALinksDisplayText_GoesBetweenItAndTheTextAfterIt(bool tracked)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void TextInsertedAfterASimpleFieldInALinksDisplayText_GoesBetweenItAndTheTextAfterIt(bool tracked, bool inserted)
     {
-        var link = Field(Code(" HYPERLINK \"#harbor\" "), Run("Page ") + "<w:fldSimple w:instr=\" PAGE \">" + Run("3") + "</w:fldSimple>"
+        var result = inserted ? Ins + Run("3") + "</w:ins>" : Run("3");
+        var link = Field(Code(" HYPERLINK \"#harbor\" "), Run("Page ") + "<w:fldSimple w:instr=\" PAGE \">" + result + "</w:fldSimple>"
             + Run(" now"));
         using var session = Open(Run("Gate ") + link + Run(" wide"), tracked);
 
@@ -378,6 +382,8 @@ public class DocxSessionFieldEdgeTests
         Assert.Equal("Gate Page 3X now wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
         Assert.Equal("Page 3X now", ShownResult(body, "HYPERLINK"));
         Assert.Equal("3", body.Descendants(W.fldSimple).Single().Value);
+        Assert.DoesNotContain(body.Descendants(W.t).Single(t => t.Value.Contains('X')).Ancestors(W.ins),
+            ins => (string?)ins.Attribute(W.author) == "Other");
     }
 
     /// <summary>Inside a link's display text the side passes removed text, as elsewhere, but stops at content that shows
@@ -510,6 +516,23 @@ public class DocxSessionFieldEdgeTests
         Assert.Equal(kept ? "" : null, ShownResult(body, "HYPERLINK"));
     }
 
+    /// <summary>A span of nothing but the addresses of two merged links side by side, each showing only a note reference,
+    /// edits them, as a span of exactly one address does (issue #1875): no text beside them is left to take.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeletingTheAddressesOfTwoAdjacentMergedLinks_EditsThem(bool tracked)
+    {
+        using var session = Open(Paragraph(MergedLink(NoteReference) + MergedLink(NoteReference), "apart"), tracked);
+
+        var made = session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, "#harbor#harbor".Length, "");
+
+        Assert.True(made.Success, made.Error?.Message);
+        var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", session.Save())).DocumentByteArray);
+        Assert.Equal("Gate  wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal(2, body.Descendants(W.footnoteReference).Count());
+    }
+
     /// <summary>Display text in the link's character style, as Word writes it.</summary>
     private static string Linked(string text) =>
         $"<w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>";
@@ -537,6 +560,34 @@ public class DocxSessionFieldEdgeTests
         Assert.Null(pier.Element(W.rPr)?.Element(W.rStyle));
         Assert.Equal("Pier", string.Concat(body.Descendants(W.t).Where(t => t.Parent!.Element(W.rPr)?.Element(W.b) is not null)
             .Select(t => t.Value)));
+    }
+
+    /// <summary>An edit that takes a merged link's address but leaves the link keeps the address (review of issue #1899):
+    /// taken, the link would go nowhere. The link stays when the edit leaves some of its display text, as one whose text
+    /// a page break puts partly on the next page, where an edit on the first cannot see it, or when it holds a note
+    /// reference, even with its display text already gone. Text replacing the span goes before the link.</summary>
+    [Theory]
+    [InlineData("Dock", "Gat", "e #harborDo", "", "Gat#harborck wide", "ck")]
+    [InlineData("Dock", "Gate ", "#harborDo", "", "Gate #harborck wide", "ck")]
+    [InlineData("Dock", "Gat", "e #harbor", "", "Gat#harborDock wide", "Dock")]
+    [InlineData("Dock", "Gat", "e #harborDo", "X", "GatX#harborck wide", "ck")]
+    [InlineData("", "Gat", "e #harbor w", "", "Gat#harboride", "")]
+    [InlineData("", "Gat", "e #harbor w", "X", "GatX#harboride", "")]
+    public void AnEditTakingTheAddressOfAMergedLinkItLeaves_KeepsIt(string shown, string before, string taken, string replace,
+        string text, string linkText)
+    {
+        foreach (var tracked in new[] { false, true })
+        {
+            using var session = Open(Paragraph(MergedLink(shown.Length > 0 ? Run(shown) : NoteReference), "apart"), tracked);
+
+            var made = session.ReplaceTextAtSpan(Anchor(session), before.Length, taken.Length, replace);
+
+            Assert.True(made.Success, made.Error?.Message);
+            var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", session.Save())).DocumentByteArray);
+            Assert.Equal(text, string.Concat(body.Descendants(W.t).Select(t => t.Value)));
+            Assert.Equal(linkText, ShownResult(body, "HYPERLINK"));
+            Assert.Equal(2, body.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
+        }
     }
 
     /// <summary>The same for a span from such a link's address through another one: the replacement goes before the
