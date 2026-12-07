@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { test, expect, Page } from '@playwright/test';
+import { build } from 'esbuild';
 import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 
 // Issue #1875: a field whose code holds another field's result shows only its own result. The session still counts
@@ -665,6 +666,52 @@ for (const [name, options] of [
     expect(out.html).not.toMatch(/data-committed-text|data-field-cached|1First/);
   });
 }
+
+// The ribbon renders a document it opens in a stand-in surface and moves it into its own in the same task, so a field the
+// editor does not wire (a read-only paragraph's, a header's on a page) is kept off the page in that move too.
+for (const [name, options] of [
+  ['a read-only ribbon', { editable: false }],
+  ['a ribbon in page view', { paginated: true }],
+] as const) {
+  test(`no field's hidden text stays on the page in ${name}`, async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    const out = await page.evaluate(({ bytes, options }) => {
+      const w = window as any;
+      const host = document.body.appendChild(document.createElement('div'));
+      const ribbon = w.DocxodusEditor.mountRibbon(host, { exports: w.Docxodus, ...options });
+      ribbon.open(new Uint8Array(bytes), 'fields.docx');
+      return { html: ribbon.surface.innerHTML, markers: ribbon.surface.querySelectorAll('[data-field]').length };
+    }, { bytes: Array.from(fieldInHeaderDocx()), options });
+    expect(out.markers).toBeGreaterThanOrEqual(options.editable === false ? 1 : 2);
+    expect(out.html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+  });
+}
+
+// An editor keeps its fields' texts until it closes, and only its own: equal texts in another editor have their own key, so
+// letting go of one editor's leaves the other's, and the markers the browser copies from it, counting the hidden text.
+test("a closed editor lets go of its fields' texts and leaves another editor's", async ({ page }) => {
+  const { outputFiles } = await build({ entryPoints: ['src/field-text.ts'], bundle: true, format: 'esm', write: false });
+  await page.route('**/field-text-module.js', (route) => route.fulfill({ contentType: 'text/javascript', body: outputFiles[0].text }));
+  await page.goto('/test-harness.html');
+  const out = await page.evaluate(async () => {
+    const moduleUrl = '/field-text-module.js';
+    const { FieldTexts, countedText } = await import(moduleUrl);
+    const marker = () => Object.assign(document.createElement('span'), { textContent: 'Shown' });
+    const [closing, open] = [new FieldTexts(), new FieldTexts()];
+    const [closed, kept] = [marker(), marker()];
+    closed.dataset.fieldCached = kept.dataset.fieldCached = 'Hidden';
+    closing.keep(closed);
+    open.keep(kept);
+    const copy = kept.cloneNode(true) as HTMLElement;
+    const keys = { distinct: closed.dataset.fieldText !== kept.dataset.fieldText, onPage: closed.outerHTML + kept.outerHTML };
+    closing.release();
+    return { keys, counted: [countedText(closed), countedText(kept), countedText(copy)] };
+  });
+  expect(out.keys.distinct).toBe(true);
+  expect(out.keys.onPage).not.toContain('Hidden');
+  expect(out.counted).toEqual(['Shown', 'Hidden', 'Hidden']);
+});
 
 // Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
 // put text typed at the field's start after the field, and the deletion follows it there.

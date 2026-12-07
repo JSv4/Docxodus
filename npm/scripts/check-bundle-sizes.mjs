@@ -205,8 +205,10 @@ const budgetsKiB = {
   // after one) 87/87/85: 169.456/169.528/148.320 KiB. Raised the same way.
   // The editor's field follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's
   // caret break, a typed space after a field, hidden text kept off the page in every block) add 626/628/635 gzip
-  // bytes: 170.067/170.142/148.940 KiB. Raised the same way.
-  'embed.bundle.js': 170.2,
+  // bytes: 170.067/170.142/148.940 KiB. Raised the same way. Its review round (each editor's field texts let go when it
+  // closes, fields kept when the ribbon moves a document it opens into its surface) adds 105/102/83: 170.170/170.241/
+  // 149.021 KiB. Raised the same way.
+  'embed.bundle.js': 170.3,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -238,7 +240,7 @@ const budgetsKiB = {
   // Undo repaints a table cell or note (#1893, above).
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above).
-  'embed.iife.js': 170.2,
+  'embed.iife.js': 170.3,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -257,7 +259,7 @@ const budgetsKiB = {
   // Undo repaints a table cell or note (#1893): see the embed budget.
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
   // The editor's field follow-ups (#1898): see the embed budget.
-  'editor.bundle.js': 149.0,
+  'editor.bundle.js': 149.1,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

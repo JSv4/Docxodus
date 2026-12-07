@@ -74,8 +74,11 @@ so it is already assumed and tested. `committedText` is standardized to **conten
 The committed text is kept off the DOM, in the editor's `committedTexts` map, not in a
 `data-committed-text` attribute (issue #1898): an attribute travels with a copy or drag the
 browser makes itself, and a paragraph's text can hold a field's hidden code text, such as a
-merged address. A field marker's counted text is kept off the DOM the same way
-(`npm/src/field-text.ts`): the marker holds only a random key to it.
+merged address. A field marker's counted text is kept off the DOM the same way, in the
+editor's `FieldTexts` (`npm/src/field-text.ts`): the marker holds only a random key to it, and
+the editor lets go of its texts when it closes. A marker is kept from the first task it is in the
+editor's container, wired or not; when the ribbon moves a freshly opened document into its own
+surface in that same task, the editor keeps every marker that moves.
 
 ### Edge cases
 
