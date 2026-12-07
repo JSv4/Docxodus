@@ -348,7 +348,12 @@ public sealed partial class DocxSession
             parts.AddRange(PartsOfSpan(element, spanStart, spanLength, replace));
         }
 
-        var matches = new List<(TextMatch Match, string Text, (XElement Begin, XElement Address)? BeforeField)>(parts.Count);
+        // A link a replacement goes before is named by its begin character's position among the paragraph's field
+        // characters, and found again as its part is applied: a part applied before it can rebuild the run holding that
+        // character, as where a generated document writes two links in one run, but never moves it. Its address's run
+        // lends the replacement its formatting, which a rebuilt run's copy has too.
+        var fieldMarks = element.Descendants(W.fldChar).ToList();
+        var matches = new List<(TextMatch Match, string Text, (int Begin, XElement Address)? BeforeField)>(parts.Count);
         foreach (var (partStart, partLength, text, beforeField) in parts.OrderByDescending(p => p.Start))
         {
             var pieces = Internal.RunTextMap.ResolveRange(map, partStart, partLength);
@@ -382,7 +387,7 @@ public sealed partial class DocxSession
                 return MoveDestinationRefusal(anchorId);
             // Text put before a kept link takes the formatting of its address, as from a span starting in any field's code.
             matches.Add((synthetic, text, beforeField is null ? null
-                : (beforeField.Begin, Internal.RunTextMap.ResolveRange(map, beforeField.First, 1)[0].Segment.Run)));
+                : (fieldMarks.IndexOf(beforeField.Begin), Internal.RunTextMap.ResolveRange(map, beforeField.First, 1)[0].Segment.Run)));
         }
 
         // An edit that takes all of a field's text takes the whole field, code and field characters too; left empty, the
@@ -395,8 +400,11 @@ public sealed partial class DocxSession
         _history.RecordPreOp(TakeSnapshot());
         try
         {
-            foreach (var (match, text, beforeField) in matches)
+            foreach (var (match, text, link) in matches)
             {
+                (XElement Begin, XElement Address)? beforeField = link is { } at
+                    ? (element.Descendants(W.fldChar).ElementAt(at.Begin), at.Address)
+                    : null;
                 var moved = _trackedChanges == TrackedChangeMode.RenderInline
                     ? ApplyFragmentReplacementTracked(
                         element,

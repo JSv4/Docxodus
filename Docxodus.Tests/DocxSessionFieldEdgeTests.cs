@@ -662,6 +662,30 @@ public class DocxSessionFieldEdgeTests
         Assert.Equal(4, body.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
     }
 
+    /// <summary>The same where a generated document writes both links, their note references and the text between them
+    /// in one run: applying the part after the second link's address rebuilds that run, and the replacement still goes
+    /// before the first link.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacingAllTheTextOfTwoMergedLinksSharingOneRun_KeepsBothAddresses(bool tracked)
+    {
+        var second = Field(Code(" HYPERLINK \"") + Field(Code(" MERGEFIELD Pier "), Run("#pier")) + Code("\" "),
+            Run("Pi") + NoteReference + Run("er"));
+        var links = (MergedLink(Run("Do") + NoteReference + Run("ck")) + Run(" and ") + second).Replace("</w:r><w:r>", "");
+        using var session = Open(Run("Gate ") + links + Run(" wide"), tracked);
+
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, "#harborDock and #pierPier".Length, "New").Success);
+
+        var saved = session.Save();
+        var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray);
+        Assert.Equal("Gate New#harbor#pier wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal(4, body.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
+        if (tracked)
+            Assert.Equal("Gate #harborDock and #pierPier wide", string.Concat(
+                Body(RevisionProcessor.RejectRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray).Descendants(W.t).Select(t => t.Value)));
+    }
+
     /// <summary>A link in the result of a field begun in an earlier paragraph, as a table of contents' entry, is in that
     /// field's result too (review of issue #1899): text inserted between two runs of the link's display text is not put
     /// into it, where updating the table would lose it, but after the link's end, as before.</summary>
