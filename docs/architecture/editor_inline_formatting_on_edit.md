@@ -78,7 +78,10 @@ merged address. A field marker's counted text is kept off the DOM the same way, 
 editor's `FieldTexts` (`npm/src/field-text.ts`): the marker holds only a random key to it, and
 the editor lets go of its texts when it closes. A marker is kept from the first task it is in the
 editor's container, wired or not; when the ribbon moves a freshly opened document into its own
-surface in that same task, the editor keeps every marker that moves.
+surface in that same task, the editor keeps every marker that moves. A whole-document mount, and
+`close()`, keep what landed in the container that task at once, from the observer's pending
+records, rather than in its callback after the task: a host can read the page in the task that
+opened the editor, and a closed editor's observer runs no more.
 
 ### Edge cases
 

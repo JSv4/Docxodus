@@ -1003,6 +1003,8 @@ public class DocxSessionSpanRevisionTests
     [InlineData("picture after the moved text", DeletedTextSide.After, "Lead «MF[moved]▣»x tail")]
     [InlineData("picture before the moved text", DeletedTextSide.Before, "Lead x«▣MF[moved]» tail")]
     [InlineData("picture after the range", DeletedTextSide.After, "Lead «MF[moved]»▣x tail")]
+    // Control: moved text without range markers is no range, and accepting it deletes only itself.
+    [InlineData("no range markers", DeletedTextSide.After, "Lead MF[moved]▣x tail")]
     public void TheSideOfAPictureInAMovesSourceRange_KeepsTheInsertionOutsideTheRange(
         string shape, DeletedTextSide side, string flat)
     {
@@ -1014,6 +1016,7 @@ public class DocxSessionSpanRevisionTests
         {
             "picture after the moved text" => [start, moved, Picture(), end],
             "picture before the moved text" => [start, Picture(), moved, end],
+            "no range markers" => [moved, Picture()],
             _ => [start, moved, end, Picture()],
         };
         var (session, p) = Open(TrackedChangeMode.Accept, "Pat", [Run("Lead "), .. range, Run(" tail")]);
@@ -1021,6 +1024,51 @@ public class DocxSessionSpanRevisionTests
         Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", side).Success);
 
         Assert.Equal(flat, Flat(session, p));
+    }
+
+    // A move's source range can begin in one paragraph and end in the next, with a picture outside `w:moveFrom` beside the
+    // marker in this one: the range is open there though no marker of it is behind the picture in its paragraph.
+    [Theory]
+    [InlineData("ends here", DeletedTextSide.After, "▣»x due")]
+    [InlineData("begins here", DeletedTextSide.Before, "Fee x«▣")]
+    [InlineData("ends here", DeletedTextSide.Before, null)]
+    [InlineData("begins here", DeletedTextSide.After, null)]
+    public void TheSideOfAPictureInAMoveSourceRangeOfTwoParagraphs_StaysOutsideTheRange(
+        string shape, DeletedTextSide side, string? flat)
+    {
+        var start = new XElement(W.moveFromRangeStart, Stamp("Alex", 10), new XAttribute(W.name, "move1"));
+        var moved = new XElement(W.moveFrom, Stamp("Alex", 11), new XElement(W.r, new XElement(W.delText, "amount")));
+        var end = new XElement(W.moveFromRangeEnd, new XAttribute(W.id, 10));
+        var (first, second) = shape == "ends here"
+            ? (new object[] { Run("Fee "), start, moved }, new object[] { Picture(), end, Run(" due") })
+            : (new object[] { Run("Fee "), start, Picture() }, new object[] { moved, end, Run(" due") });
+        using var stream = new MemoryStream();
+        stream.Write(Build(first));
+        using (var document = WordprocessingDocument.Open(stream, true))
+        {
+            var xml = document.MainDocumentPart!.GetXDocument();
+            xml.Root!.Element(W.body)!.Add(new XElement(W.p, second));
+            document.MainDocumentPart.PutXDocument(xml);
+        }
+        using var session = new DocxSession(stream.ToArray(), new DocxSessionSettings
+        {
+            TrackedChanges = TrackedChangeMode.Accept, RevisionAuthor = "Pat",
+        });
+        var p = session.FindByText(shape == "ends here" ? "due" : "Fee")!.Anchor.Id;
+        var before = session.Raw.GetXml(p);
+
+        var edit = session.ReplaceTextAtSpan(p, shape == "ends here" ? 0 : 4, 0, "x", side);
+
+        if (flat is null)
+        {
+            Assert.Equal(EditErrorCode.UnsupportedInlineBoundary, edit.Error?.Code);
+            Assert.Equal(before, session.Raw.GetXml(p));
+        }
+        else
+        {
+            Assert.True(edit.Success, edit.Error?.Message);
+            Assert.Equal(flat, Flat(session, p));
+        }
     }
 
     // A link ends at its last content, so text put after a picture ending a link goes after the link, as text typed at the

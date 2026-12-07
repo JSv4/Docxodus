@@ -667,6 +667,48 @@ for (const [name, options] of [
   });
 }
 
+// The keeper runs after the task in which a field lands, so what the editor shows when it opens is kept off the page at
+// once: a host can read the page in that same task. (Header bands render later; they are the control.)
+for (const [name, options] of [
+  ['a read-only editor', { editable: false, paginated: true }],
+  ['a read-only editor in one flow', { editable: false }],
+  ['header bands', { headerFooter: true }],
+] as const) {
+  test(`no field's hidden text is on the page in the task ${name} opens in`, async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    const html = await page.evaluate(({ bytes, options }) => {
+      const w = window as any;
+      const container = document.body.appendChild(document.createElement('div'));
+      w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, options);
+      return container.innerHTML;
+    }, { bytes: Array.from(fieldInHeaderDocx()), options });
+    expect(html).toMatch(/data-field=/);
+    expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+  });
+}
+
+// A field that lands in the task the editor closes in is kept off the page too: the keeper runs no more after that.
+test('a field that lands as the editor closes keeps no hidden text on the page', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const html = await page.evaluate(async (bytes) => {
+    const w = window as any;
+    const container = document.body.appendChild(document.createElement('div'));
+    const editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, {});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const field = container.querySelector('[data-anchor]')!.appendChild(document.createElement('span'));
+    field.dataset.field = 'atom';
+    field.dataset.fieldCached = 'Hidden';
+    field.textContent = 'Shown';
+    editor.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return container.innerHTML;
+  }, Array.from(fieldInHeaderDocx()));
+  expect(html).toMatch(/>Shown</);
+  expect(html).not.toMatch(/data-field-cached|Hidden/);
+});
+
 // The ribbon renders a document it opens in a stand-in surface and moves it into its own in the same task, so a field the
 // editor does not wire (a read-only paragraph's, a header's on a page) is kept off the page in that move too.
 for (const [name, options] of [
@@ -1344,6 +1386,22 @@ for (const [name, lead, typed, text] of [
     await pasteText(page, '\u00a0x');
   }, 'Lead 1First\u00a0x'],
   ['a typed space after the document\'s U+00A0', 'Sec\u00a05 ', (page: Page) => page.keyboard.type(' x'), 'Sec\u00a05 1First x'],
+  // The U+00A0 the user entered stays; the ones Chromium writes for the spaces typed after it are spaces.
+  ['typed spaces after an entered U+00A0', 'Lead ', async (page: Page) => {
+    await page.keyboard.insertText('\u00a0x');
+    await page.keyboard.type('  y  z ');
+  }, 'Lead 1First\u00a0x  y  z '],
+  ['typed spaces after a pasted U+00A0', 'Lead ', async (page: Page) => {
+    await pasteText(page, '\u00a0x');
+    await page.keyboard.type('  y  z ');
+  }, 'Lead 1First\u00a0x  y  z '],
+  // Typing before it moves it along, and it stays. (Typed right beside it, Chromium rewrites it as a space.)
+  ['spaces typed before an entered U+00A0', 'Lead ', async (page: Page) => {
+    await page.keyboard.type('w');
+    await page.keyboard.insertText('x\u00a0y');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+    await page.keyboard.type('  v');
+  }, 'Lead 1Firstw  vx\u00a0y'],
 ] as const) {
   test(`${name} after a field at the end of a paragraph is saved as typed`, async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);

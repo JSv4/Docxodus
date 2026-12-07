@@ -769,21 +769,26 @@ public sealed partial class DocxSession
     private static bool IsRemovedText(XElement e) => e.Name == W.del || e.Name == W.moveFrom;
 
     /// <summary>
-    /// <paramref name="edge"/>, content taking no room, when no move's source range is open just past it
-    /// (<paramref name="forward"/>: after it); else that range's marker just past it, across range markers only; else
-    /// null, the range going on past this paragraph's content. The range is open when <paramref name="edge"/> is moved
-    /// text, or the nearest source marker or moved text behind it is not a range closed there.
+    /// <paramref name="edge"/>, content taking no room, when no move's source range is open beside it; else the markers of
+    /// the open ranges just past it (<paramref name="forward"/>: after it), across bookmarks and the like, the last of them
+    /// returned; else null, a range going on past this paragraph's content. A range is open when its start is before
+    /// <paramref name="edge"/> in the story and its end is not, so a range begun or ended in another paragraph counts.
     /// </summary>
     private static XElement? OutsideMoveSourceRange(XElement edge, bool forward)
     {
+        var open = new HashSet<string?>();
+        foreach (var e in StoryOf(edge).DescendantsTrimmed(W.txbxContent))
+        {
+            if (ReferenceEquals(e, edge)) break;
+            if (e.Name == W.moveFromRangeStart) open.Add((string?)e.Attribute(W.id));
+            else if (e.Name == W.moveFromRangeEnd) open.Remove((string?)e.Attribute(W.id));
+        }
+        if (open.Count == 0) return edge;
         var closes = forward ? W.moveFromRangeEnd : W.moveFromRangeStart;
-        var behind = forward ? edge.ElementsBeforeSelf().Reverse() : edge.ElementsAfterSelf();
-        var nearest = behind.FirstOrDefault(e => e.Name == W.moveFrom || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd);
-        if (edge.Name != W.moveFrom && (nearest is null || nearest.Name == closes)) return edge;
         foreach (var e in forward ? edge.ElementsAfterSelf() : edge.ElementsBeforeSelf().Reverse())
         {
-            if (e.Name == closes) return e;
-            if (!IsInlineMarker(e)) break;
+            if (e.Name == closes ? !open.Remove((string?)e.Attribute(W.id)) : !IsInlineMarker(e)) break;
+            if (open.Count == 0) return e;
         }
         return null;
     }
@@ -854,11 +859,8 @@ public sealed partial class DocxSession
     /// story. Complex fields can cross paragraphs. Text boxes, notes and comments have separate stories.</summary>
     private static bool OutsideEveryField(XElement node)
     {
-        var root = node.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent
-            || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
-            ?? node.Ancestors().Last();
         int depth = 0;
-        foreach (var element in root.DescendantsTrimmed(e =>
+        foreach (var element in StoryOf(node).DescendantsTrimmed(e =>
             e.Name == W.txbxContent || e.Name == W.del || e.Name == W.moveFrom))
         {
             if (ReferenceEquals(element, node)) break;
@@ -869,6 +871,11 @@ public sealed partial class DocxSession
         }
         return depth == 0;
     }
+
+    /// <summary>The story <paramref name="node"/> is in: its text box, note or comment, else its part's root.</summary>
+    private static XElement StoryOf(XElement node) =>
+        node.Ancestors().FirstOrDefault(e => e.Name == W.txbxContent || e.Name == W.footnote || e.Name == W.endnote || e.Name == W.comment)
+        ?? node.Ancestors().Last();
 
     /// <summary>If the end of <paramref name="run"/>'s text sits inside a complex field (between a <c>begin</c> and its
     /// <c>end</c> <c>w:fldChar</c> among its siblings), the <c>end</c> character that closes the outermost such field;
