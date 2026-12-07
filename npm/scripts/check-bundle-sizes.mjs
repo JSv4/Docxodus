@@ -210,9 +210,9 @@ const budgetsKiB = {
   // 149.021 KiB. Raised the same way.
   // A link built from a merged address edited in place (#1899: its hidden code markers kept through any edit that takes
   // them, Backspace, Delete and Enter acting past them, a selection across paragraphs replaced around them or taking the
-  // field whole, an IME composition beside them) adds 826/815/832 gzip bytes: 170.874/170.938/149.753 KiB. Raised the
-  // same way.
-  'embed.bundle.js': 171.0,
+  // field whole, an IME composition beside them) adds 814/812/830 gzip bytes over #1898's review round: 170.965/171.034/
+  // 149.832 KiB. Raised the same way.
+  'embed.bundle.js': 171.1,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -245,7 +245,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above).
   // A link built from a merged address edited in place (#1899, above).
-  'embed.iife.js': 171.0,
+  'embed.iife.js': 171.1,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
