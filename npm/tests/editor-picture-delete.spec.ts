@@ -14,11 +14,11 @@ const PICTURE = Array.from(fs.readFileSync(path.join(
 /** How the paragraph is built besides its pictures: the first picture as VML (`w:pict`), each picture a link to its own
  *  page, the paragraph a list item, the pictures floating, or only the first, placed on the page; the first picture
  *  inserted before the author's tracking, so it is no part of their insertion; and, for the pictures in the order they
- *  are inserted (the last offset first), their widths in points, text alternative and title; and the session bridge
- *  methods the host leaves out. */
+ *  are inserted (the last offset first), their widths in points, text alternative and title; the session bridge
+ *  methods the host leaves out; and the one picture in a run with the text on both sides of it. */
 interface Shape {
   vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean; untrackedFirst?: boolean;
-  splitByDeletedBreak?: { theirs: boolean };
+  splitByDeletedBreak?: { theirs: boolean }; inTextRun?: boolean;
   widths?: readonly number[]; altText?: string; titles?: readonly string[]; bridgeWithout?: readonly string[];
   next?: string;
 }
@@ -59,6 +59,14 @@ function pictureDocx(body: string, links: string[] = []): Uint8Array {
 }
 
 const textRun = (t: string) => t ? `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>` : '';
+
+/** A paragraph `text` with a DrawingML picture (`Picture 1`) at `at`, in one run with the text on both sides of it, as a
+ *  generated document can write one. */
+function pictureInTextRunDocx(text: string, at: number): Uint8Array {
+  const t = (part: string) => `<w:t xml:space="preserve">${part}</w:t>`;
+  const drawing = drawingRun(1).slice('<w:r>'.length, -'</w:r>'.length);
+  return pictureDocx(`<w:r>${t(text.slice(0, at))}${drawing}${t(text.slice(at))}</w:r>`);
+}
 
 /**
  * A paragraph `text` with a VML picture (`w:pict`, titled `VML`, as Word 2003 wrote one) at the first offset of
@@ -101,6 +109,7 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
   const fixture = shape.vmlFirst ? Array.from(vmlThenDrawingDocx(text, pictures))
     : shape.linked ? Array.from(linkedPicturesDocx(text, pictures))
+    : shape.inTextRun ? Array.from(pictureInTextRunDocx(text, pictures[0]))
     : shape.splitByDeletedBreak ? Array.from(splitByDeletedBreakDocx(shape.splitByDeletedBreak.theirs)) : null;
   await page.evaluate(({ text, pictures, png, options, author, shape, fixture }) => {
     const w = window as any;
@@ -291,17 +300,16 @@ for (const [alike, take] of [[true, 'theirs'], [false, 'theirs'], [false, 'ours'
   });
 }
 
-test('text typed beside the only picture of a paragraph is saved with the picture, not over it', async ({ page }) => {
-  await openWithPictures(page, '', [0]);
-  await caretBeside(page, 0, 'after');
-  await page.keyboard.type('Caption');
+for (const side of ['before', 'after'] as const) {
+  test(`text typed ${side} the only picture of a paragraph is saved ${side} it, not over it`, async ({ page }) => {
+    await openWithPictures(page, '', [0]);
+    await caretBeside(page, 0, side);
+    await page.keyboard.type('Caption');
 
-  const doc = await saved(page);
-  // Which side of the picture the text is saved on is issue #1907.
-  expect(doc.content).toMatch(/^(\[Picture 1\]Caption|Caption\[Picture 1\])$/);
-  expect(doc.failures).toEqual([]);
-  await expect(shownPictures(page)).toHaveCount(1);
-});
+    expect(await saved(page)).toMatchObject({ content: side === 'after' ? '[Picture 1]Caption' : 'Caption[Picture 1]', failures: [] });
+    await expect(shownPictures(page)).toHaveCount(1);
+  });
+}
 
 // Review of issue #1906: the session lists a paragraph's DrawingML pictures before its VML ones, which is not their
 // order in the paragraph, so a picture is told by what the paragraph shows once it is removed, not by its place.
@@ -745,6 +753,54 @@ for (const spans of [1, 2]) {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
     expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, text: 'Lead 1 tail', shown: 1 }]);
+  });
+}
+
+// Issue #1907: a picture takes no offset, so the offset of text typed just after it is also the offset just before it,
+// and the session put the text before it. The editor now says which side the text was typed on.
+for (const tracked of [false, true]) {
+  for (const side of ['before', 'after'] as const) {
+    test(`text typed just ${side} a picture is saved ${side} it${tracked ? ', tracked' : ''}`, async ({ page }) => {
+      await openWithPictures(page, 'Lead  tail', [5], tracked ? { trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' } : {});
+      await caretBeside(page, 0, side);
+      await page.keyboard.type('x');
+
+      expect(await saved(page)).toMatchObject({
+        content: side === 'after' ? 'Lead [Picture 1]x tail' : 'Lead x[Picture 1] tail', failures: [],
+      });
+    });
+  }
+}
+
+// Review of #1913: a generated document can write a picture between two texts of one run, where the offset beside it is
+// inside the run. The session cuts the run there, so the side still holds.
+for (const tracked of [false, true]) {
+  for (const side of ['before', 'after'] as const) {
+    test(`text typed just ${side} a picture inside a run of text is saved ${side} it${tracked ? ', tracked' : ''}`, async ({ page }) => {
+      await openWithPictures(page, 'Lead  tail', [5], tracked ? { trackedChanges: 1 /* RenderInline */, revisionAuthor: 'Reviewer' } : {},
+        undefined, { inTextRun: true });
+      await caretBeside(page, 0, side);
+      await page.keyboard.type('x');
+
+      expect(await saved(page)).toMatchObject({
+        content: side === 'after' ? 'Lead [Picture 1]x tail' : 'Lead x[Picture 1] tail', failures: [],
+      });
+    });
+  }
+}
+
+// Review of #1913: of two pictures a space apart, the one the typed text touches decides its side, not the one across
+// the document's space.
+for (const [index, side] of [[0, 'after'], [0, 'before'], [1, 'before'], [1, 'after']] as const) {
+  test(`text typed just ${side} the ${index ? 'second' : 'first'} of two pictures a space apart is saved ${side} it`, async ({ page }) => {
+    await openWithPictures(page, 'Lead   tail', [5, 6]);
+    const [first, second] = (await saved(page)).content.match(/\[[^\]]+\]/g)!;
+    await caretBeside(page, index, side);
+    await page.keyboard.type('x');
+
+    const shown = [`${side === 'before' && index === 0 ? 'x' : ''}${first}${side === 'after' && index === 0 ? 'x' : ''}`,
+      `${side === 'before' && index === 1 ? 'x' : ''}${second}${side === 'after' && index === 1 ? 'x' : ''}`];
+    expect(await saved(page)).toMatchObject({ content: `Lead ${shown[0]} ${shown[1]} tail`, failures: [] });
   });
 }
 

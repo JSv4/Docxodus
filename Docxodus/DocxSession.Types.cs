@@ -22,18 +22,19 @@ namespace Docxodus;
 public enum Position { Before, After }
 
 /// <summary>
-/// Which side of tracked deleted text (a <c>w:del</c> or <c>w:moveFrom</c>) a zero-length
+/// Which side of content that takes no room in a paragraph's offsets a zero-length
 /// <see cref="DocxSession.ReplaceTextAtSpan(string, int, int, string, DeletedTextSide)"/> inserts
-/// on. Deleted text takes no room in a paragraph's offsets, so an offset next to it names both of
-/// its sides; an editor knows which side the caret was on. With no deleted text at the offset the
-/// side has no effect.
+/// on: tracked deleted text (a <c>w:del</c> or <c>w:moveFrom</c>), a picture, or a field that
+/// counts no text, such as a <c>PAGE</c> field with an empty result. An offset next to such content
+/// names both of its sides; an editor knows which side the caret was on. With none of it at the
+/// offset the side has no effect.
 /// </summary>
 public enum DeletedTextSide
 {
-    /// <summary>Immediately before the deleted text.</summary>
+    /// <summary>Immediately before that content.</summary>
     Before,
 
-    /// <summary>Immediately after the deleted text.</summary>
+    /// <summary>Immediately after that content.</summary>
     After,
 }
 

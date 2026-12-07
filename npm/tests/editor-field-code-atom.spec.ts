@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { test, expect, Page } from '@playwright/test';
+import { build } from 'esbuild';
 import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 
 // Issue #1875: a field whose code holds another field's result shows only its own result. The session still counts
@@ -112,11 +113,11 @@ for (const { kind, hidden, shown, xml } of fields) {
           count: markers.length,
           kind: markers[0]?.dataset.field,
           type: markers[0]?.dataset.fieldType,
-          cached: markers[0]?.dataset.fieldCached,
+          cached: (window as any).editor.hiddenTextOf(markers[0]),
           editable: markers[0]?.getAttribute('contenteditable'),
           inLink: markers[0]?.closest('a')?.getAttribute('href') ?? null,
           shown: (block.textContent ?? '').replace(/[\u200e\u200f]/g, ''),
-          committed: block.dataset.committedText,
+          committed: (window as any).editor.hiddenTextOf(block),
         };
       });
       expect(atom).toEqual({
@@ -589,6 +590,171 @@ test('a copy that starts outside every paragraph writes no hidden text, a line f
   expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
 });
 
+// Issue #1898: a copy whose selection starts in the host page is the browser's own, and its HTML carries the page's
+// attributes. The editor keeps a paragraph's committed text and a field's counted text, which hold hidden code text, off
+// the page, so neither the page nor that copy holds it.
+for (const paginated of [false, true]) {
+  test(`a copy that starts in the host page carries no hidden text${paginated ? ' (page view)' : ''}`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openBlocks(page, [run('Lead ') + fields[0].xml + run(' tail'), `<w:p>${run('Next')}</w:p>`], { paginated });
+    expect(await page.evaluate(() => document.body.innerHTML)).not.toMatch(/data-committed-text|data-field-cached|1First/);
+    await page.evaluate(() => {
+      const blocks: HTMLElement[] = (window as any).blocks();
+      const host = document.body.insertBefore(document.createElement('p'), document.body.firstChild);
+      host.textContent = 'Host text';
+      blocks[0].focus();
+      const range = document.createRange();
+      range.setStart(host.firstChild!, 0);
+      range.setEnd(blocks[1], blocks[1].childNodes.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    const { text, html } = await clipboardAfter(page, 'Control+C');
+    // The harness's own heading and status lie between the host text and the editor.
+    expect(text).toMatch(/^Host text\s[\s\S]*\bLead First tail\s+Next\s*$/);
+    expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+  });
+}
+
+/** A package holding the IF field in a paragraph and in the header, written from scratch because a header is another
+ *  part. */
+function fieldInHeaderDocx(): Uint8Array {
+  const fieldRuns = run('Lead ') + fields[0].xml + run(' tail');
+  return storedZip([
+    { name: '[Content_Types].xml', data: xml(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/>
+      <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+      </Types>`) },
+    { name: '_rels/.rels', data: xml(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="office" Type="${R_NS}/officeDocument" Target="word/document.xml"/></Relationships>`) },
+    { name: 'word/_rels/document.xml.rels', data: xml(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="header" Type="${R_NS}/header" Target="header1.xml"/></Relationships>`) },
+    { name: 'word/header1.xml', data: xml(`<w:hdr xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:p>${fieldRuns}</w:p></w:hdr>`) },
+    { name: 'word/document.xml', data: xml(`<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:body>
+      <w:p>${fieldRuns}</w:p>
+      <w:sectPr><w:headerReference w:type="default" r:id="header"/><w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>
+      </w:body></w:document>`) },
+  ]);
+}
+
+// Issue #1898: the editor keeps a field's counted text off the page in every block it shows, not only the ones it wires
+// for editing: a read-only editor's, and a header's as a page or a header band shows it.
+for (const [name, options] of [
+  ['a read-only editor', { editable: false, paginated: true }],
+  ['page view', { paginated: true }],
+  ['header bands', { headerFooter: true }],
+] as const) {
+  test(`no field's hidden text stays on the page in ${name}`, async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    await page.evaluate(({ bytes, options }) => {
+      const w = window as any;
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      w.container = container;
+      w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, options);
+    }, { bytes: Array.from(fieldInHeaderDocx()), options });
+    const out = await page.evaluate(() => {
+      const container: HTMLElement = (window as any).container;
+      // The field's marker in the paragraph and in the header.
+      return { html: container.innerHTML, markers: container.querySelectorAll('[data-field]').length };
+    });
+    expect(out.markers).toBeGreaterThanOrEqual(2);
+    expect(out.html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+  });
+}
+
+// The keeper runs after the task in which a field lands, so what the editor shows when it opens is kept off the page at
+// once: a host can read the page in that same task. (Header bands render later; they are the control.)
+for (const [name, options] of [
+  ['a read-only editor', { editable: false, paginated: true }],
+  ['a read-only editor in one flow', { editable: false }],
+  ['header bands', { headerFooter: true }],
+] as const) {
+  test(`no field's hidden text is on the page in the task ${name} opens in`, async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    const html = await page.evaluate(({ bytes, options }) => {
+      const w = window as any;
+      const container = document.body.appendChild(document.createElement('div'));
+      w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, options);
+      return container.innerHTML;
+    }, { bytes: Array.from(fieldInHeaderDocx()), options });
+    expect(html).toMatch(/data-field=/);
+    expect(html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+  });
+}
+
+// A field that lands in the task the editor closes in is kept off the page too: the keeper runs no more after that.
+test('a field that lands as the editor closes keeps no hidden text on the page', async ({ page }) => {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  const html = await page.evaluate(async (bytes) => {
+    const w = window as any;
+    const container = document.body.appendChild(document.createElement('div'));
+    const editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, {});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const field = container.querySelector('[data-anchor]')!.appendChild(document.createElement('span'));
+    field.dataset.field = 'atom';
+    field.dataset.fieldCached = 'Hidden';
+    field.textContent = 'Shown';
+    editor.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return container.innerHTML;
+  }, Array.from(fieldInHeaderDocx()));
+  expect(html).toMatch(/>Shown</);
+  expect(html).not.toMatch(/data-field-cached|Hidden/);
+});
+
+// The ribbon renders a document it opens in a stand-in surface and moves it into its own in the same task, so a field the
+// editor does not wire (a read-only paragraph's, a header's on a page) is kept off the page in that move too.
+for (const [name, options] of [
+  ['a read-only ribbon', { editable: false }],
+  ['a ribbon in page view', { paginated: true }],
+] as const) {
+  test(`no field's hidden text stays on the page in ${name}`, async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    const out = await page.evaluate(({ bytes, options }) => {
+      const w = window as any;
+      const host = document.body.appendChild(document.createElement('div'));
+      const ribbon = w.DocxodusEditor.mountRibbon(host, { exports: w.Docxodus, ...options });
+      ribbon.open(new Uint8Array(bytes), 'fields.docx');
+      return { html: ribbon.surface.innerHTML, markers: ribbon.surface.querySelectorAll('[data-field]').length };
+    }, { bytes: Array.from(fieldInHeaderDocx()), options });
+    expect(out.markers).toBeGreaterThanOrEqual(options.editable === false ? 1 : 2);
+    expect(out.html).not.toMatch(/data-committed-text|data-field-cached|1First/);
+  });
+}
+
+// An editor keeps its fields' texts until it closes, and only its own: equal texts in another editor have their own key, so
+// letting go of one editor's leaves the other's, and the markers the browser copies from it, counting the hidden text.
+test("a closed editor lets go of its fields' texts and leaves another editor's", async ({ page }) => {
+  const { outputFiles } = await build({ entryPoints: ['src/field-text.ts'], bundle: true, format: 'esm', write: false });
+  await page.route('**/field-text-module.js', (route) => route.fulfill({ contentType: 'text/javascript', body: outputFiles[0].text }));
+  await page.goto('/test-harness.html');
+  const out = await page.evaluate(async () => {
+    const moduleUrl = '/field-text-module.js';
+    const { FieldTexts, countedText } = await import(moduleUrl);
+    const marker = () => Object.assign(document.createElement('span'), { textContent: 'Shown' });
+    const [closing, open] = [new FieldTexts(), new FieldTexts()];
+    const [closed, kept] = [marker(), marker()];
+    closed.dataset.fieldCached = kept.dataset.fieldCached = 'Hidden';
+    closing.keep(closed);
+    open.keep(kept);
+    const copy = kept.cloneNode(true) as HTMLElement;
+    const keys = { distinct: closed.dataset.fieldText !== kept.dataset.fieldText, onPage: closed.outerHTML + kept.outerHTML };
+    closing.release();
+    return { keys, counted: [countedText(closed), countedText(kept), countedText(copy)] };
+  });
+  expect(out.keys.distinct).toBe(true);
+  expect(out.keys.onPage).not.toContain('Hidden');
+  expect(out.counted).toEqual(['Shown', 'Hidden', 'Hidden']);
+});
+
 // Typing over a selected atom keeps the text whichever runs hold the field's begin and end characters: the engine may
 // put text typed at the field's start after the field, and the deletion follows it there.
 for (const shape of ['lead', 'tail', 'apart'] as const) {
@@ -879,7 +1045,7 @@ test('typing after a page-number field that ends a right-to-left paragraph', asy
   }, '<w:pPr><w:bidi/></w:pPr>' + rtl('<w:t xml:space="preserve">שלום </w:t>') + rtl('<w:fldChar w:fldCharType="begin"/>')
     + rtl('<w:instrText xml:space="preserve"> PAGE </w:instrText>') + rtl('<w:fldChar w:fldCharType="separate"/>')
     + rtl('<w:t>1</w:t>') + rtl('<w:fldChar w:fldCharType="end"/>'));
-  expect(await page.evaluate(() => /[‎‏]/.test((window as any).block().querySelector('[data-field]').dataset.fieldCached)))
+  expect(await page.evaluate(() => /[‎‏]/.test((window as any).editor.hiddenTextOf((window as any).block().querySelector('[data-field]')))))
     .toBe(true);
   await page.evaluate(() => {
     const block: HTMLElement = (window as any).block();
@@ -1196,6 +1362,56 @@ test('typing after a real space that follows an atom whose result is empty', asy
   expect(await saved(page)).toEqual({ text: 'Dr x', failures: [] });
 });
 
+async function pasteText(page: Page, text: string) {
+  await page.evaluate((text) => navigator.clipboard.writeText(text), text);
+  await page.keyboard.press('Control+V');
+}
+
+// Text typed after a field at the paragraph's end is outside the runs, where Chromium writes U+00A0 for a typed space so
+// it shows; it is a space (issue #1898). A U+00A0 the user enters there, and one the document holds, stay what they are.
+for (const [name, lead, typed, text] of [
+  ['a typed space followed by text', 'Lead ', (page: Page) => page.keyboard.type(' x'), 'Lead 1First x'],
+  ['typed spaces around text', 'Lead ', (page: Page) => page.keyboard.type('  x  y '), 'Lead 1First  x  y '],
+  ['an entered U+00A0', 'Lead ', (page: Page) => page.keyboard.insertText('\u00a0x'), 'Lead 1First\u00a0x'],
+  ['a pasted U+00A0', 'Lead ', (page: Page) => pasteText(page, '\u00a0x'), 'Lead 1First\u00a0x'],
+  // Chromium builds before the `insertFromPaste` dataTransfer change give an `input` event no paste data; `beforeinput`
+  // has it.
+  ['a pasted U+00A0 whose input event carries no paste data', 'Lead ', async (page: Page) => {
+    await page.evaluate(() => {
+      const own = Object.getOwnPropertyDescriptor(InputEvent.prototype, 'dataTransfer')!;
+      Object.defineProperty(InputEvent.prototype, 'dataTransfer', {
+        configurable: true, get() { return this.type === 'input' ? null : own.get!.call(this); },
+      });
+    });
+    await pasteText(page, '\u00a0x');
+  }, 'Lead 1First\u00a0x'],
+  ['a typed space after the document\'s U+00A0', 'Sec\u00a05 ', (page: Page) => page.keyboard.type(' x'), 'Sec\u00a05 1First x'],
+  // The U+00A0 the user entered stays; the ones Chromium writes for the spaces typed after it are spaces.
+  ['typed spaces after an entered U+00A0', 'Lead ', async (page: Page) => {
+    await page.keyboard.insertText('\u00a0x');
+    await page.keyboard.type('  y  z ');
+  }, 'Lead 1First\u00a0x  y  z '],
+  ['typed spaces after a pasted U+00A0', 'Lead ', async (page: Page) => {
+    await pasteText(page, '\u00a0x');
+    await page.keyboard.type('  y  z ');
+  }, 'Lead 1First\u00a0x  y  z '],
+  // Typing before it moves it along, and it stays. (Typed right beside it, Chromium rewrites it as a space.)
+  ['spaces typed before an entered U+00A0', 'Lead ', async (page: Page) => {
+    await page.keyboard.type('w');
+    await page.keyboard.insertText('x\u00a0y');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+    await page.keyboard.type('  v');
+  }, 'Lead 1Firstw  vx\u00a0y'],
+] as const) {
+  test(`${name} after a field at the end of a paragraph is saved as typed`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openParagraph(page, run(lead) + fields[0].xml, {});
+    await typeAtEnd(page, '');
+    await typed(page);
+    expect(await saved(page)).toEqual({ text, failures: [] });
+  });
+}
+
 // A link in an atom's result is a non-editable island the browser would follow on a click; the editor stops that from
 // the block, so an atom Chromium replaces with a copy of itself (or one made by the test) is guarded too.
 const innerLink = field(code(' IF ') + field(code(' PAGE '), run('1')) + code(' &gt; 1 "Later" "Inner" '),
@@ -1511,18 +1727,45 @@ for (const [name, xml, options, counted] of [
 }
 
 
-test('Shift+Enter before a field that shows nothing is a line break', async ({ page }) => {
-  await openParagraph(page, showsNothing, {});
-  await page.evaluate(() => {
-    const block: HTMLElement = (window as any).block();
-    block.focus();
-    window.getSelection()!.selectAllChildren(block);
-    window.getSelection()!.collapseToStart();
+// A page field whose result is empty counts no text, so the offset of text typed just after it is also the offset just
+// before it, and the session put the text before it (issue #1898). The editor now says which side the text was typed on.
+for (const side of ['before', 'after'] as const) {
+  test(`text typed just ${side} a page field with an empty result is saved ${side} it (page view)`, async ({ page }) => {
+    await openParagraph(page, run('Pg ') + field(code(' PAGE '), ''), { paginated: true });
+    if (side === 'after') await typeAtEnd(page, 'x');
+    else {
+      await caret(page, 'before', 'Pg ');
+      await page.keyboard.type('x');
+    }
+    expect(await saved(page)).toEqual({ text: 'Pg x', failures: [] });
+    const order = Array.from((await savedXml(page)).matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>|w:fldCharType="(\w+)"/g))
+      .map((m) => m[1] ?? `{${m[2]}}`).join('');
+    expect(order).toBe(side === 'after' ? 'Pg {begin}{separate}{end}x' : 'Pg x{begin}{separate}{end}');
   });
-  await page.keyboard.press('Shift+Enter');
-  await saved(page);
-  expect(await savedXml(page)).toMatch(/<w:br\b/);
-});
+}
+
+// Shift+Enter just before a field that shows nothing is one line break (issue #1898). Chromium also puts a break before
+// the field, to hold the caret on the line the field now starts, and the editor counted both.
+for (const lead of ['', 'Lead '] as const) for (const typed of ['', 'z']) {
+  test(`Shift+Enter before a field that shows nothing${lead ? ', after text' : ''}${typed ? ', then typing,' : ''} is one line break`, async ({ page }) => {
+    await openParagraph(page, (lead ? run(lead) : '') + showsNothing, {});
+    await page.evaluate((lead) => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      if (!lead) return window.getSelection()!.collapse(block, 0);
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent === lead) return window.getSelection()!.collapse(node, lead.length);
+      }
+      throw new Error('no text before the field');
+    }, lead);
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type(typed);
+    // The field shows nothing, so before it and after it are one place on the new line; Chromium types after it.
+    expect(await saved(page)).toEqual({ text: `${lead}\nDr${typed}`, failures: [] });
+    expect((await savedXml(page)).match(/<w:br\b/g)).toHaveLength(1);
+  });
+}
 
 // Text typed at the end of a paragraph that shows only fields goes after them, however the caret got there, a typed
 // space included, and in a tracked, a right-to-left and a table-cell paragraph alike.

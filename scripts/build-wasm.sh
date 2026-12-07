@@ -232,7 +232,13 @@ du -sh "$WASM_DIST"
 # bytes on its build, build-npm and compare jobs, up to 3,115 over 5992 KiB, against 6,131,871 for main on the
 # compare job; the same code measured up to 8 KB apart on different runners. 12 KiB more covers the change and
 # that spread; assembly roots, dependencies and the AOT profile are unchanged.
-WIRE_BUDGET_BYTES=$((6004 * 1024))
+# The editor's field follow-ups (#1898: the side of a picture or an empty field, and its review round: a link's and a
+# move source's edges, an empty field result), with the in-place editing of a merge-built link (#1899) above it: CI
+# measured #1898 at 6,145,444 bytes on build and build-npm and 6,147,803 on compare, 293 under 6004 KiB, and #1899's
+# previous head at up to 6,147,878; the review round adds about 2.3 KB to #1899 on a local build, which measured it at
+# 6,150,300, 2,204 over. 8 KiB more covers the stack and the spread between runners; assembly roots, dependencies and
+# the AOT profile are unchanged.
+WIRE_BUDGET_BYTES=$((6012 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

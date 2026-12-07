@@ -48,7 +48,7 @@ Replaces the `serializeInlineMarkdown → ReplaceText` call in **both** `commitB
 and `syncBlock`:
 
 ```
-old = el.dataset.committedText      // content text: list markers + bidi marks excluded
+old = committedTexts.get(el)        // content text: list markers + bidi marks excluded
 new = blockContentText(el)          // same offset space
 if (old === new) return             // no-op
 
@@ -70,6 +70,18 @@ map directly onto `ReplaceTextAtSpan`'s span coordinates. This is the **same** i
 so it is already assumed and tested. `committedText` is standardized to **content text**
 (not raw `textContent`) at every site that sets it: `wireBlock`, `commitBlock`,
 `syncBlock`, and the list-item branch of `commitBlock`.
+
+The committed text is kept off the DOM, in the editor's `committedTexts` map, not in a
+`data-committed-text` attribute (issue #1898): an attribute travels with a copy or drag the
+browser makes itself, and a paragraph's text can hold a field's hidden code text, such as a
+merged address. A field marker's counted text is kept off the DOM the same way, in the
+editor's `FieldTexts` (`npm/src/field-text.ts`): the marker holds only a random key to it, and
+the editor lets go of its texts when it closes. A marker is kept from the first task it is in the
+editor's container, wired or not; when the ribbon moves a freshly opened document into its own
+surface in that same task, the editor keeps every marker that moves. A whole-document mount, and
+`close()`, keep what landed in the container that task at once, from the observer's pending
+records, rather than in its callback after the task: a host can read the page in the task that
+opened the editor, and a closed editor's observer runs no more.
 
 ### Edge cases
 

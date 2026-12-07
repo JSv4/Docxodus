@@ -167,7 +167,7 @@ test.describe('DocxEditor — offsets to the right of a rendered deletion (#1278
           deleted: Array.from(block.querySelectorAll('del, [class*="para-mark-del"]'))
             .map((d) => (d.textContent ?? '').replace(/\u00a0/g, ' ')),
           // The converter shows a space before a run boundary as an NBSP; the session holds a space.
-          baseline: block.dataset.committedText?.replace(/\u00a0/g, ' '),
+          baseline: w.editor.hiddenTextOf(block)?.replace(/\u00a0/g, ' '),
         };
       });
     });
@@ -366,6 +366,28 @@ test.describe('DocxEditor — offsets to the right of a rendered deletion (#1278
     expect(out.breaks).toBe(1);
     expect(out.text).toContain('L1');
     expect(out.text).toContain('L2');
+  });
+
+  // Chromium holds the caret with a second break before a deletion too, which the editor leaves (issue #1898 took it
+  // away only before fields that show nothing): typed text stays after the line break.
+  test('control: text typed after a line break just before a deletion stays after the break', async ({ page }) => {
+    await openTracked(page);
+    await caretAfter(page, 'Keep this', 'Keep this');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('X');
+    await blur(page);
+    const xml = await page.evaluate(() => {
+      const w = window as any;
+      const s = w.Docxodus.openTypedSession(w.editor.save());
+      try {
+        const index = s.project().anchorIndex;
+        const anchor = Object.keys(index).find((a) => a.startsWith('p:') && s.raw.getXml(a).includes('Keep this'))!;
+        return s.raw.getXml(anchor) as string;
+      } finally { s.close(); }
+    });
+    const order = Array.from(xml.matchAll(/<w:(?:t|delText)\b[^>]*>([^<]*)<|<w:br\b/g)).map((m) => m[1] ?? '|').join('');
+    expect(order).toMatch(/^Keep this\|+X/);
+    expect((await page.evaluate(() => (window as any).failures))).toEqual([]);
   });
 
   test('control: typing to the left of a deletion is recorded', async ({ page }) => {

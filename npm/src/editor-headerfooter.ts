@@ -65,6 +65,8 @@ export interface HeaderFooterRegionCallbacks {
   /** Read a mutation's result JSON the way body edits are read (DocxEditor.parseEdit), so a
    *  refusal reaches the host's `onEditFailed` instead of being dropped here. */
   parseEdit: (json: string) => { success: boolean };
+  /** Take a field marker's counted text off the DOM, into the editor's keeping (issue #1898). */
+  keepFieldText: (field: HTMLElement) => void;
 }
 
 interface HeaderFooterRefLite {
@@ -601,9 +603,9 @@ export class HeaderFooterRegion {
     for (const marker of Array.from(area.querySelectorAll<HTMLElement>("[data-field]"))) {
       const kind = marker.dataset.field;
       if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
-      // Keep the session's cached result on the element: the editor's offset space counts THAT,
+      // Keep the session's cached result for the element: the editor's offset space counts THAT,
       // not the per-page number shown here, so a later edit diffs against the right text.
-      if (marker.dataset.fieldCached === undefined) marker.dataset.fieldCached = marker.textContent ?? "";
+      this.callbacks.keepFieldText(marker);
       marker.textContent = formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format);
     }
   }

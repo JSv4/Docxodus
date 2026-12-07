@@ -286,7 +286,7 @@ test.describe('paginated editor note number (issue #1130)', () => {
         '.page-footnotes [data-anchor][contenteditable="true"]');
       if (!note) return { err: 'paginated note paragraph is not an editable block' };
       const number = note.querySelector<HTMLElement>('.footnote-number');
-      const baseline = note.dataset.committedText;
+      const baseline = editor.hiddenTextOf(note);
       // Retype the note's text, the human gesture.
       const walker = document.createTreeWalker(note, NodeFilter.SHOW_TEXT);
       let target: Text | null = null;

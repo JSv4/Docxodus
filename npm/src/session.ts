@@ -1915,8 +1915,9 @@ export class DocxSession {
    * undo/version unit. This interactive path returns an ordinary EditResult and avoids the
    * package checkpoint/hash required by executeBatch's receipt. Empty replacements only delete.
    *
-   * For a zero-length span (an insertion) next to tracked deleted text, `deletedTextSide` puts the
-   * new text immediately before or after that deleted text; omit it for the default placement.
+   * For a zero-length span (an insertion) next to content that takes no room in the offsets (tracked
+   * deleted text, a picture, a field that counts no text), `deletedTextSide` puts the new text
+   * immediately before or after that content; omit it for the default placement.
    */
   replaceMatch(match: TextMatch, replace: string, format?: FormatOp, deletedTextSide?: DeletedTextSide): EditResult {
     if (format !== undefined) {

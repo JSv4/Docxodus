@@ -601,10 +601,10 @@ export interface DocxDiffBatchCandidate {
 export type SemanticChangeOperation = "insert" | "delete" | "move" | "modify";
 
 /**
- * Which side of tracked deleted text (a `w:del` or `w:moveFrom`) a zero-length span insertion
- * goes on. Deleted text takes no room in a paragraph's offsets, so an offset next to it names both
- * of its sides; omit the side for the engine's default placement. With no deleted text at the
- * offset the side has no effect (issue #1290).
+ * Which side of content that takes no room in a paragraph's offsets a zero-length span insertion
+ * goes on: tracked deleted text (a `w:del` or `w:moveFrom`, issue #1290), a picture, or a field that
+ * counts no text (issue #1898). An offset next to such content names both of its sides; omit the
+ * side for the engine's default placement. With none of it at the offset the side has no effect.
  */
 export type DeletedTextSide = "before" | "after";
 

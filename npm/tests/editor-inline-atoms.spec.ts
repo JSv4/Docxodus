@@ -75,7 +75,7 @@ async function saved(page: Page) {
 for (const [name, atom, text] of atoms) {
   test(`${name}: loaded baseline and typing use the native text coordinates`, async ({ page }) => {
     await open(page, atom);
-    expect(await page.evaluate(() => (window as any).block().dataset.committedText)).toBe(`AAA${text}BBB`);
+    expect(await page.evaluate(() => (window as any).editor.hiddenTextOf((window as any).block()))).toBe(`AAA${text}BBB`);
     await selectB(page, 3);
     await page.keyboard.type('CCC');
     const out = await saved(page);
@@ -111,7 +111,7 @@ for (const kind of ['br', 'cr']) {
 
   test(`${kind}: edge breaks survive typing and splitting`, async ({ page }) => {
     await open(page, `<w:${kind}/>`, true);
-    expect(await page.evaluate(() => (window as any).block().dataset.committedText)).toBe('\nBBB\n');
+    expect(await page.evaluate(() => (window as any).editor.hiddenTextOf((window as any).block()))).toBe('\nBBB\n');
     await selectB(page, 1);
     await page.keyboard.type('Q');
     await page.keyboard.press('Enter');
