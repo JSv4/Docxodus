@@ -199,8 +199,10 @@ const budgetsKiB = {
   // paragraph's head compared with the pictures on its later pages), add 1121/1139/1107 gzip bytes over main 9373dd27:
   // 169.258/169.336/148.134 KiB, and its fifth (a paragraph whose floating picture the page view placed on the page
   // redrawn with the page) adds 22/24/21: 169.279/169.359/148.154 KiB, and its sixth (a link holding a picture kept from
-  // a drag) 16/10/8: 169.295/169.369/148.162 KiB. Raised the same way.
-  'embed.bundle.js': 169.4,
+  // a drag) 16/10/8: 169.295/169.369/148.162 KiB, and its seventh (a picture removal refused where the session bridge
+  // cannot undo a step, a find-bar replacement keeping its focus through a page redraw) 78/76/77: 169.371/169.443/148.237
+  // KiB. Raised the same way.
+  'embed.bundle.js': 169.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
