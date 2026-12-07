@@ -1772,28 +1772,63 @@ function blockContentText(block: Node, shown = false): string {
   return out;
 }
 
-/** Blocks the user typed or pasted a U+00A0 into, whose non-breaking spaces all stay as they are. */
-const enteredNbsp = new WeakSet<Element>();
+/** For each text node the user typed or pasted a U+00A0 into, its text and where in it those U+00A0s are. */
+const enteredNbsp = new WeakMap<Text, { text: string; at: number[] }>();
 
-/** Record a U+00A0 the user enters, typed or pasted: see {@link typedText}. Called on `beforeinput`, whose paste data
- *  every Chromium gives (older builds give an `input` event none), and on `input`. */
+/** The text of an input whose `beforeinput` carried a U+00A0: older Chromium builds give a paste's `input` event no data. */
+let enteringNbsp = "";
+
+/** Where in `node` the U+00A0s the user entered are. An edit since they were recorded keeps those before and after the
+ *  text it changed, moved with it. */
+function enteredNbspIn(node: Text): number[] {
+  const entry = enteredNbsp.get(node);
+  if (!entry || entry.text === node.data) return entry?.at ?? [];
+  const [was, now] = [entry.text, node.data];
+  let head = 0;
+  while (head < was.length && head < now.length && was[head] === now[head]) head++;
+  let tail = 0;
+  while (tail < was.length - head && tail < now.length - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+  entry.at = entry.at.filter(i => i < head || i >= was.length - tail).map(i => i < head ? i : i + now.length - was.length);
+  entry.text = now;
+  return entry.at;
+}
+
+/** Record the U+00A0s the user enters, typed or pasted: see {@link typedText}. Called on `beforeinput`, whose paste data
+ *  every Chromium gives, and on `input`, when the entered text sits just before the caret. */
 function noteEnteredNbsp(block: HTMLElement, event: Event): void {
   const input = event as InputEvent;
-  if ((input.data ?? input.dataTransfer?.getData("text/plain") ?? "").includes("\u00a0")) enteredNbsp.add(block);
+  const data = input.data || input.dataTransfer?.getData("text/plain") || "";
+  if (event.type === "beforeinput") {
+    enteringNbsp = data.includes("\u00a0") ? data : "";
+    return;
+  }
+  const entered = data || enteringNbsp;
+  enteringNbsp = "";
+  const selection = entered.includes("\u00a0") ? window.getSelection() : null;
+  if (!selection?.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  const holder = range.endContainer.nodeType === 3 ? range.endContainer : range.endContainer.childNodes[range.endOffset - 1];
+  if (!(holder instanceof Text) || !block.contains(holder)) return;
+  const end = holder === range.endContainer ? range.endOffset : holder.length;
+  const at = new Set(enteredNbspIn(holder));
+  for (let i = Math.max(0, end - entered.length); i < end; i++)
+    if (holder.data[i] === "\u00a0" && entered[entered.length - end + i] === "\u00a0") at.add(i);
+  enteredNbsp.set(holder, { text: holder.data, at: [...at].sort((a, b) => a - b) });
 }
 
 /**
  * A text node's text, its typed spaces as spaces. The document's text is all in runs' spans, which keep spaces as they
  * are; text typed outside them, as after a field at the paragraph's end, is in the paragraph's own context, which
  * collapses spaces, so Chromium writes U+00A0 for a typed space there to show it (issue #1898). The two are the same
- * length, so offsets hold. A block the user entered a U+00A0 into keeps every one.
+ * length, so offsets hold. A U+00A0 the user typed or pasted stays one.
  */
 function typedText(node: Node): string {
   const text = node.textContent ?? "";
   if (!text.includes("\u00a0")) return text;
   const holder = node.parentElement?.closest('span, [contenteditable="true"]');
-  if (!holder || holder.tagName === "SPAN" || enteredNbsp.has(holder)) return text;
-  return text.replace(/\u00a0/g, " ");
+  if (!holder || holder.tagName === "SPAN") return text;
+  const kept = node instanceof Text ? enteredNbspIn(node) : [];
+  return text.replace(/\u00a0/g, (nbsp, at: number) => kept.includes(at) ? nbsp : " ");
 }
 
 /**
@@ -2330,13 +2365,22 @@ export class DocxEditor {
   /** Every field marker that lands in the container, in a block the editor wires or not (a read-only editor's, a header or
    *  footer a page shows, a move's source), keeps its counted text off the DOM from the first task it is there (issue
    *  #1898). A copy, which is an event, comes after that. */
-  private readonly fieldTextKeeper = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
+  private readonly fieldTextKeeper = typeof MutationObserver === "undefined" ? null
+    : new MutationObserver((records) => this.keepFieldTextsOf(records));
+
+  private keepFieldTextsOf(records: MutationRecord[]): void {
     for (const record of records) {
       for (const node of record.type === "attributes" ? [record.target] : Array.from(record.addedNodes)) {
         if (node.nodeType === 1) this.fieldTexts.keepIn(node as Element);
       }
     }
-  });
+  }
+
+  /** Keep what landed in the container this task off the page now, not in the keeper's callback after it: a host can
+   *  read the page in the task that rendered it, and a closing editor's keeper runs no more. */
+  private keepFieldTextsNow(): void {
+    if (this.fieldTextKeeper) this.keepFieldTextsOf(this.fieldTextKeeper.takeRecords());
+  }
 
   /** Native copy treats flex tab-layout wrappers as line boundaries and omits their empty tab.
    *  Normalize only the clipboard clone; retain inline formatting in the rich representation. */
@@ -2890,6 +2934,7 @@ export class DocxEditor {
     this.gutter = null;
     this.region?.detachPages();
     this.viewport.dispose();
+    this.keepFieldTextsNow();
     this.fieldTextKeeper?.disconnect();
     this.fieldTexts.release();
     this.exports.DocxSessionBridge.CloseSession(this.handle);
@@ -3811,6 +3856,7 @@ export class DocxEditor {
     this.stampPlanState();
     if (this.region) this.dockBands(flow);
     this.viewport.attach(flow, true);
+    this.keepFieldTextsNow();
   }
 
   /** Paginated mount: flow blocks into page boxes via pagination.ts, wire the page clones. */
@@ -3852,6 +3898,7 @@ export class DocxEditor {
     // Page boxes already carry the section's dimensions, so the viewport contributes only the
     // fit zoom — a full page is far wider than a phone, and clipping it is not an option.
     this.viewport.attach(pageRoot, false);
+    this.keepFieldTextsNow();
   }
 
   private wireBlocks(root: HTMLElement): void {
