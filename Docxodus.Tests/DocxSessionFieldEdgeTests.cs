@@ -686,6 +686,31 @@ public class DocxSessionFieldEdgeTests
                 Body(RevisionProcessor.RejectRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray).Descendants(W.t).Select(t => t.Value)));
     }
 
+    /// <summary>A replacement from a field's code across the address of a link in its result, into the link's display text,
+    /// goes before the field, as one from a field's code past it does (issue #1875). The span is split around the address
+    /// it leaves, and its text goes where the whole span's would, not into the part wholly in the field's code, where it
+    /// would show nothing and change the field's condition (review of issue #1899).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacingFromAFieldsCodeAcrossALinksAddressInItsResult_PutsTheTextBeforeTheField(bool tracked)
+    {
+        var condition = Field(Code(" IF ") + Field(Code(" MERGEFIELD Docked "), Run("1")) + Code(" = \"1\" "), MergedLink(Run("Dock")));
+        using var session = Open(Run("Gate ") + condition + Run(" wide"), tracked);
+
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, "1#harborDo".Length, "X").Success);
+
+        var saved = session.Save();
+        var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray);
+        var begin = body.Descendants(W.fldChar).First(c => (string?)c.Attribute(W.fldCharType) == "begin");
+        Assert.Equal("Gate X", string.Concat(body.Descendants(W.t).Where(t => t.IsBefore(begin)).Select(t => t.Value)));
+        Assert.Equal("Gate X#harborck wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal("ck", ShownResult(body, "HYPERLINK"));
+        if (tracked)
+            Assert.Equal("Gate 1#harborDock wide", string.Concat(
+                Body(RevisionProcessor.RejectRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray).Descendants(W.t).Select(t => t.Value)));
+    }
+
     /// <summary>A link in the result of a field begun in an earlier paragraph, as a table of contents' entry, is in that
     /// field's result too (review of issue #1899): text inserted between two runs of the link's display text is not put
     /// into it, where updating the table would lose it, but after the link's end, as before.</summary>

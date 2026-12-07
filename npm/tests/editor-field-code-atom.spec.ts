@@ -129,6 +129,18 @@ async function saved(page: Page) {
   });
 }
 
+/** The list item's text as the saved session holds it, and any edit the editor reported failed. */
+async function savedItem(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const item = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('li:body:'))!;
+      return { text: s.getAnchorInfo(item).visibleText as string, failures: w.failures as unknown[] };
+    } finally { s.close(); }
+  });
+}
+
 /** The paragraph's text as the saved session renders it: what a reader sees. */
 async function shownText(page: Page) {
   return page.evaluate(() => {
@@ -304,17 +316,17 @@ async function inDisplayText(page: Page, start: number, end = start) {
 }
 
 /** The saved paragraph's link as the session renders it, without tracked deletions: its target and the text it shows. */
-async function savedLink(page: Page) {
-  return page.evaluate(() => {
+async function savedLink(page: Page, n = 0) {
+  return page.evaluate((n) => {
     const w = window as any;
     const s = w.Docxodus.openTypedSession(w.editor.save());
     try {
       const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
-      const a = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').querySelector('a[href]');
+      const a = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').querySelectorAll('a[href]')[n];
       a?.querySelectorAll('del').forEach((deleted) => deleted.remove());
       return a ? { href: a.getAttribute('href'), text: (a.textContent ?? '').replace(/[‎‏]/g, '') } : null;
     } finally { s.close(); }
-  });
+  }, n);
 }
 
 test.describe('a link built from a merged address', () => {
@@ -495,6 +507,41 @@ test.describe('a link built from a merged address', () => {
 // { HYPERLINK "{ MERGEFIELD Host }{ MERGEFIELD Path }" }: two merged parts, two code markers, the address in their order.
 const twoPartLink = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Host '), run('#host'))
   + field(code(' MERGEFIELD Path '), run('-path')) + code('" '), run('Visit'));
+
+/** Make the paragraph a list item. */
+async function asListItem(page: Page) {
+  await page.evaluate(() => (window as any).block().focus());
+  await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+  await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
+    .toBe(true);
+}
+
+/** Type X right after the list item's first code marker, then delete the X: the item's saved text after each. */
+async function typedAfterFirstMarkerThenDeleted(page: Page) {
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.setStartAfter(block.querySelector('[data-field="code"]')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.type('X');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const typed = await savedItem(page);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      if (!n.parentElement!.closest('[data-field]') && n.data.includes('X')) return window.getSelection()!.collapse(n, n.data.indexOf('X') + 1);
+    }
+    throw new Error('no X');
+  });
+  await page.keyboard.press('Backspace');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return [typed, await savedItem(page)];
+}
 
 /** Select from `start` characters into the first paragraph to `end` characters into the merged link's display text. */
 async function fromFirstIntoDisplayText(page: Page, start: number, end: number) {
@@ -801,14 +848,7 @@ test.describe('a link built from a merged address keeps its address', () => {
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
           await typeAtEnd(page, 'X');
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-          expect(await page.evaluate(() => {
-            const w = window as any;
-            const s = w.Docxodus.openTypedSession(w.editor.save());
-            try {
-              const item = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('li:body:'))!;
-              return { text: s.getAnchorInfo(item).visibleText as string, failures: w.failures };
-            } finally { s.close(); }
-          })).toEqual({ text: `1. Lead #merged${tail}X`, failures: [] });
+          expect(await savedItem(page)).toEqual({ text: `1. Lead #merged${tail}X`, failures: [] });
         });
     }
 
@@ -838,14 +878,7 @@ test.describe('a link built from a merged address keeps its address', () => {
           await act(page);
           await typeAtEnd(page, 'X');
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-          expect(await page.evaluate(() => {
-            const w = window as any;
-            const s = w.Docxodus.openTypedSession(w.editor.save());
-            try {
-              const item = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('li:body:'))!;
-              return { text: s.getAnchorInfo(item).visibleText as string, failures: w.failures };
-            } finally { s.close(); }
-          })).toEqual({ text, failures: [] });
+          expect(await savedItem(page)).toEqual({ text, failures: [] });
         });
     }
 
@@ -879,14 +912,7 @@ test.describe('a link built from a merged address keeps its address', () => {
           await page.keyboard.press('Delete');
           await typeAtEnd(page, 'X');
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-          expect(await page.evaluate(() => {
-            const w = window as any;
-            const s = w.Docxodus.openTypedSession(w.editor.save());
-            try {
-              const item = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('li:body:'))!;
-              return { text: s.getAnchorInfo(item).visibleText as string, failures: w.failures };
-            } finally { s.close(); }
-          })).toEqual({ text, failures: [] });
+          expect(await savedItem(page)).toEqual({ text, failures: [] });
         });
     }
 
@@ -1009,6 +1035,42 @@ test.describe('a link built from a merged address keeps its address', () => {
       expect(await saved(page)).toEqual({ text: 'Le#merged tailX', failures: [] });
       expect((await savedLinkParagraph(page)).cited).toEqual([true]);
     });
+
+    // Text typed between them goes after them, where the session puts it after the address, so the page's text stays the
+    // session's. A list item is not shown again when its edit is saved: deleting that text then takes it, none of the
+    // address.
+    test(`text typed in a list item between the code markers of a link left showing only a note citation, then deleted${suffix}`,
+      async ({ page }) => {
+        await open(page, twoPartLink, tracked, 'apart', 0, ['end', 3, 'before']);
+        await asListItem(page);
+        await inDisplayText(page, 0, 'Visit'.length);
+        await page.keyboard.press('Backspace');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        expect(await typedAfterFirstMarkerThenDeleted(page)).toEqual([
+          { text: '1. Lead #host-pathX tail', failures: [] }, { text: '1. Lead #host-path tail', failures: [] }]);
+      });
+
+    // The markers of two such links stand apart when only a citation is between them: text typed after the first link's
+    // citation goes between the two links, where the page shows it.
+    test(`text typed after the citation of the first of two links left showing only their note citations${suffix}`,
+      async ({ page }) => {
+        await open(page, mergedLink + harbor, tracked, 'apart', ['Lead #mergedVis'.length, 'Lead #mergedVisit#harborGa'.length]);
+        await selectTexts(page, ['Vis', 0], ['it', 2]);
+        await page.keyboard.press('Backspace');
+        await selectTexts(page, ['Ga', 0], ['te', 2]);
+        await page.keyboard.press('Backspace');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await page.evaluate(() => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const range = document.createRange();
+          range.setStartAfter(block.querySelector('a.footnote-ref')!);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        });
+        await page.keyboard.type('X');
+        expect(await saved(page)).toEqual({ text: 'Lead #mergedX#harbor tail', failures: [] });
+      });
 
     // A selection from such a link's display text into the next paragraph joins the two: the session keeps the address,
     // and the join takes out the space put between the two paragraphs' texts as the session holds them.
@@ -1336,7 +1398,67 @@ test.describe('a link built from a merged address keeps its address', () => {
       expect(await saved(page)).toEqual({ text: 'Lead #merged仮名Visit tail', failures: [] });
       expect(await savedLink(page)).toEqual({ href: '#merged', text: '仮名Visit' });
     });
+
+    // A composition over a selection from before the link into its display text takes the code marker with the text, and
+    // the link still shows text: the marker comes back as the composition ends, so a command right after it measures the
+    // text as the session holds it, the address counted.
+    test(`Control+B right after an IME composition over a selection taking the code marker${suffix}`, async ({ page }) => {
+      await open(page, mergedLink, tracked);
+      await selectTexts(page, ['Lead', 2], ['Visit', 2]);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+      await cdp.send('Input.insertText', { text: 'か' });
+      await selectTexts(page, ['sit', 0], ['sit', 1]);
+      await page.keyboard.press('Control+b');
+      expect(await saved(page)).toEqual({ text: 'Leか#mergedsit tail', failures: [] });
+      expect(await savedLink(page)).toEqual({ href: '#merged', text: 'sit' });
+      expect((await savedLinkParagraph(page)).bold).toBe('s');
+    });
+
+    // Cancelled, it leaves the links as they were: the display text the selection took goes back into its link. A
+    // selection from the start of a link's display text empties that link, and Chromium drops it: its text stays a link
+    // of its own, not part of a link beside it.
+    for (const [from, before] of [['a run', ''], ['the start of a link right after another', [['aa', 'AA'], ['other', 'Other']]
+      .map(([anchor, text]) => `<w:hyperlink w:anchor="${anchor}">${run(text)}</w:hyperlink>`).join('')]] as const) {
+      test(`an IME composition from ${from} over a selection taking the code marker, cancelled, leaves the link${suffix}`,
+        async ({ page }) => {
+          await open(page, before + mergedLink, tracked);
+          await selectTexts(page, before ? ['Other', 0] : ['Lead', 2], ['Visit', 2]);
+          const cdp = await page.context().newCDPSession(page);
+          await cdp.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+          await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+          const links = [...before ? [['#aa', 'AA'], ['#other', 'Other']] : [], ['#merged', 'Visit']];
+          expect(await page.evaluate(() => Array.from((window as any).block().querySelectorAll('a[href]'),
+            (a: Element) => [a.getAttribute('href'), a.textContent]))).toEqual(links);
+          expect(await saved(page)).toEqual({ text: `Lead ${before ? 'AAOther' : ''}#mergedVisit tail`, failures: [] });
+          expect(await page.evaluate(() => (window as any).edits.length)).toBe(0);
+          expect(await savedLink(page, links.length - 1)).toEqual({ href: '#merged', text: 'Visit' });
+        });
+    }
   }
+
+  // A tracked deletion between the code markers of a link that shows only a note citation can be a deleted part of its
+  // address: they stand together all the same, text typed between them going after them, where the session puts it.
+  test('text typed in a list item between the code markers of a link with a deleted address part, then deleted (tracked)',
+    async ({ page }) => {
+      const deleted = '<w:del w:id="93" w:author="O" w:date="2026-01-01T00:00:00Z">' + char('begin')
+        + '<w:r><w:delInstrText xml:space="preserve"> MERGEFIELD Old </w:delInstrText></w:r>' + char('separate')
+        + '<w:r><w:delText xml:space="preserve">/old</w:delText></w:r>' + char('end') + '</w:del>';
+      const link = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Host '), run('#host')) + deleted
+        + field(code(' MERGEFIELD Path '), run('-path')) + code('" '), '');
+      await open(page, link, true, 'apart', 0, ['end', 4, 'before']);
+      await asListItem(page);
+      // The deleted part shows as a tracked deletion between the two markers.
+      expect(await page.evaluate(() => {
+        const [first, second] = (window as any).block().querySelectorAll('[data-field="code"]');
+        const between = document.createRange();
+        between.setStartAfter(first);
+        between.setEndBefore(second);
+        return !!between.cloneContents().querySelector('del');
+      })).toBe(true);
+      expect(await typedAfterFirstMarkerThenDeleted(page)).toEqual([
+        { text: '1. Lead #host-pathX tail', failures: [] }, { text: '1. Lead #host-path tail', failures: [] }]);
+    });
 });
 
 // { IF { MERGEFIELD Title } = "" "" "" }, the merged Dr in its code: the field shows nothing, but counts "Dr".

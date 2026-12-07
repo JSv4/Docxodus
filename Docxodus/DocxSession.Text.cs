@@ -329,7 +329,7 @@ public sealed partial class DocxSession
         if (element is null) return EditResult.Fail(EditErrorCode.AnchorNotFound, "element null", anchorId);
 
         var map = Internal.RunTextMap.Build(element);
-        var parts = new List<(int Start, int Length, string Text, FieldText? BeforeField)>(spans.Count);
+        var parts = new List<(int Start, int Length, string Text, (int Start, int Length)? Span)>(spans.Count);
         foreach (var span in spans.OrderByDescending(s => s.Start))
         {
             var spanStart = span.Start;
@@ -345,49 +345,56 @@ public sealed partial class DocxSession
 
             if (spanLength == 0)
                 return InsertTextAtBoundary(target, element, map, spanStart, replace, deletedTextSide);
-            parts.AddRange(PartsOfSpan(element, spanStart, spanLength, replace));
+            var spanParts = PartsOfSpan(element, spanStart, spanLength, replace);
+            parts.AddRange(spanParts.Select(p => (p.Start, p.Length, p.Text,
+                p.Text.Length > 0 && (p.Start, p.Length) != (spanStart, spanLength) ? ((int, int)?)(spanStart, spanLength) : null)));
         }
 
-        // A link a replacement goes before is named by its begin character's position among the paragraph's field
-        // characters, and found again as its part is applied: a part applied before it can rebuild the run holding that
-        // character, as where a generated document writes two links in one run, but never moves it. Its address's run
-        // lends the replacement its formatting, which a rebuilt run's copy has too.
+        var runsByUnid = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        foreach (var run in InlineRuns(element))
+            if ((string?)run.Attribute(PtOpenXml.Unid) is { } unid) runsByUnid[unid] = run;
+        // The text of a span split around addresses it leaves goes where the whole span's would (OutsideFieldCode), not
+        // where its first part's would: before a link whose address the span starts at, or before a field from whose code
+        // it reaches past the address of a link in the field's result. That field is named by its begin character's
+        // position among the paragraph's field characters and found again as the part is applied: a part applied before it
+        // can rebuild the run holding that character, as where a generated document writes two links in one run, but never
+        // moves it. The span's first run lends the text its formatting, as for a span not split, which a rebuilt run's copy
+        // has too.
         var fieldMarks = element.Descendants(W.fldChar).ToList();
-        var matches = new List<(TextMatch Match, string Text, (int Begin, XElement Address)? BeforeField)>(parts.Count);
-        foreach (var (partStart, partLength, text, beforeField) in parts.OrderByDescending(p => p.Start))
+        var matches = new List<(TextMatch Match, string Text, (int Mark, bool After, XElement Format)? Placed)>(parts.Count);
+        foreach (var (partStart, partLength, text, whole) in parts.OrderByDescending(p => p.Start))
         {
-            var pieces = Internal.RunTextMap.ResolveRange(map, partStart, partLength);
-            if (pieces.Count == 0)
+            if (Synthetic(partStart, partLength) is not { } synthetic)
                 return EditResult.Fail(EditErrorCode.OffsetOutOfRange, "span resolved to no runs", anchorId);
+            if (text.Length > 0 && ReplacementLandsInMove(element, synthetic))
+                return MoveDestinationRefusal(anchorId);
+            var placed = whole is { } span && Synthetic(span.Start, span.Length) is { } all
+                && OutsideFieldCode(element, runsByUnid, all) is { } outside
+                ? (fieldMarks.IndexOf(outside.Mark), outside.After, runsByUnid[all.Fragments[0].Unid])
+                : ((int, bool, XElement)?)null;
+            matches.Add((synthetic, text, placed));
+        }
 
-            // Synthesize fragments from the resolved pieces. The replacement helper only
-            // reads Unid + SpanInElement, so the other fields are placeholders.
-            var fragments = new List<RunFragment>(pieces.Count);
-            foreach (var (seg, offsetInRun, len) in pieces)
+        // A match for [start, start+length): the replacement helpers read only its fragments' Unid and SpanInElement.
+        TextMatch? Synthetic(int start, int length)
+        {
+            var pieces = Internal.RunTextMap.ResolveRange(map, start, length);
+            if (pieces.Count == 0) return null;
+            return new TextMatch
             {
-                var runUnid = (string?)seg.Run.Attribute(PtOpenXml.Unid) ?? string.Empty;
-                fragments.Add(new RunFragment
-                {
-                    Unid = runUnid,
-                    Text = string.Empty,
-                    SpanInElement = new CharSpan(offsetInRun, len),
-                    Formatting = new RunFormatting(),
-                });
-            }
-            var synthetic = new TextMatch
-            {
-                Text = map.FlatText.Substring(partStart, partLength),
+                Text = map.FlatText.Substring(start, length),
                 EnclosingAnchor = target,
-                Span = new CharSpan(partStart, partLength),
-                Fragments = fragments,
+                Span = new CharSpan(start, length),
+                Fragments = pieces.Select(p => new RunFragment
+                {
+                    Unid = (string?)p.Segment.Run.Attribute(PtOpenXml.Unid) ?? string.Empty,
+                    Text = string.Empty,
+                    SpanInElement = new CharSpan(p.OffsetInRun, p.Length),
+                    Formatting = new RunFormatting(),
+                }).ToList(),
                 ContextBefore = string.Empty,
                 ContextAfter = string.Empty,
             };
-            if (text.Length > 0 && ReplacementLandsInMove(element, synthetic))
-                return MoveDestinationRefusal(anchorId);
-            // Text put before a kept link takes the formatting of its address, as from a span starting in any field's code.
-            matches.Add((synthetic, text, beforeField is null ? null
-                : (fieldMarks.IndexOf(beforeField.Begin), Internal.RunTextMap.ResolveRange(map, beforeField.First, 1)[0].Segment.Run)));
         }
 
         // An edit that takes all of a field's text takes the whole field, code and field characters too; left empty, the
@@ -400,10 +407,10 @@ public sealed partial class DocxSession
         _history.RecordPreOp(TakeSnapshot());
         try
         {
-            foreach (var (match, text, link) in matches)
+            foreach (var (match, text, at) in matches)
             {
-                (XElement Begin, XElement Address)? beforeField = link is { } at
-                    ? (element.Descendants(W.fldChar).ElementAt(at.Begin), at.Address)
+                (XElement Mark, bool After, XElement Format)? placed = at is { } p
+                    ? (element.Descendants(W.fldChar).ElementAt(p.Mark), p.After, p.Format)
                     : null;
                 var moved = _trackedChanges == TrackedChangeMode.RenderInline
                     ? ApplyFragmentReplacementTracked(
@@ -412,8 +419,8 @@ public sealed partial class DocxSession
                         text,
                         _revisionAuthor ?? "docxodus",
                         revisionDate,
-                        beforeField)
-                    : ApplyFragmentReplacement(element, match, text, beforeField);
+                        placed)
+                    : ApplyFragmentReplacement(element, match, text, placed);
                 if (moved is not null)
                     placedAt = Internal.RunTextMap.Build(element).Segments.First(s => ReferenceEquals(s.Run, moved)).StartOffsetInBlock;
             }
@@ -1267,30 +1274,25 @@ public sealed partial class DocxSession
     /// address of but leaves, as one whose display text it leaves some of, or one it takes all the text of but must keep
     /// (<see cref="FieldText.Kept"/>), as a link holding a note reference: taken, the address would leave the link that
     /// stays going nowhere. The address is the code's text, a nested merge field's result; a span wholly in it is the
-    /// link's own to edit (issue #1875). <paramref name="replace"/> takes the place of the first part; when the span starts
-    /// at such a link's address, it goes before the link (<c>BeforeField</c>), as text typed over a field from its code
-    /// does (issue #1875).
+    /// link's own to edit (issue #1875). <paramref name="replace"/> takes the place of the first part, where the whole
+    /// span's text would go (<see cref="OutsideFieldCode(XElement, XElement, XElement)"/>): when the span starts at such a
+    /// link's address, before the link, as text typed over a field from its code goes (issue #1875).
     /// </summary>
-    private static List<(int Start, int Length, string Text, FieldText? BeforeField)> PartsOfSpan(
-        XElement paragraph, int start, int length, string replace)
+    private static List<(int Start, int Length, string Text)> PartsOfSpan(XElement paragraph, int start, int length, string replace)
     {
-        var parts = new List<(int Start, int Length, string Text, FieldText? BeforeField)>();
-        FieldText? beforeField = null;
+        var parts = new List<(int Start, int Length, string Text)>();
         int from = start;
         foreach (var field in ReadFields(paragraph).Where(field => field.FirstInCode && field.IsLink && !field.InOthersCode
             && start <= field.First && start + length >= field.CodeEnd && (start < field.First || start + length > field.CodeEnd)
             && (!field.Covered(start, length) || field.Kept(paragraph))).OrderBy(field => field.First))
         {
-            if (field.First > from)
-                parts.Add((from, field.First - from, parts.Count == 0 ? replace : string.Empty, parts.Count == 0 ? beforeField : null));
-            else if (parts.Count == 0) beforeField ??= field;
+            if (field.First > from) parts.Add((from, field.First - from, parts.Count == 0 ? replace : string.Empty));
             from = Math.Max(from, field.CodeEnd);
         }
         // A span of nothing but such addresses edits them, as a span of exactly one does (issue #1875); one ending at an
         // address it keeps leaves nothing after it to take.
-        if (parts.Count == 0 && from >= start + length) return [(start, length, replace, null)];
-        if (from < start + length)
-            parts.Add((from, start + length - from, parts.Count == 0 ? replace : string.Empty, parts.Count == 0 ? beforeField : null));
+        if (parts.Count == 0 && from >= start + length) return [(start, length, replace)];
+        if (from < start + length) parts.Add((from, start + length - from, parts.Count == 0 ? replace : string.Empty));
         return parts;
     }
 
@@ -1732,12 +1734,12 @@ public sealed partial class DocxSession
     /// <paramref name="replace"/> into the first fragment's run and removing each
     /// subsequent fragment's slice from its run (preserving each run's rPr).
     /// </summary>
-    /// <param name="beforeField">A field's begin character <paramref name="replace"/> goes before, as for a span
-    /// starting in that field's code, and the run of the field's address, whose formatting it takes
-    /// (<see cref="PartsOfSpan"/>).</param>
+    /// <param name="placement">The field character <paramref name="replace"/> goes beside, and the run whose formatting it
+    /// takes, for the part of a split span holding the span's text (<see cref="PartsOfSpan"/>): where the whole span's
+    /// would go. Null puts it where this match's would.</param>
     /// <returns>The run holding <paramref name="replace"/> when it went outside a field's code, else null.</returns>
     private XElement? ApplyFragmentReplacement(XElement blockElement, TextMatch match, string replace,
-        (XElement Begin, XElement Address)? beforeField = null)
+        (XElement Mark, bool After, XElement Format)? placement = null)
     {
         if (match.Fragments.Count == 0) return null;
 
@@ -1753,7 +1755,7 @@ public sealed partial class DocxSession
         // Text replacing a span that starts in a field's code and reaches past it (an editor's field atom typed
         // over) would be code too: it goes in its own run outside the code (issue #1875), once the span is deleted.
         var outside = replace.Length == 0 ? null
-            : beforeField is { } before ? (before.Begin, false) : OutsideFieldCode(blockElement, runsByUnid, match);
+            : placement is { } at ? (at.Mark, at.After) : OutsideFieldCode(blockElement, runsByUnid, match);
         var markIndex = outside is { } field ? blockElement.Descendants(W.fldChar).ToList().IndexOf(field.Mark) : -1;
         XElement? inserted = null;
 
@@ -1769,7 +1771,7 @@ public sealed partial class DocxSession
 
             if (i == 0 && markIndex >= 0)
             {
-                var rPr = (beforeField?.Address ?? run).Element(W.rPr) is { } source ? new XElement(source) : null;
+                var rPr = (placement?.Format ?? run).Element(W.rPr) is { } source ? new XElement(source) : null;
                 rPr?.Elements(W.rPrChange).Remove();
                 inserted = new XElement(W.r, rPr is { HasElements: true } ? rPr : null, TextContent(replace, W.t));
                 UnidHelper.AssignToSelfAndDescendants(inserted);
@@ -1928,6 +1930,8 @@ public sealed partial class DocxSession
     /// are never moved into revision envelopes; when one separates selected runs it simply
     /// splits the deletion into adjacent Word-style envelopes around that marker.
     /// </summary>
+    /// <param name="placement">Where <paramref name="replace"/> goes and the run whose formatting it takes, as for
+    /// <see cref="ApplyFragmentReplacement"/>.</param>
     /// <returns>The run holding <paramref name="replace"/> when it went outside a field's code, else null.</returns>
     private XElement? ApplyFragmentReplacementTracked(
         XElement blockElement,
@@ -1935,7 +1939,7 @@ public sealed partial class DocxSession
         string replace,
         string author,
         string date,
-        (XElement Begin, XElement Address)? beforeField = null)
+        (XElement Mark, bool After, XElement Format)? placement = null)
     {
         if (match.Fragments.Count == 0) return null;
 
@@ -1951,7 +1955,7 @@ public sealed partial class DocxSession
         // A span that starts in a field's code and reaches past it puts its replacement outside the code (see
         // ApplyFragmentReplacement).
         var outside = replace.Length == 0 ? null
-            : beforeField is { } before ? (before.Begin, false) : OutsideFieldCode(blockElement, runsByUnid, match);
+            : placement is { } at ? (at.Mark, at.After) : OutsideFieldCode(blockElement, runsByUnid, match);
         var markIndex = outside is { } field ? blockElement.Descendants(W.fldChar).ToList().IndexOf(field.Mark) : -1;
 
         for (int i = 0; i < match.Fragments.Count; i++)
@@ -1969,7 +1973,7 @@ public sealed partial class DocxSession
                     $"tracked replacement slice {start}+{len} is outside run text length {concat.Length}");
 
             if (i == 0 && outside is not null)
-                insertedRun = CloneRunWithRevisionText(beforeField?.Address ?? run, W.t, replace);
+                insertedRun = CloneRunWithRevisionText(placement?.Format ?? run, W.t, replace);
 
             // The session author's own pending insertion is a draft, as in Word: text removed
             // from it is cut out with no trace, and a replacement that starts in it joins it
