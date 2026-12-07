@@ -545,7 +545,8 @@ public sealed partial class DocxSession
         {
             var text = before.Name == W.r ? before.Elements().FirstOrDefault(ShowsText) : null;
             if (text is not null && OutsideEveryField(text)
-                && (text.ElementsBeforeSelf(W.fldChar).Any() || (deletedTextSide is not null && text.ElementsBeforeSelf().Any(IsPicture))))
+                && (text.ElementsBeforeSelf(W.fldChar).Any()
+                    || (deletedTextSide is not null && text.ElementsBeforeSelf().Reverse().TakeWhile(TakesNoRoomInARun).Any(IsPicture))))
                 cutAt = text;
             else
             {

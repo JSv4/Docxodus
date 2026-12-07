@@ -907,7 +907,8 @@ public class DocxSessionSpanRevisionTests
 
     // Word marks where it last broke a page inside a run, and an empty text shows nothing: neither is the run's text. A
     // note reference between the text and the picture shows something, so the side does not pass it: the run is left
-    // whole, and text put after the picture goes after the run.
+    // whole, and text put after a picture that ends the run goes after the run, and text at the start of a run that opens
+    // with a picture goes before the run, on either side.
     [Theory]
     [InlineData("after the text", DeletedTextSide.Before, "Lead x▣ tail")]
     [InlineData("after the text", DeletedTextSide.After, "Lead ▣x tail")]
@@ -920,6 +921,8 @@ public class DocxSessionSpanRevisionTests
     [InlineData("after the text, past a note reference", DeletedTextSide.After, "Lead ^fn▣x tail")]
     [InlineData("opening the paragraph, past an empty text", DeletedTextSide.Before, "x▣Lead tail")]
     [InlineData("opening the paragraph, past an empty text", DeletedTextSide.After, "▣xLead tail")]
+    [InlineData("opening the paragraph, past a note reference", DeletedTextSide.Before, "x▣^fnLead tail")]
+    [InlineData("opening the paragraph, past a note reference", DeletedTextSide.After, "x▣^fnLead tail")]
     public void TheSideOfAPicture_HoldsWhenItSharesARunWithText(string shape, DeletedTextSide side, string flat)
     {
         static XElement Text(string text) => new(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), text);
@@ -933,6 +936,8 @@ public class DocxSessionSpanRevisionTests
             "after the text, before an empty text" => new object[] { new XElement(W.r, Text("Lead "), picture, Text("")), Run(" tail") },
             "after the text, past a note reference" => new object[] { new XElement(W.r, Text("Lead "), Note(), picture), Run(" tail") },
             "opening the paragraph, past an empty text" => new object[] { new XElement(W.r, Text(""), picture, Text("Lead")), Run(" tail") },
+            "opening the paragraph, past a note reference" =>
+                new object[] { new XElement(W.r, Text(""), picture, Note(), Text("Lead")), Run(" tail") },
             _ => new object[] { Run("Lead "), new XElement(W.r, picture, Text(" tail")) },
         });
         var offset = shape.StartsWith("opening", StringComparison.Ordinal) ? 0 : 5;
