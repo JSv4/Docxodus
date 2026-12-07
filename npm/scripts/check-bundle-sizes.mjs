@@ -213,8 +213,8 @@ const budgetsKiB = {
   // same way.
   // A link built from a merged address edited in place (#1899: its hidden code markers kept through any edit that takes
   // them, Backspace, Delete and Enter acting past them, a selection across paragraphs replaced around them or taking the
-  // field whole, an IME composition beside them) adds 811/810/829 gzip bytes over #1898's review rounds: 170.999/171.068/
-  // 149.863 KiB. Raised the same way.
+  // field whole, an IME composition beside them) adds 810/813/820 gzip bytes over #1898's review rounds: 170.996/171.073/
+  // 149.867 KiB. Raised the same way.
   'embed.bundle.js': 171.1,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
