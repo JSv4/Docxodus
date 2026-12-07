@@ -223,7 +223,8 @@ const budgetsKiB = {
   // command's is, a marker copy kept by the link that took it) adds 460/467/455: 172.275/172.324/151.104 KiB. Raised
   // the same way. Its third (the addresses of one edit put back together, a marker copy keeping the original's place in
   // their order, the caret put back before the host's onEdit) adds 138/126/130: 172.410/172.447/151.231 KiB. Raised the
-  // same way.
+  // same way. Merging #1922, which it is stacked on, adds 13/-1/26: 172.423/172.446/151.257 KiB; embed and IIFE still
+  // fit with 0.05 KiB to spare, and the editor is raised to the next 0.1 KiB that leaves that much.
   'embed.bundle.js': 172.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
@@ -277,7 +278,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
   // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
   // A link built from a merged address edited in place (#1899): see the embed budget.
-  'editor.bundle.js': 151.3,
+  'editor.bundle.js': 151.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
