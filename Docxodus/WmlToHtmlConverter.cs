@@ -4118,7 +4118,9 @@ namespace Docxodus
         /// link's target and style, and the anchor stays as it is (issue #1878). A piece that would draw
         /// nothing, such as the empty spans a field's code leaves before a note, would be a link a
         /// keyboard user could tab onto and see nothing; its content goes into the piece beside it, past
-        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).</summary>
+        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).
+        /// The pieces of a link split so carry <c>data-link-piece</c>, <c>first</c> on the first and <c>next</c>
+        /// on the rest, so an editor can tell them from separate links to the same target (issue #1899).</summary>
         private static object DocumentLink(XElement a)
         {
             if (a.Attribute("href") is { } href && Internal.LinkTarget.IsScript(href.Value))
@@ -4130,6 +4132,12 @@ namespace Docxodus
             pieces = new List<XElement>();
             var split = new XElement(Xhtml.span, Around(TakeNodes(a)));
             MergeEmptyPieces(split, pieces);
+            // The pieces of one link are marked as such, the first `first` and the rest `next`, so an editor can tell
+            // them from separate links to the same target (issue #1899).
+            var kept = pieces.Where(piece => piece.Parent != null).ToList();
+            if (kept.Count > 1)
+                for (var i = 0; i < kept.Count; i++)
+                    kept[i].SetAttributeValue("data-link-piece", i == 0 ? "first" : "next");
             return TakeNodes(split);
 
             // Each stretch of content with no anchor in it becomes a piece of the link; an element that holds one

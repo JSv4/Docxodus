@@ -447,6 +447,23 @@ public class WmlToHtmlConverterLinkGapTests
         Assert.Equal("Before 1 Middle Inserted i Kept After", paragraph.Value);
     }
 
+    // The pieces of a split link are marked as one link's, `first` and then `next`, so an editor can keep a merged address
+    // while any piece is left (issue #1899). A link to the same target after another reference is a link of its own.
+    [Theory]
+    [InlineData("element")]
+    [InlineData("complex")]
+    [InlineData("simple")]
+    public void ThePiecesOfASplitLinkAreMarkedAsOneLinks(string form)
+    {
+        var html = Render($"<w:p>{LinkIn(form, Url, Run("Before ") + FootnoteReference + Run(" After"))}"
+                + $"<w:r><w:endnoteReference w:id=\"1\"/></w:r>{LinkIn(form, Url, Run("Other"))}</w:p>",
+            new WmlToHtmlConverterSettings { RenderFootnotesAndEndnotes = true });
+
+        var links = html.Descendants(Xhtml.a).Where(a => (string?)a.Attribute("href") == Url).ToList();
+        Assert.Equal(new[] { "first", "next", null }, links.Select(a => (string?)a.Attribute("data-link-piece")));
+        Assert.Contains("Other", links[2].Value);
+    }
+
     // A contents entry with a footnote reference in its label: the link is split inside the box that lays the entry out at
     // its leader tab, and the box that the leader fills stays an item of that box, so it still reaches the tab stop.
     [Theory]

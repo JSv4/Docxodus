@@ -42,10 +42,14 @@ function paragraph(fieldXml: string, shape: Shape) {
   return run('Lead ') + fieldXml + run(' tail');
 }
 
-async function open(page: Page, fieldXml: string, tracked = false, shape: Shape = 'apart') {
+/** Open the paragraph `paragraph` builds around `fieldXml`; with `noteAt`, a footnote cited at that offset of it, its
+ *  citation's run then moved beside the run of the paragraph's `n`th field character of a type, when `noteBeside` gives
+ *  them as [type, n, side]. */
+async function open(page: Page, fieldXml: string, tracked = false, shape: Shape = 'apart', noteAt?: number,
+  noteBeside?: readonly ['separate' | 'end', number, 'before' | 'after']) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  await page.evaluate(({ content, tracked }) => {
+  await page.evaluate(({ content, tracked, noteAt, noteBeside }) => {
     const w = window as any;
     const D = w.Docxodus;
     const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
@@ -53,6 +57,21 @@ async function open(page: Page, fieldXml: string, tracked = false, shape: Shape 
     const start = (s.raw.getXml(anchor) as string).match(/^<w:p\b[^>]*>/)![0].replace(/\/>$/, '>');
     const edit = s.raw.replaceXml(anchor, `${start}${content}</w:p>`);
     if (!edit.success) throw new Error(JSON.stringify(edit));
+    if (noteAt !== undefined) {
+      let id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+      if (!s.insertFootnote(id, noteAt, 'A note.').success) throw new Error('insertFootnote');
+      if (noteBeside !== undefined) {
+        const [type, n, side] = noteBeside;
+        id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+        const doc = new DOMParser().parseFromString(s.raw.getXml(id), 'application/xml');
+        const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+        const citation = doc.getElementsByTagNameNS(W, 'footnoteReference')[0].parentNode as Element;
+        const marks = Array.from(doc.getElementsByTagNameNS(W, 'fldChar')).filter((c) => c.getAttributeNS(W, 'fldCharType') === type);
+        citation.remove();
+        (marks[n - 1].parentNode as Element)[side](citation);
+        if (!s.raw.replaceXml(id, new XMLSerializer().serializeToString(doc)).success) throw new Error('move citation');
+      }
+    }
     const bytes = s.save();
     s.close();
     const container = document.createElement('div');
@@ -63,7 +82,7 @@ async function open(page: Page, fieldXml: string, tracked = false, shape: Shape 
       ...(tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {}),
     });
     w.block = () => container.querySelector('p[data-anchor][contenteditable="true"]');
-  }, { content: paragraph(fieldXml, shape), tracked });
+  }, { content: paragraph(fieldXml, shape), tracked, noteAt, noteBeside });
 }
 
 /** Collapse the caret at the end of `lead` (before the field) or before ` tail` (after it). */
@@ -253,7 +272,7 @@ async function inDisplayText(page: Page, start: number, end = start) {
   await page.evaluate(({ start, end }) => {
     const block: HTMLElement = (window as any).block();
     block.focus();
-    const walker = document.createTreeWalker(block.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(block.querySelector('a[href]:not(.footnote-ref)')!, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const at = (n.textContent ?? '').indexOf('Visit');
       if (at < 0) continue;
@@ -484,14 +503,18 @@ async function savedParagraphs(page: Page) {
     const w = window as any;
     const s = w.Docxodus.openTypedSession(w.editor.save());
     try {
-      return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:')).map((id) => {
+      // The body's paragraphs, not a note's.
+      return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:body:')).map((id) => {
         const text = s.getAnchorInfo(id).visibleText as string;
         // A paragraph whose mark is a tracked deletion renders with the next one, not on its own.
         if (/<w:pPr\b[\s\S]*<w:rPr\b[\s\S]*<w:del\b[\s\S]*<\/w:pPr>/.test(s.raw.getXml(id))) return { text, link: null };
-        const a = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').querySelector('a[href]');
-        a?.querySelectorAll('del').forEach((deleted) => deleted.remove());
-        return { text,
-          link: a ? { href: a.getAttribute('href'), text: (a.textContent ?? '').replace(/[\u200e\u200f]/g, '') } : null };
+        // A link split around a note citation is its pieces, read as one.
+        const pieces = Array.from(new DOMParser().parseFromString(s.renderBlock(id), 'text/html')
+          .querySelectorAll('a[href]:not(.footnote-ref)'));
+        pieces.forEach((piece) => piece.querySelectorAll('del').forEach((deleted) => deleted.remove()));
+        const a = pieces[0];
+        const shown = pieces.filter((piece) => piece === a || piece.hasAttribute('data-link-piece')).map((piece) => piece.textContent ?? '');
+        return { text, link: a ? { href: a.getAttribute('href'), text: shown.join('').replace(/[\u200e\u200f]/g, '') } : null };
       });
     } finally { s.close(); }
   });
@@ -614,6 +637,184 @@ test.describe('a link built from a merged address keeps its address', () => {
     });
 
     // A link showing nothing keeps its field however the text beside it is edited: only its code is there to take.
+    // The page splits a link around a note citation in its display text into pieces, each a link to its target, the code
+    // markers in the first (issue #1899). The field keeps the citation, which the editor does not delete, so it stays, and
+    // keeps its address, whatever display text is deleted.
+    for (const [where, from, to, text, shown] of [
+      ['before', 0, 3, 'Lead #mergedit tail', 'it'],
+      ['after', 3, 5, 'Lead #mergedVis tail', 'Vis'],
+      ['on both sides of', 0, 5, 'Lead #merged tail', null],
+    ] as const) {
+      test(`the display text ${where} a note citation in the link, deleted, leaves its address${suffix}`, async ({ page }) => {
+        await open(page, mergedLink, tracked, 'apart', 'Lead #mergedVis'.length);
+        const pieces = () => page.evaluate(() => Array.from((window as any).block().querySelectorAll('a[href]:not(.footnote-ref)'),
+          (a: HTMLElement) => [a.getAttribute('href'), a.querySelectorAll('[data-field="code"]').length]));
+        expect(await pieces()).toEqual([['#merged', 1], ['#merged', 0]]);
+        await page.evaluate(({ from, to }) => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+          const texts: Text[] = [];
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.parentElement!.closest('a[href]:not(.footnote-ref)')) texts.push(n as Text);
+          const [vis, it] = [texts.find((t) => t.data.endsWith('Vis'))!, texts.find((t) => t.data.startsWith('it'))!];
+          const range = document.createRange();
+          range.setStart(from < 3 ? vis : it, from < 3 ? vis.data.length - 3 + from : from - 3);
+          range.setEnd(to <= 3 ? vis : it, to <= 3 ? vis.data.length - 3 + to : to - 3);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        }, { from, to });
+        await page.keyboard.press('Backspace');
+        expect(await saved(page)).toEqual({ text, failures: [] });
+        expect(await fieldCount(page)).toBe(2);
+        // The citation stays in the field: its run holds no text the edit takes.
+        expect(await page.evaluate(() => {
+          const w = window as any;
+          const s = w.Docxodus.openTypedSession(w.editor.save());
+          try {
+            const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+            return ((s.raw.getXml(id) as string).match(/<w:footnoteReference\b/g) ?? []).length;
+          } finally { s.close(); }
+        })).toBe(1);
+        // A link left showing only its citation renders as no link.
+        if (shown === null) return;
+        expect(await page.evaluate(() => {
+          const w = window as any;
+          const s = w.Docxodus.openTypedSession(w.editor.save());
+          try {
+            const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:'))!;
+            const body = new DOMParser().parseFromString(s.renderBlock(id), 'text/html').body;
+            body.querySelectorAll('del').forEach((deleted) => deleted.remove());
+            const links = Array.from(body.querySelectorAll('a[href]:not(.footnote-ref)'));
+            return { hrefs: [...new Set(links.map((a) => a.getAttribute('href')))],
+              text: links.map((a) => a.textContent ?? '').join('').replace(/[\u200e\u200f]/g, '') };
+          } finally { s.close(); }
+        })).toEqual({ hrefs: ['#merged'], text: shown });
+      });
+    }
+
+    // A citation at the start or end of the display text renders beside the link, which the page shows whole, so the
+    // editor cannot tell the field stays when all of its text goes; the session keeps the address of a link it leaves.
+    for (const [where, beside] of [['start', ['separate', 2, 'after']], ['end', ['end', 2, 'before']]] as const) {
+      test(`all of the display text of a link with a note citation at its ${where}, deleted, leaves its address${suffix}`,
+        async ({ page }) => {
+          await open(page, mergedLink, tracked, 'apart', 0, beside);
+          expect(await page.evaluate(() => {
+            const block: HTMLElement = (window as any).block();
+            const links = Array.from(block.querySelectorAll('a[href]:not(.footnote-ref)'));
+            return { links: links.map((a) => [a.textContent!.replace(/[\u200e\u200f]/g, ''), a.querySelectorAll('[data-field="code"]').length]),
+              cited: links.some((a) => !!a.querySelector('a.footnote-ref')) || !block.querySelector('a.footnote-ref') };
+          })).toEqual({ links: [['Visit', 1]], cited: false });
+          await inDisplayText(page, 0, 'Visit'.length);
+          await page.keyboard.press('Backspace');
+          expect(await saved(page)).toEqual({ text: 'Lead #merged tail', failures: [] });
+          expect(await fieldCount(page)).toBe(2);
+        });
+    }
+
+    // The deletion commits without the block being rendered again when the next key edits the paragraph itself, as
+    // Enter does: the page puts the address back where the session kept it, so the split goes where the caret is.
+    for (const [where, beside] of [['start', ['separate', 2, 'after']], ['end', ['end', 2, 'before']]] as const) {
+      test(`Enter at the paragraph's end after all of the display text of a link with a note citation at its ${where} is deleted${suffix}`,
+        async ({ page }) => {
+          await open(page, mergedLink, tracked, 'apart', 0, beside);
+          await inDisplayText(page, 0, 'Visit'.length);
+          await page.keyboard.press('Backspace');
+          await page.keyboard.press('End');
+          await page.keyboard.press('Enter');
+          expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+          expect((await savedParagraphs(page)).map(({ text }) => text.trim())).toEqual(['Lead #merged tail', '']);
+        });
+    }
+
+    // A list item is not rendered again when its edit is saved: the page puts the address back there too, so text typed
+    // after the deletion is saved where it was typed.
+    test(`text typed in a list item after all of the display text of a link with a note citation is deleted${suffix}`,
+      async ({ page }) => {
+        await open(page, mergedLink, tracked, 'apart', 0, ['end', 2, 'before']);
+        await inDisplayText(page, 0);
+        await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+        await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
+          .toBe(true);
+        await inDisplayText(page, 0, 'Visit'.length);
+        await page.keyboard.press('Backspace');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await typeAtEnd(page, 'X');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        expect(await page.evaluate(() => {
+          const w = window as any;
+          const s = w.Docxodus.openTypedSession(w.editor.save());
+          try {
+            const item = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('li:body:'))!;
+            return { text: s.getAnchorInfo(item).visibleText as string, failures: w.failures };
+          } finally { s.close(); }
+        })).toEqual({ text: '1. Lead #merged tailX', failures: [] });
+      });
+
+    if (tracked) {
+      // Under tracking, display text deleted in two edits leaves the field after the first, which marks the text it took
+      // deleted in it; the second takes the rest, and the field keeps its address as one holding a note citation does.
+      test('Enter at the paragraph\'s end after a link\'s display text is deleted in two edits (tracked)', async ({ page }) => {
+        await open(page, mergedLink, true);
+        await inDisplayText(page, 0, 2);
+        await page.keyboard.press('Backspace');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await page.evaluate(() => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const walker = document.createTreeWalker(block.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+          let shown: Text | null = null;
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement!.closest('del')) shown = n as Text;
+          if (shown?.data !== 'sit') throw new Error(`display text left: ${shown?.data}`);
+          const range = document.createRange();
+          range.selectNodeContents(shown);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        });
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+        expect((await savedParagraphs(page)).map(({ text }) => text.trim())).toEqual(['Lead #merged tail', '']);
+      });
+    }
+
+    // Control: a link to the same target right after it is another field, not a piece of this one, also with a note
+    // citation between the two, so deleting all of this one's display text still takes its field whole, its address too.
+    for (const citation of [false, true]) {
+      test(`a link to the same target right after it${citation ? ', past a citation,' : ''} does not keep the address of a link whose text is deleted${suffix}`,
+        async ({ page }) => {
+          // The citation goes in at the start of the paragraph, then moves to just after the first link's end.
+          await open(page, mergedLink + field(code(' HYPERLINK "#merged" '), run('Next')), tracked, 'apart',
+            citation ? 0 : undefined, citation ? ['end', 2, 'after'] : undefined);
+          expect(await page.evaluate(() => {
+            const block: HTMLElement = (window as any).block();
+            const [first, second] = Array.from(block.querySelectorAll('a[href]:not(.footnote-ref)'));
+            const note = block.querySelector('a.footnote-ref');
+            return { pieces: block.querySelectorAll('[data-link-piece]').length,
+              between: !!note && !!(first.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING)
+                && !!(note.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) };
+          })).toEqual({ pieces: 0, between: citation });
+          await inDisplayText(page, 0, 'Visit'.length);
+          await page.keyboard.press('Backspace');
+          expect(await saved(page)).toEqual({ text: 'Lead Next tail', failures: [] });
+          expect(await fieldCount(page)).toBe(tracked ? 3 : 1);
+        });
+    }
+
+    // Chromium can put an equal copy in an element's place as it edits around it (issue #1887): the copy is the marker
+    // then, and the address is counted once.
+    test(`a code marker the browser replaced with a copy counts the address once${suffix}`, async ({ page }) => {
+      await open(page, mergedLink, tracked);
+      await inDisplayText(page, 2);
+      await page.evaluate(() => {
+        const marker: HTMLElement = (window as any).block().querySelector('[data-field="code"]');
+        marker.replaceWith(marker.cloneNode(true));
+      });
+      await page.keyboard.type('X');
+      expect(await saved(page)).toEqual({ text: 'Lead #mergedViXsit tail', failures: [] });
+      expect(await savedLink(page)).toEqual({ href: '#merged', text: 'ViXsit' });
+    });
+
     test(`a link that shows nothing, with text deleted beside it${suffix}`, async ({ page }) => {
       const empty = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), '');
       await open(page, empty, tracked);
@@ -700,9 +901,72 @@ test.describe('a link built from a merged address keeps its address', () => {
         // (The text kept before the selection ends in a space, so a tracked join adds none.)
         expect(text).toBe('Lead xt');
         expect(links.filter((link) => link.text)).toEqual([]);
+        // Untracked, no field is left: neither the link's nor the merged one in its code. (Tracked, they are marked deleted.)
+        if (!tracked) expect(await fieldCount(page)).toBe(0);
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
     }
+
+    // A selection from the paragraph before into a link the page shows in pieces, split around a note citation, ends
+    // within the first piece: the field keeps its other piece and the citation, so it keeps its address.
+    test(`a selection from the paragraph before into a link split around a note citation, deleted, leaves its address${suffix}`,
+      async ({ page }) => {
+        await openBlocks(page, [run('First'), `<w:p>${run('Lead ') + mergedLink + run(' tail')}</w:p>`],
+          tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {}, { in: 'Visit', at: 'Lead #mergedVi'.length });
+        await page.evaluate(() => {
+          const [first, second] = (window as any).blocks() as HTMLElement[];
+          const pieces = second.querySelectorAll('a[data-link-piece]').length;
+          if (pieces !== 2) throw new Error(`the link is in ${pieces} pieces`);
+          first.focus();
+          const walker = document.createTreeWalker(second.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+          let shown = walker.nextNode() as Text;
+          while (!shown.data.includes('Vi')) shown = walker.nextNode() as Text;
+          const range = document.createRange();
+          range.setStart(document.createTreeWalker(first, NodeFilter.SHOW_TEXT).nextNode()!, 2);
+          range.setEnd(shown, shown.data.indexOf('Vi') + 2);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        });
+        await page.keyboard.press('Delete');
+        const { text, links } = joined(await savedParagraphs(page), tracked);
+        expect(text).toBe(joinOf('Fi', '#mergedsit tail', tracked));
+        expect(links).toEqual([{ href: '#merged', text: 'sit' }]);
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+      });
+
+    // A word deletion that takes the link's markers leaves them off the page until the paragraph is saved. Extending the
+    // selection into the paragraph before, as a Shift+click does, saves nothing, so a deletion of that selection reads
+    // the markers' place first: it takes the display text selected, and the address stays.
+    test(`a selection extended into the paragraph before after a word deletion took the markers, deleted, takes the text selected${suffix}`,
+      async ({ page }) => {
+        await openBlocks(page, [run('First'), `<w:p>${run('Lead') + mergedLink + run(' tail')}</w:p>`],
+          tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {});
+        await page.evaluate(() => {
+          const second: HTMLElement = (window as any).blocks()[1];
+          second.focus();
+          const walker = document.createTreeWalker(second.querySelector('a[href]')!, NodeFilter.SHOW_TEXT);
+          let shown = walker.nextNode() as Text;
+          while (!shown.data.includes('Visit')) shown = walker.nextNode() as Text;
+          window.getSelection()!.collapse(shown, shown.data.indexOf('Visit') + 3);
+        });
+        await page.keyboard.press('Control+Backspace');
+        // The deletion took the markers with the text before them; the selection then runs from just after the "i" of the
+        // display text left back into the paragraph before, its focus still in this paragraph.
+        expect(await page.evaluate(() => {
+          const w = window as any;
+          const [first, second] = w.blocks() as HTMLElement[];
+          const walker = document.createTreeWalker(second, NodeFilter.SHOW_TEXT);
+          let shown = walker.nextNode() as Text;
+          while (!shown.data.startsWith('it')) shown = walker.nextNode() as Text;
+          window.getSelection()!.setBaseAndExtent(shown, 1, document.createTreeWalker(first, NodeFilter.SHOW_TEXT).nextNode()!, 2);
+          return { markers: second.querySelectorAll('[data-field="code"]').length, focused: document.activeElement === second };
+        })).toEqual({ markers: 0, focused: true });
+        await page.keyboard.press('Delete');
+        const { text, links } = joined(await savedParagraphs(page), tracked);
+        expect(text).toBe(joinOf('Fi', '#mergedt tail', tracked));
+        expect(links).toEqual([{ href: '#merged', text: 't' }]);
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+      });
 
     // Text typed between two markers shows in the link, so it goes into the display text, at its start. Before the only
     // marker, the caret is at the link's start, where the browser types outside the link: the text goes before it, where
@@ -2482,11 +2746,13 @@ for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', '']
   });
 }
 
-// A document of several blocks: the blank document's paragraph holding the first, the others after it.
-async function openBlocks(page: Page, blocks: string[], options: Record<string, unknown> = {}) {
+// A document of several blocks: the blank document's paragraph holding the first, the others after it. With `note`, a
+// footnote is cited at `at` in the paragraph whose text holds `in`.
+async function openBlocks(page: Page, blocks: string[], options: Record<string, unknown> = {},
+  note?: { in: string, at: number }) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  await page.evaluate(({ blocks, options }) => {
+  await page.evaluate(({ blocks, options, note }) => {
     const w = window as any;
     const D = w.Docxodus;
     const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
@@ -2498,6 +2764,11 @@ async function openBlocks(page: Page, blocks: string[], options: Record<string, 
       if (!edit.success) throw new Error(JSON.stringify(edit));
     }
     if (!s.raw.replaceXml(anchor, `${start}${blocks[0]}</w:p>`).success) throw new Error('replace');
+    if (note) {
+      const id = Object.keys(s.project().anchorIndex)
+        .find((a) => a.startsWith('p:') && (s.getAnchorInfo(a).visibleText as string).includes(note.in))!;
+      if (!s.insertFootnote(id, note.at, 'A note.').success) throw new Error('insertFootnote');
+    }
     const bytes = s.save();
     s.close();
     const container = document.createElement('div');
@@ -2506,7 +2777,7 @@ async function openBlocks(page: Page, blocks: string[], options: Record<string, 
     w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e), ...options });
     w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
     w.block = () => w.blocks()[0];
-  }, { blocks, options });
+  }, { blocks, options, note });
 }
 
 /** The text each paragraph shows on the page, once committed, and the text each shows when the saved document is
