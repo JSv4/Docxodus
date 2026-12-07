@@ -201,11 +201,12 @@ const budgetsKiB = {
   // redrawn with the page) adds 22/24/21: 169.279/169.359/148.154 KiB, and its sixth (a link holding a picture kept from
   // a drag) 16/10/8: 169.295/169.369/148.162 KiB, and its seventh (a picture removal refused where the session bridge
   // cannot undo a step, a find-bar replacement keeping its focus through a page redraw) 78/76/77: 169.371/169.443/148.237
-  // KiB. Raised the same way.
+  // KiB, and its eighth (typing in another paragraph saved before a page redraw, replaceAll finding its matches again
+  // after one) 87/87/85: 169.456/169.528/148.320 KiB. Raised the same way.
   // The editor's field follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's
-  // caret break, a typed space after a field, hidden text kept off the page in every block) add 625/634/633 gzip
-  // bytes: 169.981/170.063/148.855 KiB. Raised the same way.
-  'embed.bundle.js': 170.1,
+  // caret break, a typed space after a field, hidden text kept off the page in every block) add 626/628/635 gzip
+  // bytes: 170.067/170.142/148.940 KiB. Raised the same way.
+  'embed.bundle.js': 170.2,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
