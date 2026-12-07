@@ -64,13 +64,13 @@ public sealed class McpCompareFrontDoorTests
         }
     }
 
-    /// <summary>Identical packages take the front door's exact no-op: the stored redline is the input
-    /// itself, byte for byte, as <see cref="DocxCompare.Compare"/> returns it.</summary>
+    /// <summary>Identical packages with nothing to accept take the front door's exact no-op: the stored
+    /// redline is the input itself, byte for byte, as <see cref="DocxCompare.Compare"/> returns it.</summary>
     [Fact]
-    public void TwoWayCompare_OfIdenticalPackages_WritesTheFrontDoorsExactClone()
+    public void TwoWayCompare_OfIdenticalCleanPackages_WritesTheFrontDoorsExactClone()
     {
         using var workspace = new Workspace();
-        var bytes = Baseline().DocumentByteArray;
+        var bytes = Ir.IrTestDocuments.FromBodyXml("<w:p><w:r><w:t>Clean text.</w:t></w:r></w:p>").DocumentByteArray;
         workspace.Write("baseline.docx", bytes);
         workspace.Write("same.docx", bytes);
 
@@ -79,6 +79,33 @@ public sealed class McpCompareFrontDoorTests
 
         Assert.Equal(bytes, workspace.Read("mcp.docx").DocumentByteArray);
         using var summary = JsonDocument.Parse(response);
+        Assert.Equal(0, summary.RootElement.GetProperty("revisions").GetProperty("total").GetInt32());
+    }
+
+    /// <summary>Identical packages that carry pending changes are compared as accepted, as any other
+    /// pair is (issue #1894): no earlier reviewer's markup is stored, and no revision is reported.</summary>
+    [Fact]
+    public void Compare_OfIdenticalRevisionBearingPackages_StoresTheAcceptedView()
+    {
+        using var workspace = new Workspace();
+        var bytes = Baseline().DocumentByteArray;
+        workspace.Write("baseline.docx", bytes);
+        workspace.Write("same.docx", bytes);
+        workspace.Write("again.docx", bytes);
+        var accepted = AllScopesText(AcceptAll(Baseline()));
+
+        var twoWay = workspace.Call("docxodus_compare",
+            """{"baselinePath":"baseline.docx","revisedPath":"same.docx","outputPath":"mcp.docx"}""");
+        workspace.Call("docxodus_compare",
+            """{"baselinePath":"baseline.docx","mode":"fan_out","revisedPaths":["same.docx","again.docx"],"outputPaths":["fan-same.docx","fan-again.docx"]}""");
+
+        foreach (var output in new[] { "mcp.docx", "fan-same.docx", "fan-again.docx" })
+        {
+            var stored = workspace.Read(output);
+            Assert.Empty(RevisionAuthorsAllScopes(stored));
+            Assert.Equal(accepted, AllScopesText(stored));
+        }
+        using var summary = JsonDocument.Parse(twoWay);
         Assert.Equal(0, summary.RootElement.GetProperty("revisions").GetProperty("total").GetInt32());
     }
 

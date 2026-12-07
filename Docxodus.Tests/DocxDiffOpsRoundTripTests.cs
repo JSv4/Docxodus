@@ -189,6 +189,55 @@ public class DocxDiffOpsRoundTripTests
         Assert.True(results[2].TryGetProperty("revisions", out _));
     }
 
+    /// <summary>A pending insertion in the body, and a header part that is not well-formed XML. Opening
+    /// the package and finding the body's revision both succeed; accepting it fails on the header.</summary>
+    private static byte[] RevisionBesideAnUnreadableHeader()
+    {
+        var doc = Ir.IrTestDocuments.FromBodyXml(
+            "<w:p><w:r><w:t xml:space=\"preserve\">Pending </w:t></w:r>"
+            + "<w:ins w:id=\"1\" w:author=\"Counsel\"><w:r><w:t>insertion</w:t></w:r></w:ins></w:p>");
+        using var ms = new MemoryStream();
+        ms.Write(doc.DocumentByteArray);
+        using (var w = WordprocessingDocument.Open(ms, true))
+        {
+            using var header = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
+                "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p>"));
+            w.MainDocumentPart!.AddNewPart<HeaderPart>().FeedData(header);
+        }
+        return ms.ToArray();
+    }
+
+    /// <summary>A candidate whose redline fails after the comparison started writing it must cost only
+    /// that candidate: the batch stays valid JSON, and the other candidates keep their redlines. Through
+    /// the front door, byte-identical inputs that carry pending changes are accepted while the redline is
+    /// written (issue #1894), so they reach this failure too.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CompareBatch_ARedlineThatFailsPartWayIsThatCandidatesErrorAlone(bool identical)
+    {
+        var broken = RevisionBesideAnUnreadableHeader();
+        var clean = Ir.IrTestDocuments.FromBodyXml("<w:p><w:r><w:t>Clean text.</w:t></w:r></w:p>").DocumentByteArray;
+        var baseline = identical ? broken : clean;
+        var candidatesJson = System.Text.Json.JsonSerializer.Serialize(new[]
+        {
+            new { name = "broken", docB64 = Convert.ToBase64String(broken) },
+            new { name = "clean", docB64 = Convert.ToBase64String(clean) },
+        });
+
+        var results = System.Text.Json.JsonDocument
+            .Parse(DocxDiffOps.CompareBatchFrontDoorJson(baseline, candidatesJson, new DocxDiffSettings(), "[\"redline\"]"))
+            .RootElement.GetProperty("results").EnumerateArray().ToList();
+
+        Assert.Contains("XmlException", results[0].GetProperty("error").GetString());
+        Assert.False(results[0].TryGetProperty("redlineB64", out _));
+        // With a broken baseline every comparison fails; with a clean one, the clean candidate is its exact clone.
+        if (identical)
+            Assert.True(results[1].TryGetProperty("error", out _));
+        else
+            Assert.Equal(clean, Convert.FromBase64String(results[1].GetProperty("redlineB64").GetString()!));
+    }
+
     [Fact]
     public void CompareBatch_RejectsACandidateWithoutBytesRatherThanSkippingIt()
     {

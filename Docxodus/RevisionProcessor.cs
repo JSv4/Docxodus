@@ -3323,6 +3323,20 @@ namespace Docxodus
             }
         }
 
+        /// <summary>
+        /// Whether <see cref="AcceptRevisions(WmlDocument)"/> has anything to resolve in
+        /// <paramref name="document"/>: a tracked revision in a part <see cref="HasTrackedRevisions(WordprocessingDocument)"/>
+        /// reads, or a formatting change in the style definitions, which the accept also removes.
+        /// </summary>
+        internal static bool HasRevisionsToAccept(WmlDocument document)
+        {
+            using var streamDoc = new OpenXmlMemoryStreamDocument(document);
+            using var wdoc = streamDoc.GetMeasuredWordprocessingDocument();
+            return HasTrackedRevisions(wdoc) ||
+                wdoc.MainDocumentPart?.StyleDefinitionsPart is { } styles &&
+                styles.GetXDocument().Descendants().Any(e => e.Name == W.pPrChange || e.Name == W.rPrChange);
+        }
+
         public static bool HasTrackedRevisions(WordprocessingDocument doc)
         {
             if (PartHasTrackedRevisions(doc.MainDocumentPart!))

@@ -637,8 +637,9 @@ generated revisions by author; the written file is a plain DOCX an agent then op
 
 Two-way and fan-out comparisons go through the `DocxCompare` front door (issue #1006), the same
 policy as the `redline` CLI and the browser's `compareDocuments`: each input's own pending tracked
-changes are accepted before comparing, as Word's Compare does, and identical packages return the
-baseline unchanged. The raw engine already compares the accepted view of the body, but it copies
+changes are accepted before comparing, as Word's Compare does. Identical packages follow the same
+rule (issue #1894): with pending changes they return the accepted view, without them the baseline
+unchanged. The raw engine already compares the accepted view of the body, but it copies
 carried-over parts (headers, footers, unchanged notes) verbatim, so their pending markup used to leak
 into the redline under its original authors. N-way consolidate takes the same policy through
 `DocxCompare.Consolidate`'s settings helper (issue #1020): the baseline and every reviewer copy are
