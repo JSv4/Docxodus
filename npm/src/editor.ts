@@ -1405,6 +1405,11 @@ function pasteFieldsAsShown(ev: InputEvent): void {
   document.execCommand("insertText", false, data.getData("text/plain"));
 }
 
+/** Whether `bridge` can make one undo step of several edits, and undo a step: telling which picture an edit removed tries
+ *  each candidate in a step of its own and undoes it (issue #1906), so a bridge that cannot would keep every one tried. */
+const undoesSteps = (bridge: DocxEditorExports["DocxSessionBridge"]): boolean =>
+  !!(bridge.BeginTransaction && bridge.CommitTransaction && bridge.RollbackTransaction);
+
 /** A selection holding a field atom or a picture is not dragged (issues #1886, #1906). The browser would drop the atom
  *  as the text it shows, a copy that is no field, and the field would be left where it was or rewritten as text. It
  *  would drop a picture as a copy the session never receives, while the picture's removal from where it was is saved.
@@ -4400,7 +4405,7 @@ export class DocxEditor {
     // offsets still hold after them. A refusal is reported once the step is rolled back, so the host never sees the
     // pictures removed before it.
     const bridge = this.exports.DocxSessionBridge;
-    const tx = bridge.BeginTransaction?.(this.handle);
+    const tx = undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
     const outer = this.heldFailures;
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
@@ -4437,7 +4442,7 @@ export class DocxEditor {
     const bridge = this.exports.DocxSessionBridge;
     let images: ImageOccurrence[] = [];
     try {
-      if (bridge.ListImages && bridge.RemoveImage && bridge.BeginTransaction) {
+      if (bridge.ListImages && bridge.RemoveImage && undoesSteps(bridge)) {
         images = JSON.parse(bridge.ListImages(this.handle, ProjectionScopes.All));
       }
     } catch { /* none told */ }
@@ -4489,7 +4494,7 @@ export class DocxEditor {
         if (fits && candidates.length === 1) {
           bridge.CommitTransaction!(attempt);
           made = tried;
-        } else bridge.RollbackTransaction?.(attempt);
+        } else bridge.RollbackTransaction!(attempt);
         if (fits) fit.push(image);
         else if (!tried.success) refusal = tried.error;
       }
@@ -6804,7 +6809,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return false;
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
+    const fresh = this.swapBlock(block, unid, res.modified?.[0], options.focus !== false);
     if (fresh && options.focus !== false) selectRange(fresh, span.start, replacement.length);
     return true;
   }
@@ -6988,13 +6993,15 @@ export class DocxEditor {
   }
 
   /** Re-render one block from the live session by EditResult ref, swapping it in place. */
-  private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef): HTMLElement | null {
+  private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;
     if (!anchorId) return null;
     const fresh = this.renderInto(anchorId);
-    if (fresh && this.remountSplitParagraph(oldEl, fresh)) {
+    if (fresh && this.remountSplitParagraph(oldEl, fresh, focus ? oldEl : null)) {
+      // Unfocused, the block is still the one edited (`replaceAll` follows it), not the one the caret was in.
+      if (!focus) this.activeBlock = this.editableList().find((block) => block.getAttribute("data-anchor") === newUnid) ?? null;
       this.options.onEdit?.({ anchorId, unid: newUnid });
       return this.activeBlock;
     }

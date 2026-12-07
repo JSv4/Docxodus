@@ -14,11 +14,12 @@ const PICTURE = Array.from(fs.readFileSync(path.join(
 /** How the paragraph is built besides its pictures: the first picture as VML (`w:pict`), each picture a link to its own
  *  page, the paragraph a list item, the pictures floating, or only the first, placed on the page; the first picture
  *  inserted before the author's tracking, so it is no part of their insertion; and, for the pictures in the order they
- *  are inserted (the last offset first), their widths in points, text alternative and title. */
+ *  are inserted (the last offset first), their widths in points, text alternative and title; and the session bridge
+ *  methods the host leaves out. */
 interface Shape {
   vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean; untrackedFirst?: boolean;
   splitByDeletedBreak?: { theirs: boolean };
-  widths?: readonly number[]; altText?: string; titles?: readonly string[];
+  widths?: readonly number[]; altText?: string; titles?: readonly string[]; bridgeWithout?: readonly string[];
 }
 
 const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
@@ -138,7 +139,11 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
     w.failures = [];
     // How many pictures the page shows when the editor reports a failure: it has put the paragraph back by then.
     w.shownWhenTold = [];
-    w.editor = D.DocxEditor.open(container, bytes, D, {
+    const bridge = Object.create(D.DocxSessionBridge);
+    for (const name of shape.bridgeWithout ?? []) bridge[name] = undefined;
+    const exports = Object.create(D);
+    exports.DocxSessionBridge = bridge;
+    w.editor = D.DocxEditor.open(container, bytes, exports, {
       onEditFailed: (e: unknown) => {
         w.failures.push(e);
         w.shownWhenTold.push(container.querySelectorAll('[data-anchor] img:not(del img)').length);
@@ -531,6 +536,19 @@ test('a drag of a link holding a picture is not started; one of text beside it i
   expect(prevented).toEqual({ link: true, beside: false });
 });
 
+// Review of issue #1906: telling which picture the key took tries each in an undo step of its own and undoes it, so a host
+// bridge that cannot undo a step (no rollback or commit) would keep every picture tried. Such an edit is refused.
+for (const missing of ['RollbackTransaction', 'CommitTransaction']) {
+  test(`with no ${missing} in the host's bridge, Backspace after one of two pictures alike keeps both and is reported`, async ({ page }) => {
+    await openWithPictures(page, 'Lead  tail', [5, 5], {}, undefined, { bridgeWithout: [missing] });
+    await caretBeside(page, 0, 'after');
+    await page.keyboard.press('Backspace');
+
+    expect(await saved(page)).toMatchObject({ content: 'Lead [Picture 1][Picture 2] tail',
+      failures: [expect.objectContaining({ code: 'image_not_found' })] });
+  });
+}
+
 // Review of issue #1906: the page view moves a floating picture placed on the page out of its paragraph, into the page.
 // A paragraph drawn again alone after an edit would also draw the picture in it, so the page shows it once.
 const drawnPictures = (page: Page) => page.evaluate(() => (window as any).container.querySelectorAll('img').length);
@@ -562,6 +580,22 @@ test('in page view, Enter and Backspace in a paragraph with a picture placed on 
 
   // The join puts a space between `ab` and `cd`, as it does with no picture (`MergeParagraphs`).
   expect(await saved(page)).toMatchObject({ content: '[Picture 1]ab cd', failures: [] });
+});
+
+// Replacements made from a find bar (`focus: false`) leave the keyboard there, also when the page is redrawn with the
+// paragraph, and each goes on in the paragraph redrawn.
+test('in page view, replacing all from the find bar in a paragraph with a picture placed on the page keeps the find bar focused', async ({ page }) => {
+  await openWithPictures(page, 'ab cd cd', [0], { paginated: true }, undefined, { placedFirst: true });
+  const done = await page.evaluate(() => {
+    const w = window as any;
+    const bar = document.body.appendChild(document.createElement('input'));
+    bar.focus();
+    const replaced = w.editor.replaceAll('cd', 'XY', { focus: false });
+    return { replaced, focused: document.activeElement === bar };
+  });
+  expect(done).toEqual({ replaced: 2, focused: true });
+  expect(await drawnPictures(page)).toBe(1);
+  expect(await saved(page)).toMatchObject({ content: '[Picture 1]ab XY XY', failures: [] });
 });
 
 test('in page view, Backspace takes an inline picture beside one placed on the page, which stays', async ({ page }) => {
@@ -607,7 +641,7 @@ for (const spans of [1, 2]) {
   test(`a refused edit of ${spans} span${spans > 1 ? 's' : ''} that took a picture is reported once the picture is back`, async ({ page }) => {
     await page.goto('/test-harness.html');
     await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-    await page.evaluate(({ png }) => {
+    await page.evaluate(({ png, spans }) => {
       const w = window as any;
       const D = w.Docxodus;
       const s = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
@@ -621,9 +655,11 @@ for (const spans of [1, 2]) {
       if (!inserted.success) throw new Error(JSON.stringify(inserted));
       const bytes = s.save();
       s.close();
-      // The session refuses the text, as it would text it cannot place.
+      // The session refuses the last span of the text, as it would text it cannot place; an earlier one it takes.
       const bridge = Object.create(D.DocxSessionBridge);
-      bridge.ReplaceTextAtSpan = () => JSON.stringify({ success: false, error: { code: 'refused_for_test', message: 'Refused for the test' } });
+      let spansTold = 0;
+      bridge.ReplaceTextAtSpan = (...args: unknown[]) => ++spansTold < spans ? D.DocxSessionBridge.ReplaceTextAtSpan(...args)
+        : JSON.stringify({ success: false, error: { code: 'refused_for_test', message: 'Refused for the test' } });
       const exports = Object.create(D);
       exports.DocxSessionBridge = bridge;
       const container = document.createElement('div');
@@ -634,13 +670,16 @@ for (const spans of [1, 2]) {
         onEditFailed: (e: { code?: string }) => {
           const check = D.openTypedSession(w.editor.save());
           try {
-            w.seen.push({ code: e.code, pictures: check.listImages().length,
+            const xml: string = check.raw.getXml(Object.keys(check.project().anchorIndex).find((a) => a.startsWith('p:'))!);
+            const text = Array.from(new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS(
+              'http://schemas.openxmlformats.org/wordprocessingml/2006/main', 't')).map((t) => t.textContent).join('');
+            w.seen.push({ code: e.code, pictures: check.listImages().length, text,
               shown: container.querySelectorAll('[data-anchor] img').length });
           } finally { check.close(); }
         },
       });
       w.block = () => container.querySelector('[data-anchor][contenteditable="true"]');
-    }, { png: PICTURE });
+    }, { png: PICTURE, spans });
     await caretBeside(page, 0, 'after');
     await page.keyboard.press('Backspace');
     await page.keyboard.type('x');
@@ -657,7 +696,7 @@ for (const spans of [1, 2]) {
     }
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
-    expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, shown: 1 }]);
+    expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, text: 'Lead 1 tail', shown: 1 }]);
   });
 }
 
