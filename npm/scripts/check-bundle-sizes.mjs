@@ -208,8 +208,9 @@ const budgetsKiB = {
   // bytes: 170.067/170.142/148.940 KiB. Raised the same way. Its review round (each editor's field texts let go when it
   // closes, fields kept when the ribbon moves a document it opens into its surface) adds 105/102/83: 170.170/170.241/
   // 149.021 KiB. Raised the same way. Its next review round (a picture between two texts of one run, the side of two
-  // pictures a space apart told by the one the typed text touches) adds 37/36/33: 170.207/170.277/149.054 KiB, which
-  // embed still fits with 0.09 KiB to spare; IIFE and editor are raised the same way.
+  // pictures a space apart told by the one the typed text touches, a pasted U+00A0 noted from `beforeinput`) adds
+  // 35/38/46: 170.205/170.279/149.066 KiB, which embed still fits with 0.09 KiB to spare; IIFE and editor are raised the
+  // same way.
   'embed.bundle.js': 170.3,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
