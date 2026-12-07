@@ -205,7 +205,9 @@ const budgetsKiB = {
   // after one) 87/87/85: 169.456/169.528/148.320 KiB. Raised the same way.
   // The editor's field follow-ups (#1898: the side of a picture or an empty field told to the session, Shift+Enter's
   // caret break, a typed space after a field, hidden text kept off the page in every block) add 626/628/635 gzip
-  // bytes: 170.067/170.142/148.940 KiB. Raised the same way.
+  // bytes: 170.067/170.142/148.940 KiB. Raised the same way. Its review round (each editor's field texts let go when it
+  // closes, fields kept when the ribbon moves a document it opens into its surface) adds 105/102/83: 170.170/170.241/
+  // 149.021 KiB. Raised the same way.
   // A link built from a merged address edited in place (#1899: its hidden code markers kept through any edit that takes
   // them, Backspace, Delete and Enter acting past them, a selection across paragraphs replaced around them or taking the
   // field whole, an IME composition beside them) adds 826/815/832 gzip bytes: 170.874/170.938/149.753 KiB. Raised the

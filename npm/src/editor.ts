@@ -22,7 +22,7 @@ import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
 import { HeaderFooterRegion } from "./editor-headerfooter.js";
-import { countedText, keepCountedText, keepCountedTextIn } from "./field-text.js";
+import { countedText, FieldTexts } from "./field-text.js";
 import type { BandWhich } from "./editor-headerfooter.js";
 import { CommentGutter, COMMENT_GUTTER_CSS } from "./editor-comments.js";
 import type { CommentTarget } from "./editor-comments.js";
@@ -1300,7 +1300,7 @@ function eachClonedElement(range: Range, clone: ParentNode,
 
 /** Attributes that hold text the page does not show, or a key to it: a field's counted text, its hidden code text
  *  included (a merged address, a nested result), which a field the editor has not adopted still holds, the key an
- *  adopted one holds instead (see `keepCountedText`), and a heading's whole text, which a running STYLEREF reads. They
+ *  adopted one holds instead (see `FieldTexts`), and a heading's whole text, which a running STYLEREF reads. They
  *  stay out of the clipboard (issue #1886): an editor receiving the HTML that keeps `data-*` attributes would get the
  *  hidden merge values, or the part of a heading the selection left out. */
 const HIDDEN_TEXT_ATTRIBUTES = ["data-field-cached", "data-field-text", "data-styleref-text"] as const;
@@ -1376,10 +1376,10 @@ function atomText(node: Node): string | null {
 /** The text a field counts for: the cached result the session holds, else what it shows. */
 const fieldText = countedText;
 
-/** Freeze a field's rendered result as its cached text (once), off the DOM, and keep the caret out of it. */
-function adoptFields(block: HTMLElement): void {
+/** Freeze a field's rendered result as its cached text (once), off the DOM in `fieldTexts`, and keep the caret out of it. */
+function adoptFields(block: HTMLElement, fieldTexts: FieldTexts): void {
   for (const field of Array.from(block.querySelectorAll<HTMLElement>("[data-field]"))) {
-    keepCountedText(field);
+    fieldTexts.keep(field);
     field.setAttribute("contenteditable", "false");
     // Right after an empty non-editable box, as a link's code marker is (issue #1899), the browser composed an IME's
     // first text twice; after one holding an element, even an empty one, it composes as anywhere else.
@@ -2317,13 +2317,16 @@ export class DocxEditor {
     }
   }
 
+  /** The counted text of this editor's field markers, off the DOM (issue #1898). */
+  private readonly fieldTexts = new FieldTexts();
+
   /** Every field marker that lands in the container, in a block the editor wires or not (a read-only editor's, a header or
    *  footer a page shows, a move's source), keeps its counted text off the DOM from the first task it is there (issue
    *  #1898). A copy, which is an event, comes after that. */
   private readonly fieldTextKeeper = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
     for (const record of records) {
       for (const node of record.type === "attributes" ? [record.target] : Array.from(record.addedNodes)) {
-        if (node.nodeType === 1) keepCountedTextIn(node as Element);
+        if (node.nodeType === 1) this.fieldTexts.keepIn(node as Element);
       }
     }
   });
@@ -2881,6 +2884,7 @@ export class DocxEditor {
     this.region?.detachPages();
     this.viewport.dispose();
     this.fieldTextKeeper?.disconnect();
+    this.fieldTexts.release();
     this.exports.DocxSessionBridge.CloseSession(this.handle);
   }
 
@@ -2916,8 +2920,10 @@ export class DocxEditor {
     previous.removeEventListener("copy", this.onCopy);
     previous.removeEventListener("cut", this.onCut);
     previous.removeEventListener("paste", this.onPasteOverBlocks);
+    // Disconnecting drops the records of what landed in the old container this task, so what moves is kept here.
     this.fieldTextKeeper?.disconnect();
     container.replaceChildren(...Array.from(previous.childNodes));
+    this.fieldTexts.keepIn(container);
     this.container = container;
     this.fieldTextKeeper?.observe(container, FIELD_TEXT_KEEPER_SCOPE);
     container.addEventListener("copy", this.onCopy);
@@ -3724,6 +3730,7 @@ export class DocxEditor {
           this.options.onStoryChange?.(which);
         },
         parseEdit: (json) => this.parseEdit(json),
+        keepFieldText: this.fieldTexts.keep,
       },
     );
   }
@@ -3904,7 +3911,7 @@ export class DocxEditor {
     if (noteNumber) this.noteNumbers.set(el, noteNumber.cloneNode(true) as HTMLElement);
     // Page-number fields are atomic, and remember their cached result so per-page substitution
     // in the page view never shifts the offset space (see `fieldText`).
-    adoptFields(el);
+    adoptFields(el, this.fieldTexts);
     for (const type of ["click", "auxclick"]) el.addEventListener(type, stopFieldLink, true);
     this.placeholderSpaceToBreak(el);
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
@@ -7414,7 +7421,7 @@ export class DocxEditor {
       const leaf = freshRoot.hasAttribute("data-anchor");
       // A live field keeps its counted text off the DOM, under a key equal texts share: take the render's the same way,
       // so an unchanged field is no difference.
-      freshRoot.querySelectorAll<HTMLElement>("[data-field]").forEach(keepCountedText);
+      freshRoot.querySelectorAll<HTMLElement>("[data-field]").forEach(this.fieldTexts.keep);
       const imagePairs = imageOnlyDelta(leaf ? oldNodes[oi] : oldWrapper, freshRoot);
       if (imagePairs) {
         for (const [live, next] of imagePairs) patchImageAttributes(live, next);

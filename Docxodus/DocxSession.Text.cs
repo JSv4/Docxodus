@@ -602,9 +602,11 @@ public sealed partial class DocxSession
             }
             if (!ReferenceEquals(beside.After, after) || !ReferenceEquals(beside.Before, before))
             {
-                // A run reached this way was not stepped to out of a field, so it may be extended.
-                (after, before) = beside;
+                // A run reached this way was not stepped to out of a field, so it may be extended. At a link's edge the
+                // text still goes outside the link, as it does at the edge of the link's text.
                 (afterBeforeFieldStep, beforeBeforeFieldStep) = beside;
+                after = beside.After is { } last ? StepOutOfContainersAtEnd(last, element) : null;
+                before = beside.Before is { } first ? StepOutOfContainersAtStart(first, element) : null;
             }
         }
 
@@ -747,17 +749,15 @@ public sealed partial class DocxSession
         var first = forward ? content[0] : content[^1];
         var last = forward ? content[^1] : content[0];
         // Accepting a native move deletes everything between its source range markers, even
-        // plain text outside w:moveFrom. Stay outside that range, as for a move destination.
-        if (side == DeletedTextSide.Before && first.Name == W.moveFrom)
+        // plain text or a picture outside w:moveFrom. Stay outside that range, as for a move destination.
+        if (side == DeletedTextSide.Before)
         {
-            var start = PastMoveRangeMarker(first, forward: false);
-            if (ReferenceEquals(start, first)) return null;
+            if (OutsideMoveSourceRange(first, forward: false) is not { } start) return null;
             first = start;
         }
-        if (side == DeletedTextSide.After && last.Name == W.moveFrom)
+        if (side == DeletedTextSide.After)
         {
-            var end = PastMoveRangeMarker(last, forward: true);
-            if (ReferenceEquals(end, last)) return null;
+            if (OutsideMoveSourceRange(last, forward: true) is not { } end) return null;
             last = end;
         }
         // Already adjacent on the requested side: keep the run anchor, which an untracked
@@ -774,10 +774,30 @@ public sealed partial class DocxSession
     private static bool IsRemovedText(XElement e) => e.Name == W.del || e.Name == W.moveFrom;
 
     /// <summary>
+    /// <paramref name="edge"/>, content taking no room, when no move's source range is open just past it
+    /// (<paramref name="forward"/>: after it); else that range's marker just past it, across range markers only; else
+    /// null, the range going on past this paragraph's content. The range is open when <paramref name="edge"/> is moved
+    /// text, or the nearest source marker or moved text behind it is not a range closed there.
+    /// </summary>
+    private static XElement? OutsideMoveSourceRange(XElement edge, bool forward)
+    {
+        var closes = forward ? W.moveFromRangeEnd : W.moveFromRangeStart;
+        var behind = forward ? edge.ElementsBeforeSelf().Reverse() : edge.ElementsAfterSelf();
+        var nearest = behind.FirstOrDefault(e => e.Name == W.moveFrom || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd);
+        if (edge.Name != W.moveFrom && (nearest is null || nearest.Name == closes)) return edge;
+        foreach (var e in forward ? edge.ElementsAfterSelf() : edge.ElementsBeforeSelf().Reverse())
+        {
+            if (e.Name == closes) return e;
+            if (!IsInlineMarker(e)) break;
+        }
+        return null;
+    }
+
+    /// <summary>
     /// Whether <paramref name="e"/>, a paragraph's child, takes no room in the offsets and shows nothing an insertion's
     /// side passes (<see cref="BesideContentTakingNoRoom"/>): removed text, or a run (or a tracked insertion or simple
-    /// field of runs) holding only pictures and a field's characters and code. A note or comment reference shows its
-    /// mark, and a content control, math or a move destination's range marker is not passed either.
+    /// field of runs) holding only pictures, empty text and a field's characters and code. A note or comment reference
+    /// shows its mark, and a content control, math or a move destination's range marker is not passed either.
     /// </summary>
     private static bool TakesNoRoom(XElement e) => IsRemovedText(e)
         || (e.Name == W.r ? e.Elements().All(TakesNoRoomInARun)
@@ -785,7 +805,8 @@ public sealed partial class DocxSession
                 && e.Elements().All(c => c.Name == W.rPr || c.Name == W.fldData || IsInlineMarker(c) || (c.Name == W.r && TakesNoRoom(c))));
 
     private static bool TakesNoRoomInARun(XElement c) => c.Name == W.rPr || IsPicture(c) || c.Name == W.fldChar
-        || c.Name == W.instrText || c.Name == W.delInstrText || c.Name == W.lastRenderedPageBreak;
+        || c.Name == W.instrText || c.Name == W.delInstrText || c.Name == W.lastRenderedPageBreak
+        || (c.Name == W.t && c.Value.Length == 0);
 
     /// <summary>
     /// The text in the first of <paramref name="after"/>'s following siblings that does not take no room, when that sibling

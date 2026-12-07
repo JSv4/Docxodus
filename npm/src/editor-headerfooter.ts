@@ -27,7 +27,6 @@
  * page 1 with no footer.
  */
 
-import { keepCountedText } from "./field-text.js";
 import { formatPageNumber } from "./page-number-format.js";
 import type { HeaderFooterKind, NumberFormat } from "./types.js";
 
@@ -66,6 +65,8 @@ export interface HeaderFooterRegionCallbacks {
   /** Read a mutation's result JSON the way body edits are read (DocxEditor.parseEdit), so a
    *  refusal reaches the host's `onEditFailed` instead of being dropped here. */
   parseEdit: (json: string) => { success: boolean };
+  /** Take a field marker's counted text off the DOM, into the editor's keeping (issue #1898). */
+  keepFieldText: (field: HTMLElement) => void;
 }
 
 interface HeaderFooterRefLite {
@@ -604,7 +605,7 @@ export class HeaderFooterRegion {
       if (kind !== "PAGE" && kind !== "NUMPAGES") continue;
       // Keep the session's cached result for the element: the editor's offset space counts THAT,
       // not the per-page number shown here, so a later edit diffs against the right text.
-      keepCountedText(marker);
+      this.callbacks.keepFieldText(marker);
       marker.textContent = formatPageNumber(kind === "PAGE" ? displayed : total, marker.dataset.fieldFormat ?? format);
     }
   }

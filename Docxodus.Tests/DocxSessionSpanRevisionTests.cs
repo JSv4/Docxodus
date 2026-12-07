@@ -695,23 +695,27 @@ public class DocxSessionSpanRevisionTests
             : side == DeletedTextSide.Before ? "Fee XYamountdue " : "Fee amountXYdue ", Rejected(session));
     }
 
+    // A picture in the source range beside the moved text, outside `w:moveFrom`, is in the range too (issue #1898).
     [Theory]
-    [InlineData(TrackedChangeMode.Accept, false)]
-    [InlineData(TrackedChangeMode.Accept, true)]
-    [InlineData(TrackedChangeMode.RenderInline, false)]
-    [InlineData(TrackedChangeMode.RenderInline, true)]
+    [InlineData(TrackedChangeMode.Accept, false, false)]
+    [InlineData(TrackedChangeMode.Accept, true, false)]
+    [InlineData(TrackedChangeMode.RenderInline, false, false)]
+    [InlineData(TrackedChangeMode.RenderInline, true, false)]
+    [InlineData(TrackedChangeMode.Accept, false, true)]
+    [InlineData(TrackedChangeMode.Accept, true, true)]
     public void DeletedTextSide_OutsideAMoveSourceParagraph_IsRefusedWithoutMutation(
-        TrackedChangeMode tracking, bool after)
+        TrackedChangeMode tracking, bool after, bool picture)
     {
         using var stream = new MemoryStream();
-        stream.Write(Build(Run("Fee "),
+        object[] tail = picture ? [Picture()] : [];
+        stream.Write(Build([Run("Fee "),
             new XElement(W.moveFromRangeStart, Stamp("Alex", 10), new XAttribute(W.name, "move1")),
-            new XElement(W.moveFrom, Stamp("Alex", 11), new XElement(W.r, new XElement(W.delText, "amount")))));
+            new XElement(W.moveFrom, Stamp("Alex", 11), new XElement(W.r, new XElement(W.delText, "amount"))), .. tail]));
         using (var document = WordprocessingDocument.Open(stream, true))
         {
             var xml = document.MainDocumentPart!.GetXDocument();
             xml.Root!.Element(W.body)!.Add(
-                new XElement(W.p,
+                new XElement(W.p, picture ? Picture() : null,
                     new XElement(W.moveFrom, Stamp("Alex", 14), new XElement(W.r, new XElement(W.delText, " more"))),
                     new XElement(W.moveFromRangeEnd, new XAttribute(W.id, 10)), Run("due")),
                 new XElement(W.p,
@@ -823,6 +827,32 @@ public class DocxSessionSpanRevisionTests
         if (withProperties) Assert.Equal(W.pPr, XElement.Parse(session.Raw.GetXml(p)).Elements().First().Name);
     }
 
+    // A field's result run can hold an empty `w:t`, which counts no text either.
+    [Theory]
+    [InlineData(false, false, DeletedTextSide.Before, "x{ PAGE |}")]
+    [InlineData(false, false, DeletedTextSide.After, "{ PAGE |}x")]
+    [InlineData(false, true, DeletedTextSide.Before, "Pg x{ PAGE |} tail")]
+    [InlineData(false, true, DeletedTextSide.After, "Pg { PAGE |}x tail")]
+    [InlineData(true, true, DeletedTextSide.Before, "Pg x{ PAGE |} tail")]
+    [InlineData(true, true, DeletedTextSide.After, "Pg { PAGE |}x tail")]
+    public void TheSideOfAFieldWhoseResultIsAnEmptyText_GoesOnTheRequestedSide(
+        bool simple, bool withText, DeletedTextSide side, string flat)
+    {
+        var result = new XElement(W.r, new XElement(W.t));
+        object[] field = simple
+            ? [new XElement(W.fldSimple, new XAttribute(W.instr, " PAGE "), result)]
+            :
+            [
+                FieldChar("begin"), new XElement(W.r, new XElement(W.instrText, " PAGE ")), FieldChar("separate"),
+                result, FieldChar("end"),
+            ];
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", withText ? [Run("Pg "), .. field, Run(" tail")] : field);
+
+        Assert.True(session.ReplaceTextAtSpan(p, withText ? 3 : 0, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
     [Theory]
     [InlineData(DeletedTextSide.Before)]
     [InlineData(DeletedTextSide.After)]
@@ -871,6 +901,59 @@ public class DocxSessionSpanRevisionTests
             : new object[] { Run("Lead "), new XElement(W.r, new XElement(W.drawing), Text(" tail")) });
 
         Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    // Accepting a move deletes everything between its source range markers, a picture outside `w:moveFrom` included, so
+    // text put beside a picture in a move's source range goes outside the range, as beside the moved text itself.
+    [Theory]
+    [InlineData("picture after the moved text", DeletedTextSide.After, "Lead «MF[moved]▣»x tail")]
+    [InlineData("picture before the moved text", DeletedTextSide.Before, "Lead x«▣MF[moved]» tail")]
+    [InlineData("picture after the range", DeletedTextSide.After, "Lead «MF[moved]»▣x tail")]
+    public void TheSideOfAPictureInAMovesSourceRange_KeepsTheInsertionOutsideTheRange(
+        string shape, DeletedTextSide side, string flat)
+    {
+        var moved = new XElement(W.moveFrom, Stamp("Alex", 6),
+            new XElement(W.r, new XElement(W.delText, "moved")));
+        var start = new XElement(W.moveFromRangeStart, new XAttribute(W.id, 5), new XAttribute(W.name, "move1"));
+        var end = new XElement(W.moveFromRangeEnd, new XAttribute(W.id, 5));
+        object[] range = shape switch
+        {
+            "picture after the moved text" => [start, moved, Picture(), end],
+            "picture before the moved text" => [start, Picture(), moved, end],
+            _ => [start, moved, end, Picture()],
+        };
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", [Run("Lead "), .. range, Run(" tail")]);
+
+        Assert.True(session.ReplaceTextAtSpan(p, 5, 0, "x", side).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    // A link ends at its last content, so text put after a picture ending a link goes after the link, as text typed at the
+    // end of the link's text does; text put before a picture starting a link goes before it. Text put between a link's text
+    // and its picture stays in the link.
+    [Theory]
+    [InlineData("text and picture in one run", 5, DeletedTextSide.After, "L[Lead ▣]x tail")]
+    [InlineData("text and picture in one run", 5, DeletedTextSide.Before, "L[Lead x▣] tail")]
+    [InlineData("text and picture in two runs", 5, DeletedTextSide.After, "L[Lead ▣]x tail")]
+    [InlineData("text and picture in two runs", 5, DeletedTextSide.Before, "L[Lead x▣] tail")]
+    [InlineData("picture before the text", 0, DeletedTextSide.Before, "xL[▣Lead] tail")]
+    [InlineData("picture before the text", 0, DeletedTextSide.After, "L[▣xLead] tail")]
+    public void AtALinksEdge_TheSideOfAPicture_KeepsTheInsertionOutsideTheLink(
+        string shape, int offset, DeletedTextSide side, string flat)
+    {
+        static XElement Text(string text) => new(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), text);
+        var link = new XElement(W.hyperlink, new XAttribute(W.anchor, "fees"), shape switch
+        {
+            "text and picture in one run" => new object[] { new XElement(W.r, Text("Lead "), new XElement(W.drawing)) },
+            "text and picture in two runs" => new object[] { Run("Lead "), Picture() },
+            _ => new object[] { Picture(), Run("Lead") },
+        });
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", link, Run(" tail"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, offset, 0, "x", side).Success);
 
         Assert.Equal(flat, Flat(session, p));
     }
@@ -1088,14 +1171,19 @@ public class DocxSessionSpanRevisionTests
                 : t.Name == W.tab ? "⇥" : t.Name == W.br ? "↵" : "")) + "\""
             : $"{e.Name.LocalName}{(e.Attribute(W.author) is { } a ? ":" + a.Value : "")}[{Shape(e)}]"));
 
-    /// <summary>The paragraph in document order: its text, a field as <c>{code|result}</c>, a picture as <c>▣</c>, and
-    /// tracked insertions and deletions as <c>+[…]</c> and <c>-[…]</c>.</summary>
+    /// <summary>The paragraph in document order: its text, a field (complex or simple) as <c>{code|result}</c>, a picture
+    /// as <c>▣</c>, a hyperlink as <c>L[…]</c>, tracked insertions and deletions as <c>+[…]</c> and <c>-[…]</c>, and a
+    /// move's source as <c>MF[…]</c> in its range's <c>«…»</c>.</summary>
     private static string Flat(DocxSession session, string anchor) => Flat(XElement.Parse(session.Raw.GetXml(anchor)));
 
     private static string Flat(XElement container) => string.Concat(container.Elements().Select(e =>
         e.Name == W.ins ? "+[" + Flat(e) + "]"
         : e.Name == W.del ? "-[" + Flat(e) + "]"
         : e.Name == W.moveTo ? "MT[" + Flat(e) + "]"
+        : e.Name == W.hyperlink ? "L[" + Flat(e) + "]"
+        : e.Name == W.fldSimple ? "{" + (string?)e.Attribute(W.instr) + "|" + Flat(e) + "}"
+        : e.Name == W.moveFrom ? "MF[" + Flat(e) + "]"
+        : e.Name == W.moveFromRangeStart ? "«" : e.Name == W.moveFromRangeEnd ? "»"
         : e.Name == W.moveToRangeStart ? "⟨" : e.Name == W.moveToRangeEnd ? "⟩"
         : e.Name == W.r ? string.Concat(e.Elements().Select(c =>
             c.Name == W.t || c.Name == W.delText || c.Name == W.instrText ? c.Value
