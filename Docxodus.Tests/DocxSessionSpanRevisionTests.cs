@@ -905,6 +905,98 @@ public class DocxSessionSpanRevisionTests
         Assert.Equal(flat, Flat(session, p));
     }
 
+    // A generated document can write a picture, or a whole field that counts no text, between two texts of one run. The
+    // offset is then inside the run; with a side, the run is cut there and the side holds as above.
+    [Theory]
+    [InlineData(TrackedChangeMode.Accept, false, DeletedTextSide.Before, "Lead x▣ tail")]
+    [InlineData(TrackedChangeMode.Accept, false, DeletedTextSide.After, "Lead ▣x tail")]
+    [InlineData(TrackedChangeMode.RenderInline, false, DeletedTextSide.Before, "Lead +[x]▣ tail")]
+    [InlineData(TrackedChangeMode.RenderInline, false, DeletedTextSide.After, "Lead ▣+[x] tail")]
+    [InlineData(TrackedChangeMode.Accept, true, DeletedTextSide.Before, "Lead x{ PAGE |} tail")]
+    [InlineData(TrackedChangeMode.Accept, true, DeletedTextSide.After, "Lead { PAGE |}x tail")]
+    public void TheSideOfContentTakingNoRoom_HoldsWhenTextSharesItsRunOnBothSides(
+        TrackedChangeMode tracking, bool field, DeletedTextSide side, string flat)
+    {
+        var (session, p) = Open(tracking, "Pat", TextAroundContentTakingNoRoom(field));
+
+        var edit = session.ReplaceTextAtSpan(p, 5, 0, "x", side);
+
+        Assert.True(edit.Success, edit.Error?.Message);
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    // The cut is made only for a side, and undone when the insertion is refused, as it is inside a move destination or a
+    // simple field's result.
+    [Theory]
+    [InlineData("no side", EditErrorCode.OffsetOutOfRange)]
+    [InlineData("move destination", EditErrorCode.UnsupportedInlineBoundary)]
+    [InlineData("simple field", EditErrorCode.OffsetOutOfRange)]
+    public void Control_InsideARunOfTextAroundAPicture_ARefusedInsertionLeavesTheRunWhole(string shape, EditErrorCode code)
+    {
+        var run = TextAroundContentTakingNoRoom(field: false);
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", Run("Pre "), shape switch
+        {
+            "move destination" => new XElement(W.moveTo, Stamp("Alex", 11), run),
+            "simple field" => new XElement(W.fldSimple, new XAttribute(W.instr, " QUOTE x "), run),
+            _ => run,
+        });
+        var before = session.Raw.GetXml(p);
+        var version = session.Version;
+
+        var edit = shape == "no side"
+            ? session.ReplaceTextAtSpan(p, 9, 0, "x")
+            : session.ReplaceTextAtSpan(p, 9, 0, "x", DeletedTextSide.After);
+
+        Assert.False(edit.Success);
+        Assert.Equal(code, edit.Error?.Code);
+        Assert.Equal(before, session.Raw.GetXml(p));
+        Assert.Equal(version, session.Version);
+    }
+
+    private static XElement TextAroundContentTakingNoRoom(bool field)
+    {
+        static XElement Text(string text) => new(W.t, new XAttribute(XNamespace.Xml + "space", "preserve"), text);
+        static XElement Mark(string kind) => new(W.fldChar, new XAttribute(W.fldCharType, kind));
+        object[] middle = field
+            ? [Mark("begin"), new XElement(W.instrText, " PAGE "), Mark("separate"), Mark("end")]
+            : [new XElement(W.drawing)];
+        return new XElement(W.r, Text("Lead "), middle, Text(" tail"));
+    }
+
+    // A tracked deletion can hold a field that spans paragraphs, as a deleted table of contents does. Removed text is
+    // passed whole, so the field characters in it open or close nothing the side must keep whole.
+    [Theory]
+    [InlineData(true, DeletedTextSide.After, "Lead -[{|Entry one]x")]
+    [InlineData(true, DeletedTextSide.Before, "Lead x-[{|Entry one]")]
+    [InlineData(false, DeletedTextSide.Before, "x-[Entry two}] tail")]
+    [InlineData(false, DeletedTextSide.After, "-[Entry two}]x tail")]
+    public void TheSideOfADeletedFieldThatSpansParagraphs_GoesOnTheRequestedSide(
+        bool first, DeletedTextSide side, string flat)
+    {
+        static XElement DeletedText(string text) =>
+            new(W.r, new XElement(W.delText, new XAttribute(XNamespace.Xml + "space", "preserve"), text));
+        using var stream = new MemoryStream();
+        stream.Write(Build([Run("Lead "), new XElement(W.del, Stamp("Alex", 1), FieldChar("begin"),
+            new XElement(W.r, new XElement(W.delInstrText, " TOC ")), FieldChar("separate"), DeletedText("Entry one"))]));
+        using (var document = WordprocessingDocument.Open(stream, true))
+        {
+            var xml = document.MainDocumentPart!.GetXDocument();
+            xml.Root!.Element(W.body)!.Add(new XElement(W.p,
+                new XElement(W.del, Stamp("Alex", 2), DeletedText("Entry two"), FieldChar("end")), Run(" tail")));
+            document.MainDocumentPart.PutXDocument(xml);
+        }
+        using var session = new DocxSession(stream.ToArray(), new DocxSessionSettings
+        {
+            TrackedChanges = TrackedChangeMode.Accept, RevisionAuthor = "Pat",
+        });
+        var p = session.FindByText(first ? "Lead" : "tail")!.Anchor.Id;
+
+        var edit = session.ReplaceTextAtSpan(p, first ? 5 : 0, 0, "x", side);
+
+        Assert.True(edit.Success, edit.Error?.Message);
+        Assert.Equal(flat, Flat(session, p));
+    }
+
     // Accepting a move deletes everything between its source range markers, a picture outside `w:moveFrom` included, so
     // text put beside a picture in a move's source range goes outside the range, as beside the moved text itself.
     [Theory]

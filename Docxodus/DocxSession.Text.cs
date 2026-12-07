@@ -451,6 +451,24 @@ public sealed partial class DocxSession
         // tracked text joins only the session author's own: Word never nests one author's
         // insertion in another's (issue #1318).
         Func<XElement, bool> mayJoin = tracked ? envelope => IsOwnInsertion(envelope, author) : _ => false;
+        // A generated document can write a picture, or a field that counts no text, between two texts of one run:
+        // `<w:t>Lead </w:t><w:drawing/><w:t> tail</w:t>`. With a side asked for, a boundary there is no ordinary
+        // character boundary to split at, so the run is cut before that content, and the boundary is between runs, where
+        // the side places the text (issue #1898). The cut belongs to the insertion's undo step, as the cuts below do.
+        DocumentSnapshot? preOp = null;
+        EditResult Refused(EditResult refusal)
+        {
+            if (preOp is not null) RestoreSnapshot(preOp);
+            return refusal;
+        }
+        if (deletedTextSide is not null
+            && map.Segments.FirstOrDefault(s => s.StartOffsetInBlock < offset && offset < s.EndOffsetInBlock) is { Run: { } straddled } within
+            && ContentTakingNoRoomAt(straddled, offset - within.StartOffsetInBlock) is { } cutBefore)
+        {
+            preOp = TakeSnapshot();
+            CutRunBefore(cutBefore);
+            map = Internal.RunTextMap.Build(element);
+        }
         foreach (var seg in map.Segments)
         {
             if (seg.Length == 0) continue;
@@ -543,21 +561,20 @@ public sealed partial class DocxSession
         // A move destination is atomic, as in SplitParagraph: text cannot go strictly inside one
         // (the resolvers disagree on text there; see docs/ooxml_corner_cases.md). At its edge the
         // text goes past the move's range marker too, so it is outside the moved range.
-        if ((after ?? before) is { } edge && InsideMoveDestination(edge, element)) return MoveDestinationRefusal(anchorId);
+        if ((after ?? before) is { } edge && InsideMoveDestination(edge, element)) return Refused(MoveDestinationRefusal(anchorId));
         // A tracked insertion does not make a field's cached result an editable text container.
         // At the field's edges the container step above has already moved the anchor outside it.
         if ((after ?? before)?.Ancestors(W.fldSimple).Any() == true)
-            return EditResult.Fail(EditErrorCode.OffsetOutOfRange,
-                "text cannot be inserted inside a simple field's result; type before or after the field", anchorId);
+            return Refused(EditResult.Fail(EditErrorCode.OffsetOutOfRange,
+                "text cannot be inserted inside a simple field's result; type before or after the field", anchorId));
         if (after is not null && after.Name == W.moveTo) after = PastMoveRangeMarker(after, forward: true);
         if (before is not null && before.Name == W.moveTo) before = PastMoveRangeMarker(before, forward: false);
 
         // The cut belongs to the insertion's undo step: the snapshot is taken before it. It comes before the side is
         // looked for, so what takes no room past the cut is beside the boundary.
-        DocumentSnapshot? preOp = null;
         if (cutAt is not null)
         {
-            preOp = TakeSnapshot();
+            preOp ??= TakeSnapshot();
             var tail = CutRunBefore(cutAt);
             if (before is not null) before = beforeBeforeFieldStep = tail;
         }
@@ -574,11 +591,8 @@ public sealed partial class DocxSession
                 CutRunBefore(shared);
             }
             if (BesideContentTakingNoRoom(element, after, before, side) is not { } beside)
-            {
-                if (preOp is not null) RestoreSnapshot(preOp);
-                return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
-                    "the requested side of a move source is outside this paragraph; resolve the move first", anchorId);
-            }
+                return Refused(EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
+                    "the requested side of a move source is outside this paragraph; resolve the move first", anchorId));
             if (!ReferenceEquals(beside.After, after) || !ReferenceEquals(beside.Before, before))
             {
                 // A run reached this way was not stepped to out of a field, so it may be extended. At a link's edge the
@@ -715,7 +729,9 @@ public sealed partial class DocxSession
             if (IsInlineMarker(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
             if (!TakesNoRoom(e)) break;
             inField.Add(e);
-            var marks = e.Descendants(W.fldChar).Select(mark => (string?)mark.Attribute(W.fldCharType));
+            // Removed text is passed whole, so a field character in it, of a deleted field that can span paragraphs,
+            // opens or closes nothing here, as for OutsideEveryField.
+            var marks = (IsRemovedText(e) ? [] : e.Descendants(W.fldChar)).Select(mark => (string?)mark.Attribute(W.fldCharType));
             foreach (var kind in forward ? marks : marks.Reverse())
                 depth += kind == (forward ? "begin" : "end") ? 1 : kind == (forward ? "end" : "begin") ? -1 : 0;
             if (depth < 0) break;
@@ -782,6 +798,21 @@ public sealed partial class DocxSession
         || (e.Name == W.r ? e.Elements().All(TakesNoRoomInARun)
             : (e.Name == W.ins || e.Name == W.fldSimple)
                 && e.Elements().All(c => c.Name == W.rPr || c.Name == W.fldData || IsInlineMarker(c) || (c.Name == W.r && TakesNoRoom(c))));
+
+    /// <summary>The child of <paramref name="run"/> just past its first <paramref name="length"/> characters of text, when
+    /// that child takes no room (<see cref="TakesNoRoomInARun"/>): a picture, a field's characters or code; else null.</summary>
+    private static XElement? ContentTakingNoRoomAt(XElement run, int length)
+    {
+        if (run.Name != W.r) return null;
+        int seen = 0;
+        foreach (var child in run.Elements())
+        {
+            if (seen == length && child.Name != W.rPr && !HoldsText(child)) return TakesNoRoomInARun(child) ? child : null;
+            seen += TextOf(child).Length;
+            if (seen > length) return null;
+        }
+        return null;
+    }
 
     private static bool TakesNoRoomInARun(XElement c) => c.Name == W.rPr || IsPicture(c) || c.Name == W.fldChar
         || c.Name == W.instrText || c.Name == W.delInstrText || c.Name == W.lastRenderedPageBreak
