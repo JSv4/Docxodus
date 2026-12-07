@@ -17,7 +17,7 @@
  * full fidelity, and save() is lossless for them.
  */
 
-import { paginateHtml } from "./pagination.js";
+import { DRAWING_HOST_ATTRIBUTE, paginateHtml } from "./pagination.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
@@ -36,7 +36,7 @@ import {
   autoScrollForElements,
   autoScrollWindowForElements,
 } from "@atlaskit/pragmatic-drag-and-drop-auto-scroll/element";
-import { TrackedChangeMode } from "./types.js";
+import { ProjectionScopes, TrackedChangeMode } from "./types.js";
 import { requireRevisionIdentitySupport } from "./session.js";
 import type {
   CommentListEntry,
@@ -46,6 +46,7 @@ import type {
   HeaderFooterKind,
   HyperlinkInfo,
   ImageInsertOptions,
+  ImageOccurrence,
   ListFormat,
   NumberFormat,
   PageSetupOp,
@@ -224,6 +225,9 @@ export interface DocxEditorExports {
       imageBase64: string,
       optionsJson: string,
     ) => string;
+    /** JSON `ImageOccurrence[]`, and the removal of one; a picture an edit took out is removed by its id. */
+    ListImages?: (handle: number, scopes: number) => string;
+    RemoveImage?: (handle: number, imageId: string) => string;
     InsertTableOfContents?: (handle: number, anchor: string, pos: string, optionsJson: string) => string;
     /** Table cell structure and appearance (optional). */
     MergeCells?: (handle: number, cellAnchor: string, rowSpan: number, colSpan: number, content: string) => string;
@@ -1000,7 +1004,7 @@ function fieldBesideCaret(block: HTMLElement, backward: boolean): HTMLElement | 
   if (!selection?.isCollapsed || !selection.rangeCount || caret === null) return undefined;
   const at = selection.getRangeAt(0);
   return liveFields(block).find((field) => {
-    const from = fieldOffset(block, field), n = stripBidi(fieldText(field)).length;
+    const from = elementOffset(block, field), n = stripBidi(fieldText(field)).length;
     if (n === 0 || (backward ? from + n !== caret : from !== caret)) return false;
     const box = atomBox(block, field), gap = block.ownerDocument.createRange();
     if (backward) {
@@ -1277,17 +1281,30 @@ function pasteFieldsAsShown(ev: InputEvent): void {
   document.execCommand("insertText", false, data.getData("text/plain"));
 }
 
-/** A selection holding a field atom is not dragged (issue #1886). The browser would drop the atom as the text it
- *  shows, a copy that is no field, and the field would be left where it was or rewritten as text. Cut and paste
- *  moves the text a field shows. */
-function keepFieldsFromDrag(ev: DragEvent): void {
+/** Whether `bridge` can make one undo step of several edits, and undo a step: telling which picture an edit removed tries
+ *  each candidate in a step of its own and undoes it (issue #1906), so a bridge that cannot would keep every one tried. */
+const undoesSteps = (bridge: DocxEditorExports["DocxSessionBridge"]): boolean =>
+  !!(bridge.BeginTransaction && bridge.CommitTransaction && bridge.RollbackTransaction);
+
+/** A selection holding a field atom or a picture is not dragged (issues #1886, #1906). The browser would drop the atom
+ *  as the text it shows, a copy that is no field, and the field would be left where it was or rewritten as text. It
+ *  would drop a picture as a copy the session never receives, while the picture's removal from where it was is saved.
+ *  Cut and paste moves the text a field shows. */
+function keepAtomsFromDrag(ev: DragEvent): void {
   const selection = window.getSelection();
   const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
   const block = ev.currentTarget as HTMLElement;
-  // A link holding an atom (a link built from a merged address) is dragged by itself, selected or not.
+  // A link holding an atom (a link built from a merged address) or a picture is dragged by itself, selected or not.
   const source = ev.target instanceof Element ? ev.target : (ev.target as Node | null)?.parentElement ?? null;
-  if (source?.closest("[data-field]") || source?.closest("a[href]")?.querySelector("[data-field]")
-    || (range && !range.collapsed && liveFields(block).some((field) => range.intersectsNode(field)))) ev.preventDefault();
+  // A selection can reach past the block the drag starts in.
+  const common = range?.commonAncestorContainer;
+  const reach = common?.nodeType === 1 ? common as Element : common?.parentElement;
+  if (source?.closest("[data-field]") || source?.closest(EMBEDDED_OBJECT_SELECTOR)
+    || source?.closest("a[href]")?.querySelector(`[data-field], ${EMBEDDED_OBJECT_SELECTOR}`)
+    || (range && !range.collapsed && (liveFields(block).some((field) => range.intersectsNode(field))
+      || Array.from(reach?.querySelectorAll(EMBEDDED_OBJECT_SELECTOR) ?? []).some((picture) => range.intersectsNode(picture))))) {
+    ev.preventDefault();
+  }
 }
 
 /** Each field atom of a block, with where its counted text lies in the block's committed text, as [atom, offset,
@@ -1301,15 +1318,53 @@ function liveFields(el: HTMLElement): HTMLElement[] {
     .filter((field) => !field.parentElement!.closest("[data-field]") && !isInMarker(field));
 }
 
-/** Where `field`'s counted text starts in `el`'s text, without the converter's direction marks. */
-function fieldOffset(el: HTMLElement, field: HTMLElement): number {
-  return contentOffsetOf(el, field.parentNode!, Array.prototype.indexOf.call(field.parentNode!.childNodes, field));
+/** Where `element` (a field's counted text, or a picture) starts in `el`'s text, without the converter's direction marks. */
+function elementOffset(el: HTMLElement, element: Element): number {
+  return contentOffsetOf(el, element.parentNode!, Array.prototype.indexOf.call(element.parentNode!.childNodes, element));
 }
 
-/** Record `el`'s text as committed, with where each field atom's counted text lies in it. */
+/** Each picture of a block that is part of its text, with where it stands in the block's committed text, as [picture,
+ *  offset]. A picture takes no offset in the text, so a commit that compares the text alone cannot see one go (issue
+ *  #1906). */
+const committedPictures = new WeakMap<HTMLElement, [Element, number][]>();
+
+/** The outermost embedded objects of `el` that are part of its text. One inside generated chrome, such as a rendered
+ *  tracked deletion, is not. */
+function livePictures(el: HTMLElement): Element[] {
+  return Array.from(el.querySelectorAll(EMBEDDED_OBJECT_SELECTOR))
+    .filter((object) => !object.parentElement!.closest(EMBEDDED_OBJECT_SELECTOR) && !isInMarker(object));
+}
+
+/** What a picture shows, to tell it from another: its element, image, size and text alternative. Not the rest of its
+ *  style, which can follow what is beside it: a paragraph showing only pictures aligns the last of them. */
+const pictureKey = (picture: Element): string => JSON.stringify([picture.localName,
+  ...["src", "data", "alt", "aria-label", "width", "height"].map((name) => picture.getAttribute(name)),
+  (picture as HTMLElement).style?.width ?? null, (picture as HTMLElement).style?.height ?? null]);
+
+/** A floating picture the paginator moved out of its paragraph into the page (see `DRAWING_HOST_ATTRIBUTE`). */
+const PROMOTED_DRAWING_SELECTOR = '[data-docx-drawing-anchor="true"]';
+
+/**
+ * The recorded pictures (`committed`) the edit took out of `el`. An element can be swapped for a copy of itself during an
+ * edit, as Chromium does a field atom's (issue #1887), so a recorded picture whose element is gone is still there when a
+ * new element equal to it stands in the block; each such element stands for one, the first.
+ */
+function removedPictures(el: HTMLElement, committed: [Element, number][]): [Element, number][] {
+  const now = livePictures(el);
+  const copies = now.filter((picture) => !committed.some(([recorded]) => recorded === picture));
+  return committed.filter(([picture]) => {
+    if (now.includes(picture)) return false;
+    const copy = copies.findIndex((other) => other.isEqualNode(picture));
+    if (copy >= 0) copies.splice(copy, 1);
+    return copy < 0;
+  });
+}
+
+/** Record `el`'s text as committed, with where each field atom's counted text and each picture lies in it. */
 function markCommitted(el: HTMLElement): void {
   el.dataset.committedText = blockContentText(el);
-  committedFields.set(el, liveFields(el).map((field) => [field, fieldOffset(el, field), stripBidi(fieldText(field)).length]));
+  committedFields.set(el, liveFields(el).map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
+  committedPictures.set(el, livePictures(el).map((picture) => [picture, elementOffset(el, picture)]));
 }
 
 /** What a field is apart from its element: its kind, type and counted text. */
@@ -1334,7 +1389,7 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
     if (alive.has(field)) continue;
     const key = fieldKey(field);
     const asItWas = (copy: HTMLElement) => {
-      const to = fieldOffset(el, copy);
+      const to = elementOffset(el, copy);
       return old.slice(0, at) === next.slice(0, to) || old.slice(at + n) === next.slice(to + n);
     };
     const alike = copies.filter((candidate) => fieldKey(candidate) === key);
@@ -1362,7 +1417,7 @@ function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLE
   if (!kept.length) return null;
   const spans: [number, number, string][] = [];
   let from = 0, to = 0;
-  for (const part of [...kept.map(([field, at, n]) => [at, fieldOffset(el, alive.get(field)!), n]), [old.length, next.length, 0]]) {
+  for (const part of [...kept.map(([field, at, n]) => [at, elementOffset(el, alive.get(field)!), n]), [old.length, next.length, 0]]) {
     const [at, now, n] = part;
     if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
     const was = old.slice(from, at), is = next.slice(to, now);
@@ -3698,7 +3753,7 @@ export class DocxEditor {
       pasteFieldsAsShown(ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
-    el.addEventListener("dragstart", keepFieldsFromDrag);
+    el.addEventListener("dragstart", keepAtomsFromDrag);
     el.addEventListener("mouseup", keepCaretBesideFields);
     el.addEventListener("compositionstart", composeBesideFields);
     el.addEventListener("compositionend", restoreCancelledComposition);
@@ -3752,12 +3807,8 @@ export class DocxEditor {
     const fullId = this.anchorIdOf(el);
     if (!fullId) return;
 
-    const result = this.commitTextChange(el, fullId);
-    if (!result) return; // no change
-    if (!result.success) {
-      this.restoreBlock(el, fullId);
-      return;
-    }
+    const result = this.commitOrRestore(el, fullId);
+    if (!result?.success) return; // no change, or refused and restored
     this.dropStaleSignatures(el);
 
     const newAnchor = result.modified?.[0]?.id ?? fullId;
@@ -4027,7 +4078,7 @@ export class DocxEditor {
     // a horizontal rule) yields a new paragraph whose border status differs — both need a whole-
     // document re-render so numbering continues / border <div>s regroup correctly. An in-place node
     // swap would leave the new paragraph inside the old border div (the rule's line under its text).
-    if (this.affectsList(res) || wrappedInBorder || el.dataset.docxSplitParagraph === "true") {
+    if (this.affectsList(res) || wrappedInBorder || this.spansPages(el)) {
       this.refreshAfter(el, idx + 1, false);
       this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
       return;
@@ -4084,7 +4135,7 @@ export class DocxEditor {
     // tracked merge, which removes nothing: both paragraphs stay until the deleted paragraph mark
     // is accepted, so the second must not be dropped from the page.
     if (this.affectsList(res) || wrappedInBorder || !res.removed?.length
-      || prev.dataset.docxSplitParagraph === "true" || el.dataset.docxSplitParagraph === "true") {
+      || this.spansPages(prev) || this.spansPages(el)) {
       this.refreshAfter(el, prevIdx, true);
       this.options.onEdit?.({ anchorId: merged.id, unid: merged.unid });
       return;
@@ -4112,7 +4163,8 @@ export class DocxEditor {
   }
 
   /**
-   * Apply the block's pending text change to the session with full inline-formatting fidelity.
+   * Apply the block's pending edit to the session with full inline-formatting fidelity: the pictures it took out (issue
+   * #1906), then its text.
    * Diffs the committed content text (markers + bidi excluded) against the current content text
    * and rewrites only the changed span via ReplaceTextAtSpan — every untouched run keeps its exact
    * rPr, and typed text inherits the boundary run's formatting. Returns the parsed EditResult, or
@@ -4136,16 +4188,143 @@ export class DocxEditor {
     const fields = committedFields.get(el) ?? [];
     const alive = survivingFields(el, fields, old, next);
     const gone = fields.filter(([field]) => !alive.has(field));
-    if (old === next && !gone.length) return null;
+    const pictures = removedPictures(el, committedPictures.get(el) ?? []);
+    if (old === next && !gone.length && !pictures.length) return null;
     if (this.refusesText(el)) return { success: false };
+    if (!pictures.length) return this.commitText(el, fullId, old, next, fields, alive, gone);
+
+    // The pictures the edit took out go first, in one undo step with its text: they take no offset, so the text's
+    // offsets still hold after them. A refusal is reported once the step is rolled back, so the host never sees the
+    // pictures removed before it.
+    const bridge = this.exports.DocxSessionBridge;
+    const tx = undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
+    const outer = this.heldFailures;
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
+    let made = false;
+    try {
+      let result = this.removePictures(el, fullId, pictures);
+      if (!result?.success) return result ?? { success: false };
+      fullId = result.modified?.[0]?.id ?? fullId;
+      result = this.commitText(el, fullId, old, next, fields, alive, gone) ?? result;
+      made = !!result?.success;
+      return result;
+    } finally {
+      this.heldFailures = outer;
+      if (tx !== undefined) {
+        if (made) bridge.CommitTransaction!(tx);
+        else bridge.RollbackTransaction?.(tx);
+      }
+      for (const error of refused) this.reportEditFailure(error);
+    }
+  }
+
+  /**
+   * Remove from the session `removed`, the pictures the edit took out of `el` (block `fullId`) with their committed
+   * offsets, first to last; the last removal's result, or null when one could not be told. A picture takes no offset, so
+   * its offset says only which of the pictures the session lists there it may be, and the order the session lists them
+   * in is not theirs in the paragraph: each is tried, and the one is the one whose removal leaves the paragraph, as the
+   * session renders it, showing the pictures the page still shows, in order and each at its offset (issue #1906); a
+   * page that shows one elsewhere than the session holds it has none that does. Pictures that look alike side by side
+   * can each do: then any one of them is the one only when the session would remove each of them and the edit took out
+   * as many of them. Nothing else is guessed: the session's own refusal of one is reported, else that the picture could
+   * not be told.
+   */
+  private removePictures(el: HTMLElement, fullId: string, removed: [Element, number][]): EditResultLite | null {
+    const bridge = this.exports.DocxSessionBridge;
+    let images: ImageOccurrence[] = [];
+    try {
+      if (bridge.ListImages && bridge.RemoveImage && undoesSteps(bridge)) {
+        images = JSON.parse(bridge.ListImages(this.handle, ProjectionScopes.All));
+      }
+    } catch { /* none told */ }
+    const listed = fullId;
+    // A shown deletion is not the paragraph's, and the page view moves a floating picture out of its paragraph into the
+    // page: neither the page's paragraph nor the session's render counts one.
+    const paged = !!this.options.paginated;
+    const counted = (picture: Element) => !picture.closest(RENDERED_TEXT_DELETION_SELECTOR)
+      && !(paged && picture.closest(PROMOTED_DRAWING_SELECTOR));
+    // A picture as the paragraph shows it: what it shows, and where it stands in the text.
+    const placed = (picture: Element, offset: number) => JSON.stringify([pictureKey(picture), offset]);
+    // The pictures of block `id` as the session renders it, or null when it cannot.
+    const rendered = (id: string) => {
+      const html = this.renderBlockHtml(id);
+      if (html.charCodeAt(0) === 0x7b /* error object */) return null;
+      const box = el.ownerDocument.createElement("template");
+      box.innerHTML = `<div>${html}</div>`;
+      const root = box.content.firstElementChild as HTMLElement;
+      return livePictures(root).filter(counted).map((picture) => placed(picture, elementOffset(root, picture)));
+    };
+    let shown = (committedPictures.get(el) ?? []).filter(([picture]) => counted(picture));
+    // The head of a paragraph the page view splits shows the first of its pictures; the session renders them all. The
+    // rest, on later pages, the edit did not touch: they must stay as the session held them, so a picture alike at the
+    // same offset on the next page is not taken for one the head lost.
+    const rest = el.dataset.docxSplitParagraph === "true" ? (rendered(fullId) ?? []).slice(shown.length) : [];
+    const shows = (id: string, want: string[]) => {
+      const now = rendered(id);
+      return !!now && now.length === want.length + rest.length && [...want, ...rest].every((key, k) => key === now[k]);
+    };
+    let result: EditResultLite | null = null;
+    for (const [k, [picture, at]] of removed.entries()) {
+      // The pictures beside it, alike and at its offset, that the page cannot tell it from.
+      const key = placed(picture, at);
+      const index = shown.findIndex(([other]) => other === picture);
+      let first = index, last = index;
+      while (first > 0 && placed(...shown[first - 1]) === key) first--;
+      while (index >= 0 && last < shown.length - 1 && placed(...shown[last + 1]) === key) last++;
+      shown = shown.filter(([other]) => other !== picture);
+      const want = shown.map(([other, offset]) => placed(other, offset));
+      const candidates = images.filter((image) => image.anchorId === listed && image.span.start === at);
+      let refusal: EditResultLite["error"] | undefined;
+      let made: EditResultLite | null = null;
+      const fit: ImageOccurrence[] = [];
+      for (const image of candidates) {
+        const attempt = bridge.BeginTransaction!(this.handle);
+        const tried = this.parseEdit(bridge.RemoveImage!(this.handle, image.id), { expectRejection: true });
+        const fits = tried.success && shows(tried.modified?.[0]?.id ?? fullId, want);
+        // A lone candidate that fits stays removed; otherwise each is undone, and the one told is removed again.
+        if (fits && candidates.length === 1) {
+          bridge.CommitTransaction!(attempt);
+          made = tried;
+        } else bridge.RollbackTransaction!(attempt);
+        if (fits) fit.push(image);
+        else if (!tried.success) refusal = tried.error;
+      }
+      // Pictures the page shows alike can still differ in the document (a link around one, a crop, a title, another
+      // author's insertion), so of several that fit, one is removed only when the edit took out as many of them; and one
+      // of them the session would not remove, so that fewer fit than look alike, may be the one the edit took.
+      const alike = removed.slice(k).filter(([other, offset]) => placed(other, offset) === key).length;
+      if (!(fit.length >= last - first + 1 && (fit.length === 1 || (fit.length > 1 && fit.length <= alike)))) {
+        this.reportEditFailure((!fit.length && refusal) || { code: "image_not_found", anchorId: listed,
+          message: "The editor could not tell which picture the edit removed, so the paragraph keeps it" });
+        return null;
+      }
+      result = made ?? this.parseEdit(bridge.RemoveImage!(this.handle, fit[0].id));
+      if (!result.success) return result;
+      images = images.filter((other) => other !== fit[0]);
+      fullId = result.modified?.[0]?.id ?? fullId;
+    }
+    return result;
+  }
+
+  /** Commit the text of the block's edit (see `commitTextChange`): `old` and `next` are its committed and current
+   *  text, `fields` its recorded field atoms, `alive` those the edit left and `gone` those it took out. */
+  private commitText(el: HTMLElement, fullId: string, old: string, next: string,
+    fields: [HTMLElement, number, number][], alive: Map<HTMLElement, HTMLElement>,
+    gone: [HTMLElement, number, number][]): EditResultLite | null {
+    if (old === next && !gone.length) return null;
 
     // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
     // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
-    // field in a tool-generated footer): that is content, and the span path below keeps it
-    // while inserting the typed text beside it. A field inside a rendered tracked deletion is
-    // not the paragraph's content (issue #1887). An empty split head likewise needs a span
-    // insertion so the authored break and the content on later pages survive.
+    // field in a tool-generated footer) or a picture (issue #1906): that is content, and the
+    // span path below keeps it while inserting the typed text beside it. A field inside a
+    // rendered tracked deletion is not the paragraph's content (issue #1887). An empty split
+    // head likewise needs a span insertion so the authored break and the content on later
+    // pages survive. A paragraph showing only a floating picture renders the placeholder space,
+    // which the session does not hold: the text goes in at its start, and the picture stays.
+    const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
     if (trimSpaces(old).length === 0 && !liveFields(el).length
+      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
       && el.dataset.docxSplitParagraph !== "true") {
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
@@ -4160,7 +4339,7 @@ export class DocxEditor {
       const typedText = typed.replace(TRAILING_SPACES, "");
       const side = deletedTextSideOf(el, next.indexOf(typedText), typedText.length);
       const besideShownDeletion = side !== undefined && holdsOnlyPlainText(el);
-      if (!besideShownDeletion && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
+      if (!pictured && !besideShownDeletion && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
         const whole = this.parseEdit(
           this.exports.DocxSessionBridge.ReplaceText(this.handle, fullId, serializeInlineMarkdown(el)),
           { expectRejection: true },
@@ -4201,7 +4380,9 @@ export class DocxEditor {
     let moved = 0;
     const live = spans.map(([, len, middle]) => { const at = moved; moved += middle.length - len; return at; });
     // A refused span is reported once the batch is rolled back, so the host never sees the spans made before it; and the
-    // batch ends, committed or rolled back, whatever the host's handler does.
+    // batch ends, committed or rolled back, whatever the host's handler does. Within an enclosing step (pictures removed
+    // first), the step reports it, once it too is rolled back.
+    const outer = this.heldFailures;
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
     let made = false;
@@ -4215,7 +4396,7 @@ export class DocxEditor {
       made = true;
       return result;
     } finally {
-      this.heldFailures = null;
+      this.heldFailures = outer;
       if (tx !== undefined) {
         if (made) bridge.CommitTransaction!(tx);
         else bridge.RollbackTransaction?.(tx);
@@ -4308,15 +4489,37 @@ export class DocxEditor {
    * hold, at offsets measured in the rejected DOM.
    */
   private syncBlock(el: HTMLElement, fullId: string): string | undefined {
-    const result = this.commitTextChange(el, fullId);
+    const result = this.commitOrRestore(el, fullId);
     if (!result) return fullId;
-    if (!result.success) {
-      this.restoreBlock(el, fullId);
-      return undefined;
-    }
+    if (!result.success) return undefined;
     this.dropStaleSignatures(el);
     markCommitted(el);
     return result.modified?.[0]?.id ?? fullId;
+  }
+
+  /**
+   * Commit `el`'s pending edit (`commitTextChange`); a refused one restores the block from the session. A refusal is
+   * reported once the block is restored, as `onEditFailed` promises, and a host handler that throws cannot keep it from
+   * being restored.
+   */
+  private commitOrRestore(el: HTMLElement, fullId: string): EditResultLite | null {
+    const outer = this.heldFailures;
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
+    try {
+      const result = this.commitTextChange(el, fullId);
+      if (result && !result.success) this.restoreBlock(el, fullId);
+      return result;
+    } finally {
+      this.heldFailures = outer;
+      for (const error of refused) this.reportEditFailure(error);
+    }
+  }
+
+  /** Whether the page view moved a floating picture of block `fullId` out of it into the page (see `removePictures`). */
+  private hostsPromotedDrawing(fullId: string): boolean {
+    return !!this.options.paginated && Array.from(this.container.querySelectorAll(`[${DRAWING_HOST_ATTRIBUTE}]`))
+      .some((drawing) => drawing.getAttribute(DRAWING_HOST_ATTRIBUTE)!.split(" ").includes(fullId));
   }
 
   /**
@@ -4332,10 +4535,18 @@ export class DocxEditor {
     }
   }
 
-  /** A split source owns pieces on several pages; replacing only its editable head leaves stale tails. */
+  /** In page view, whether the page laid out part of block `el` beyond it: a paragraph split over pages, or one whose
+   *  floating picture it moved into the page. Replacing such a block alone leaves stale pieces on later pages, or draws
+   *  the picture again in the paragraph (issue #1906), so the page is reconciled instead. */
+  private spansPages(el: HTMLElement): boolean {
+    if (!this.options.paginated) return false;
+    const id = this.anchorIdOf(el);
+    return el.dataset.docxSplitParagraph === "true" || (!!id && this.hostsPromotedDrawing(id));
+  }
+
+  /** A block the page laid out beyond itself (see `spansPages`) is remounted, not replaced alone. */
   private remountSplitParagraph(old: HTMLElement, fresh?: HTMLElement, focusTarget: EventTarget | null = old): boolean {
-    if (!this.options.paginated || (old.dataset.docxSplitParagraph !== "true"
-      && !fresh?.hasAttribute("data-docx-break-paragraph"))) return false;
+    if (!this.options.paginated || (!this.spansPages(old) && !fresh?.hasAttribute("data-docx-break-paragraph"))) return false;
     const replacing = this.replacing;
     this.replacing = true;
     const target = focusTarget instanceof HTMLElement ? focusTarget.closest<HTMLElement>('[data-anchor]') : null;
@@ -4736,6 +4947,11 @@ export class DocxEditor {
     const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
     let ok = true;
     let caretIndex = firstIndex, caretOffset = firstSpan.start + lines[0].length;
+    // A refusal is reported once the replacement is rolled back and the page shown again, so the host never sees what
+    // the steps before it made, the pending edits of the blocks (a picture taken out among them) included.
+    const outer = this.heldFailures;
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
     try {
       // (typing not yet committed in any of them goes in first, so the spans match the session)
       const ids = targets.map((t) => (t.fullId ? this.syncBlock(t.block, t.fullId) : undefined));
@@ -4779,6 +4995,7 @@ export class DocxEditor {
     } catch {
       ok = false;
     } finally {
+      this.heldFailures = outer;
       if (tx) {
         if (ok) bridge.CommitTransaction!(tx);
         else bridge.RollbackTransaction?.(tx);
@@ -4786,11 +5003,15 @@ export class DocxEditor {
     }
     this.extendedSelection = null;
     this.lastCrossBlockSelection = null;
-    // A merge or a split can change list numbering and border grouping: the whole flow again.
-    this.remount(ok ? caretIndex : firstIndex);
-    const target = this.editableList()[ok ? caretIndex : firstIndex];
-    if (target) placeCaretAtOffset(target, ok ? caretOffset : firstSpan.start);
-    if (ok && target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+    try {
+      // A merge or a split can change list numbering and border grouping: the whole flow again.
+      this.remount(ok ? caretIndex : firstIndex);
+      const target = this.editableList()[ok ? caretIndex : firstIndex];
+      if (target) placeCaretAtOffset(target, ok ? caretOffset : firstSpan.start);
+      if (ok && target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+    } finally {
+      for (const error of refused) this.reportEditFailure(error);
+    }
     return true;
   }
 
@@ -6351,7 +6572,9 @@ export class DocxEditor {
     options: { focus?: boolean } = {},
   ): boolean {
     const block = match.block;
-    if (this.closed || !block.isConnected) return false;
+    // Typing still pending in another block reaches the session first, as before Undo: in page view the replacement
+    // can redraw the page (`swapBlock`), which rebuilds that block from the session.
+    if (this.closed || (this.activeBlock !== block && !this.flushActiveBlock()) || !block.isConnected) return false;
     const unid = block.getAttribute("data-anchor");
     if (!unid) return false;
     let fullId = this.anchorIdOf(block);
@@ -6366,7 +6589,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return false;
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
+    const fresh = this.swapBlock(block, unid, res.modified?.[0], options.focus !== false);
     if (fresh && options.focus !== false) selectRange(fresh, span.start, replacement.length);
     return true;
   }
@@ -6378,18 +6601,28 @@ export class DocxEditor {
     options: { matchCase?: boolean; focus?: boolean } = {},
   ): number {
     if (this.closed || !query) return 0;
-    const matches = this.find(query, options);
+    // Group by block, in document order.
+    const byBlock = (): EditorMatch[][] => {
+      const groups = new Map<HTMLElement, EditorMatch[]>();
+      for (const m of this.find(query, options)) {
+        const list = groups.get(m.block) ?? [];
+        list.push(m);
+        groups.set(m.block, list);
+      }
+      return [...groups.values()];
+    };
+    let groups = byBlock();
     let count = 0;
-    // Group by block and replace from the END so earlier offsets stay valid.
-    const byBlock = new Map<HTMLElement, EditorMatch[]>();
-    for (const m of matches) {
-      const list = byBlock.get(m.block) ?? [];
-      list.push(m);
-      byBlock.set(m.block, list);
-    }
-    for (const [block, list] of byBlock) {
-      let current: HTMLElement = block;
-      for (const m of list.slice().sort((a, b) => b.start - a.start)) {
+    for (let i = 0; i < groups.length; i++) {
+      if (!groups[i][0].block.isConnected) {
+        // A page redraw (`swapBlock` in page view) rebuilt every block: find the rest again in the blocks now shown.
+        const left = new Set(groups.slice(i).map((list) => list[0].block.getAttribute("data-anchor")));
+        groups = [...groups.slice(0, i), ...byBlock().filter((list) => left.has(list[0].block.getAttribute("data-anchor")))];
+        if (i === groups.length) break;
+      }
+      let current: HTMLElement = groups[i][0].block;
+      // From the END, so earlier offsets stay valid.
+      for (const m of groups[i].slice().sort((a, b) => b.start - a.start)) {
         if (!current.isConnected) break;
         const before = current;
         if (this.replaceMatch(
@@ -6550,13 +6783,15 @@ export class DocxEditor {
   }
 
   /** Re-render one block from the live session by EditResult ref, swapping it in place. */
-  private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef): HTMLElement | null {
+  private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;
     if (!anchorId) return null;
     const fresh = this.renderInto(anchorId);
-    if (fresh && this.remountSplitParagraph(oldEl, fresh)) {
+    if (fresh && this.remountSplitParagraph(oldEl, fresh, focus ? oldEl : null)) {
+      // Unfocused, the block is still the one edited (`replaceAll` follows it), not the one the caret was in.
+      if (!focus) this.activeBlock = this.editableList().find((block) => block.getAttribute("data-anchor") === newUnid) ?? null;
       this.options.onEdit?.({ anchorId, unid: newUnid });
       return this.activeBlock;
     }
