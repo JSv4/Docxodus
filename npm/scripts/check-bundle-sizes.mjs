@@ -221,8 +221,10 @@ const budgetsKiB = {
   // kept as each edit's input is read, an address the session kept put back where it rebuilds the session's text,
   // markers outside any link recorded, a join across paragraphs read from the session, such an edit committed as a
   // command's is, a marker copy kept by the link that took it) adds 460/467/455: 172.275/172.324/151.104 KiB. Raised
-  // the same way.
-  'embed.bundle.js': 172.4,
+  // the same way. Its third (the addresses of one edit put back together, a marker copy keeping the original's place in
+  // their order, the caret put back before the host's onEdit) adds 138/126/130: 172.410/172.447/151.231 KiB. Raised the
+  // same way.
+  'embed.bundle.js': 172.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -255,7 +257,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above), and their review rounds.
   // A link built from a merged address edited in place (#1899, above).
-  'embed.iife.js': 172.4,
+  'embed.iife.js': 172.5,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -275,7 +277,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
   // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
   // A link built from a merged address edited in place (#1899): see the embed budget.
-  'editor.bundle.js': 151.2,
+  'editor.bundle.js': 151.3,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

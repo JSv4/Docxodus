@@ -463,16 +463,18 @@ public sealed partial class DocxSession
         // A generated document can write a picture, or a field that counts no text, between two texts of one run:
         // `<w:t>Lead </w:t><w:drawing/><w:t> tail</w:t>`. With a side asked for, a boundary there is no ordinary
         // character boundary to split at, so the run is cut before that content, and the boundary is between runs, where
-        // the side places the text (issue #1898). The cut belongs to the insertion's undo step, as the cuts below do.
+        // the side places the text (issue #1898). A field's character there is cut before with no side too, as where a
+        // merged link's address and display text share a run: between runs, the fields' edges and a link's shown text
+        // place the text (review of issue #1899). The cut belongs to the insertion's undo step, as the cuts below do.
         DocumentSnapshot? preOp = null;
         EditResult Refused(EditResult refusal)
         {
             if (preOp is not null) RestoreSnapshot(preOp);
             return refusal;
         }
-        if (deletedTextSide is not null
-            && map.Segments.FirstOrDefault(s => s.StartOffsetInBlock < offset && offset < s.EndOffsetInBlock) is { Run: { } straddled } within
-            && ContentTakingNoRoomAt(straddled, offset - within.StartOffsetInBlock) is { } cutBefore)
+        if (map.Segments.FirstOrDefault(s => s.StartOffsetInBlock < offset && offset < s.EndOffsetInBlock) is { Run: { } straddled } within
+            && ContentTakingNoRoomAt(straddled, offset - within.StartOffsetInBlock) is { } cutBefore
+            && (deletedTextSide is not null || cutBefore.Name == W.fldChar))
         {
             preOp = TakeSnapshot();
             CutRunBefore(cutBefore);
@@ -568,7 +570,7 @@ public sealed partial class DocxSession
         // A run being split straddles the boundary, so it is no container's edge.
         else if (after is not null && !splitRun)
         {
-            var pastText = after.Name == W.r ? after.Elements().LastOrDefault(HoldsText)?.ElementsAfterSelf().FirstOrDefault() : null;
+            var pastText = after.Name == W.r ? after.Elements().LastOrDefault(CountsText)?.ElementsAfterSelf().FirstOrDefault() : null;
             if (pastText is not null && OutsideEveryField(pastText)
                 && ((pastText.ElementsAfterSelf().Prepend(pastText).FirstOrDefault(e => e.Name == W.fldChar) is { } opens
                     && (string?)opens.Attribute(W.fldCharType) == "begin")
@@ -951,6 +953,11 @@ public sealed partial class DocxSession
         return null;
     }
 
+    /// <summary>Whether <paramref name="node"/> counts a character. An empty text holds no character, so the text on
+    /// either side of a boundary is the nearest that counts one: an empty text after a field's begin character in the
+    /// run of the text before the field leaves the boundary at the field's edge (review of issue #1899).</summary>
+    private static bool CountsText(XElement node) => TextOf(node).Length > 0;
+
     /// <summary>A point in a link field's shown text (<see cref="PointInLinkText"/>): text goes right after
     /// <paramref name="Child"/>, a run's child; <paramref name="AfterInCode"/> when the text before the boundary is a
     /// field's code, as a merged link's address is.</summary>
@@ -977,10 +984,12 @@ public sealed partial class DocxSession
     private static LinkTextPoint? PointInLinkText(XElement paragraph, XElement after, XElement next, DeletedTextSide? side)
     {
         if (!paragraph.Descendants(W.fldChar).Any()
-            || after.Elements().LastOrDefault(HoldsText) is not { } from || next.Elements().FirstOrDefault(HoldsText) is not { } to)
+            || after.Elements().LastOrDefault(CountsText) is not { } from
+            || next.Elements().FirstOrDefault(CountsText) is not { } to)
             return null;
         // Each run child from `after`'s text up to `next`'s, but a run's properties: a point after them would cut the run
-        // before its first content, leaving an empty run.
+        // before its first content, leaving an empty run. The texts are the last and first that count a character: an
+        // empty text beside a field character in the same run is walked past like the field character.
         var children = from.ElementsAfterSelf()
             .Concat(paragraph.DescendantsTrimmed(e => e.Name == W.txbxContent || IsPicture(e)).Where(e => e.Name == W.r
                 && e.IsAfter(after) && e.IsBefore(next)).SelectMany(r => r.Elements()))

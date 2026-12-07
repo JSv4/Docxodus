@@ -91,7 +91,7 @@ async function open(page: Page, fieldXml: string, tracked = false, shape: Shape 
     w.edits = [];
     w.editor = D.DocxEditor.open(container, bytes, D, {
       onEditFailed: (e: unknown) => w.failures.push(e),
-      onEdit: (e: unknown) => w.edits.push(e),
+      onEdit: (e: unknown) => { w.edits.push(e); w.onEditHook?.(e); },
       ...(tracked ? { trackedChanges: 1 /* TrackedChangeMode.RenderInline */, revisionAuthor: 'Reviewer' } : {}),
     });
     w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('p[data-anchor][contenteditable="true"]'));
@@ -848,6 +848,62 @@ test.describe('a link built from a merged address keeps its address', () => {
           })).toEqual({ text, failures: [] });
         });
     }
+
+    // So it does when one edit takes several such links: an address that starts another's takes no other's place, and a
+    // marker the browser copied, taken for its link at an earlier edit, goes back in its link's order.
+    const path = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Path '), run('#harbor/path')) + code('" '), run('Visit'));
+    for (const [how, fieldXml, notes, copied, from, to, text] of [
+      ['a link whose address starts the address of a link kept for its note citation', harbor + run(' and ') + path,
+        ['Lead #harborGate and #harbor/pathVis'.length], false, ['Gate', 0], ['it', 2], '1. Lead #harbor/path tailX'],
+      ['the marker of the second of two links kept for their note citations copied by the browser',
+        mergedLink + run(' and ') + harbor, ['Lead #mergedVis'.length, 'Lead #mergedVisit and #harborGa'.length], true,
+        ['Vis', 0], ['te', 2], '1. Lead #merged#harbor tailX'],
+    ] as const) {
+      test(`text typed in a list item after a selection taking all of the display text of two links, ${how}${suffix}`,
+        async ({ page }) => {
+          await open(page, fieldXml, tracked, 'apart', [...notes]);
+          await page.evaluate(() => (window as any).block().focus());
+          await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+          await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
+            .toBe(true);
+          if (copied) {
+            await page.evaluate(() => {
+              const marker = (window as any).block().querySelectorAll('[data-field="code"]')[1] as HTMLElement;
+              marker.replaceWith(marker.cloneNode(true));
+            });
+            // An edit the page saves nothing for yet takes the copy for its link: a letter typed and taken back.
+            await typeAtEnd(page, 'Y');
+            await page.keyboard.press('Backspace');
+          }
+          await selectTexts(page, from, to);
+          await page.keyboard.press('Delete');
+          await typeAtEnd(page, 'X');
+          await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+          expect(await page.evaluate(() => {
+            const w = window as any;
+            const s = w.Docxodus.openTypedSession(w.editor.save());
+            try {
+              const item = Object.keys(s.project().anchorIndex).find((id) => id.startsWith('li:body:'))!;
+              return { text: s.getAnchorInfo(item).visibleText as string, failures: w.failures };
+            } finally { s.close(); }
+          })).toEqual({ text, failures: [] });
+        });
+    }
+
+    // The paragraph is shown again before the host hears of the edit, so a host that moves the focus then keeps it.
+    test(`a host that moves the focus as it hears all of a link's display text deleted keeps it${suffix}`, async ({ page }) => {
+      await open(page, mergedLink, tracked);
+      await page.evaluate(() => {
+        const input = document.body.appendChild(document.createElement('input'));
+        input.id = 'host-input';
+        (window as any).onEditHook = () => input.focus();
+      });
+      await inDisplayText(page, 0, 'Visit'.length);
+      await page.keyboard.press('Backspace');
+      await expect.poll(() => page.evaluate(() => (window as any).edits.length)).toBe(1);
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe('host-input');
+      expect(await saved(page)).toEqual({ text: 'Lead  tail', failures: [] });
+    });
 
     // The edit is committed as any is: when the paragraph is left, the page shows the document's paragraph, the link's
     // display text struck through as a tracked deletion.
@@ -1764,6 +1820,9 @@ test("Ctrl+Z after all of a merged link's display text is deleted in a header ba
     });
     await page.keyboard.press('Backspace');
     await page.keyboard.press('Control+z');
+    // The undo took back the body's typing, the last edit saved; the band's deletion is still only on the page.
+    await expect.poll(() => body.evaluate((block) => block.textContent ?? '')).not.toContain('Body');
+    expect(await header.evaluate((block) => block.textContent ?? '')).not.toContain('Visit');
     await body.click();
     const shown = () => header.evaluate((block) => (block.textContent ?? '').trim());
     const onScreen = await shown();

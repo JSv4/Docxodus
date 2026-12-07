@@ -1040,7 +1040,8 @@ function keepCodeMarkers(el: HTMLElement): void {
   const records = committedCodeLinks.get(el) ?? [];
   // Chromium can put an equal copy in a marker's place as it edits around it (issue #1887): the copy is the marker then,
   // and the original, put back too, would count the address twice. A copy is a marker the last commit did not record.
-  const recorded = new Set((committedFields.get(el) ?? []).map(([field]) => field));
+  const fields = committedFields.get(el) ?? [];
+  const recorded = new Set(fields.map(([field]) => field));
   // A copy a link took at an earlier edit, still unrecorded, is that link's marker now, no other's to take.
   const held = new Set(records.flatMap(([, markers]) => markers));
   const copies = liveFields(el).filter((field) => isCodeMarker(field) && !recorded.has(field) && !held.has(field));
@@ -1049,7 +1050,11 @@ function keepCodeMarkers(el: HTMLElement): void {
   for (const [pieces, markers, showed] of records) {
     markers.forEach((marker, i) => {
       const copy = el.contains(marker) ? -1 : copies.findIndex((other) => fieldKey(other) === fieldKey(marker));
-      if (copy >= 0) markers[i] = copies.splice(copy, 1)[0];
+      if (copy < 0) return;
+      markers[i] = copies.splice(copy, 1)[0];
+      // At the marker's recorded place, as the addresses put back are ordered (`keepAddressesTheSessionKept`).
+      const entry = fields.find(([field]) => field === marker);
+      if (entry) entry[0] = markers[i];
     });
     // Markers outside a link stay while the edit leaves them all; taken in part, the rest go with them.
     if (!pieces.length && markers.every((marker) => el.contains(marker))) continue;
@@ -4857,9 +4862,7 @@ export class DocxEditor {
       this.options.onEdit?.({ anchorId: ref?.id ?? fullId, unid: ref?.unid ?? unid });
       return;
     }
-    const caret = caretOffsetIn(el);
-    const fresh = this.swapBlock(el, unid, ref);
-    if (fresh && caret !== null) selectRange(fresh, caret, 0);
+    this.swapBlock(el, unid, ref, true, caretOffsetIn(el));
   }
 
   /**
@@ -4882,19 +4885,35 @@ export class DocxEditor {
       while (n < a.length && n < b.length && a[n] === b[n]) n++;
       return n;
     };
-    // In their order in the text, each one's place found past those before it.
+    // In their order in the text.
     const recordedAt = new Map((committedFields.get(el) ?? []).map(([field, at]) => [field, at]));
     dropped.sort((a, b) => (recordedAt.get(a[0]) ?? 0) - (recordedAt.get(b[0]) ?? 0));
-    for (const markers of dropped) {
-      const text = blockContentText(el).replace(/\u00a0$/, " ");
-      const address = markers.map((marker) => stripBidi(fieldText(marker))).join("");
-      if (!address || text.length + address.length > kept.length) continue;
-      let at = -1, best = -1;
-      for (let i = 0, same = matching(text, kept); i <= same; i++) {
-        const score = kept.startsWith(address, i) ? i + matching(text.slice(i), kept.slice(i + address.length)) : -1;
-        if (score > best) [at, best] = [i, score];
+    const addresses = dropped.map((markers) => markers.map((marker) => stripBidi(fieldText(marker))).join(""));
+    // Each one's place, or null where the session did not keep it, found for all at once: one at a time, an address that
+    // starts another's, as `#harbor` does `#harbor/path`, could take the other's place. Of the ways to put some back,
+    // each past those before it, the one after which the most of the session's text matches; of equals, the first, so
+    // the earlier place, and putting one back before leaving it out. The search ends at the session's text, or after a
+    // few thousand tries, with the best yet.
+    let places: (number | null)[] = [], best = -1, tries = 4096;
+    const search = (g: number, text: string, from: number, chosen: (number | null)[]): void => {
+      if (best === kept.length || --tries < 0) return;
+      if (g === addresses.length) {
+        const score = matching(text, kept);
+        if (score > best) [places, best] = [chosen, score];
+        return;
       }
-      if (at < 0) continue;
+      const address = addresses[g];
+      if (address && text.length + address.length <= kept.length) {
+        for (let i = from, same = matching(text, kept); i <= same; i++) {
+          if (kept.startsWith(address, i)) search(g + 1, text.slice(0, i) + address + text.slice(i), i + address.length, [...chosen, i]);
+        }
+      }
+      search(g + 1, text, from, [...chosen, null]);
+    };
+    search(0, blockContentText(el).replace(/\u00a0$/, " "), 0, []);
+    dropped.forEach((markers, g) => {
+      const at = places[g];
+      if (at === null || at === undefined) return;
       const { node, offset } = contentPositionIn(el, at);
       const range = el.ownerDocument.createRange();
       range.setStart(node, offset);
@@ -4910,8 +4929,8 @@ export class DocxEditor {
       const markup = el.ownerDocument.createDocumentFragment();
       markup.append(...markers);
       range.insertNode(markup);
-      if (caret !== null && caret > at) caret += address.length;
-    }
+      if (caret !== null && caret > at) caret += addresses[g].length;
+    });
     if (caret !== null) placeCaretAtOffset(el, caret);
   }
 
@@ -7217,8 +7236,10 @@ export class DocxEditor {
     };
   }
 
-  /** Re-render one block from the live session by EditResult ref, swapping it in place. */
-  private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true): HTMLElement | null {
+  /** Re-render one block from the live session by EditResult ref, swapping it in place; with `caret`, a caret offset in
+   *  its text, the caret goes there before the host hears of the edit, so a host that moves the focus keeps it. */
+  private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true, caret: number | null = null):
+    HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;
@@ -7227,6 +7248,7 @@ export class DocxEditor {
     if (fresh && this.remountSplitParagraph(oldEl, fresh, focus ? oldEl : null)) {
       // Unfocused, the block is still the one edited (`replaceAll` follows it), not the one the caret was in.
       if (!focus) this.activeBlock = this.editableList().find((block) => block.getAttribute("data-anchor") === newUnid) ?? null;
+      if (caret !== null && this.activeBlock) selectRange(this.activeBlock, caret, 0);
       this.options.onEdit?.({ anchorId, unid: newUnid });
       return this.activeBlock;
     }
@@ -7244,6 +7266,7 @@ export class DocxEditor {
     // The throwaway render numbers citation markers from 1 — repair in place.
     this.maybeRenumberNotes(fresh);
     if (inBand) this.region!.afterStoryEdit(fresh);
+    if (caret !== null) selectRange(fresh, caret, 0);
     this.options.onEdit?.({ anchorId, unid: newUnid });
     return fresh;
   }

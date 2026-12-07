@@ -56,10 +56,13 @@ public class DocxSessionFieldEdgeTests
     }
 
     /// <summary>"Gate " + field + " wide", with the field's begin character in the run of "Gate " (<paramref name="shape"/>
-    /// "joined-begin"), its end character in the run of " wide" ("joined-end"), or each in a run of its own ("apart").</summary>
+    /// "joined-begin", and an empty text after it in "joined-begin-then-empty-text"), its end character in the run of
+    /// " wide" ("joined-end"), or each in a run of its own ("apart").</summary>
     private static string Paragraph(string field, string shape) => shape switch
     {
         "joined-begin" => "<w:r><w:t xml:space=\"preserve\">Gate </w:t><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+            + field[Char("begin").Length..] + Run(" wide"),
+        "joined-begin-then-empty-text" => "<w:r><w:t xml:space=\"preserve\">Gate </w:t><w:fldChar w:fldCharType=\"begin\"/><w:t/></w:r>"
             + field[Char("begin").Length..] + Run(" wide"),
         "joined-end" => Run("Gate ") + field[..^Char("end").Length]
             + "<w:r><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> wide</w:t></w:r>",
@@ -114,13 +117,17 @@ public class DocxSessionFieldEdgeTests
     public void TextTypedBeforeAFieldWhoseBeginSharesTheTextsRun_GoesBeforeTheField(string name, bool tracked)
     {
         var (xml, _, shown) = FieldNamed(name);
-        using var session = Open(Paragraph(xml, "joined-begin"), tracked);
+        // An empty text after the begin character counts no character, so the boundary is still the field's edge.
+        foreach (var shape in new[] { "joined-begin", "joined-begin-then-empty-text" })
+        {
+            using var session = Open(Paragraph(xml, shape), tracked);
 
-        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 0, "X").Success);
+            Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate ".Length, 0, "X").Success);
 
-        Assert.Equal(($"Gate X{shown} wide", FieldCount(xml)), View(session.Save()));
-        if (tracked)
-            Assert.Equal(($"Gate {shown} wide", FieldCount(xml)), View(session.Save(), reject: true));
+            Assert.Equal(($"Gate X{shown} wide", FieldCount(xml)), View(session.Save()));
+            if (tracked)
+                Assert.Equal(($"Gate {shown} wide", FieldCount(xml)), View(session.Save(), reject: true));
+        }
     }
 
     [Theory]
@@ -270,9 +277,9 @@ public class DocxSessionFieldEdgeTests
 
     /// <summary>A merged link to `#harbor` showing <paramref name="display"/>, its separate character in a run of its own,
     /// or sharing the run of the display text's first characters.</summary>
-    private static string MergedLink(string display, bool sharedSeparate = false) => Char("begin") + Code(Merged)
+    private static string MergedLink(string display, string? sharedSeparate = null) => Char("begin") + Code(Merged)
         + Field(Code(" MERGEFIELD Site "), Run("#harbor")) + Code("\" ")
-        + (sharedSeparate ? $"<w:r><w:fldChar w:fldCharType=\"separate\"/><w:t>{display}</w:t></w:r>" : Char("separate") + display)
+        + (sharedSeparate is { } head ? $"<w:r>{head}<w:fldChar w:fldCharType=\"separate\"/><w:t>{display}</w:t></w:r>" : Char("separate") + display)
         + Char("end");
 
     private const string Del = "<w:del w:id=\"91\" w:author=\"Other\" w:date=\"2026-01-01T00:00:00Z\">";
@@ -286,11 +293,26 @@ public class DocxSessionFieldEdgeTests
         { "before a MERGEFIELD in a link's display text",
             Field(Code(" HYPERLINK \"#harbor\" "), Run("Visit ") + Field(Code(" MERGEFIELD Name "), Run("Ann"))),
             "Visit ".Length, null, "Gate Visit XAnn wide", "MERGEFIELD", "Ann", null },
+        { "before a MERGEFIELD whose begin shares the run of the display text before it, then an empty text",
+            Field(Code(" HYPERLINK \"#harbor\" "), "<w:r><w:t xml:space=\"preserve\">Visit </w:t><w:fldChar w:fldCharType=\"begin\"/><w:t/></w:r>"
+                + Code(" MERGEFIELD Name ") + Char("separate") + Run("Ann") + Char("end")),
+            "Visit ".Length, null, "Gate Visit XAnn wide", "MERGEFIELD", "Ann", null },
         { "control: after a PAGE field in a link's display text",
             Field(Code(" HYPERLINK \"#harbor\" "), Run("Page ") + Field(Code(" PAGE "), Run("3")) + Run(" now")),
             "Page 3".Length, null, "Gate Page 3X now wide", "PAGE", "3", null },
         { "the display text sharing the separate character's run",
-            MergedLink("Dock", sharedSeparate: true), "#harbor".Length, null, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
+            MergedLink("Dock", sharedSeparate: ""), "#harbor".Length, null, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
+        { "the display text sharing the separate character's run after an empty text",
+            MergedLink("Dock", sharedSeparate: "<w:t/>"), "#harbor".Length, null, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
+        { "the address, the link's separate character and its display text sharing one run",
+            Char("begin") + Code(Merged) + Char("begin") + Code(" MERGEFIELD Site ") + Char("separate")
+                + "<w:r><w:t>#harbor</w:t><w:fldChar w:fldCharType=\"end\"/><w:instrText xml:space=\"preserve\">\" </w:instrText>"
+                + "<w:fldChar w:fldCharType=\"separate\"/><w:t>Dock</w:t></w:r>" + Char("end"),
+            "#harbor".Length, null, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
+        { "after a PAGE field whose end shares a run with its result and the text after it, stepping out of the field",
+            Char("begin") + Code(" PAGE ") + Char("separate")
+                + "<w:r><w:t>3</w:t><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> now</w:t></w:r>",
+            "3".Length, null, "Gate 3X now wide", "PAGE", "3", null },
         { "the display text bold after a merged address",
             MergedLink("<w:r><w:rPr><w:b/></w:rPr><w:t>Dock</w:t></w:r>"), "#harbor".Length, null, "Gate #harborXDock wide",
             "HYPERLINK", "XDock", "b" },
@@ -358,6 +380,34 @@ public class DocxSessionFieldEdgeTests
             // A run cut where the text goes leaves no empty piece behind.
             Assert.DoesNotContain(body.Descendants(W.r), r => r.Elements().All(e => e.Name == W.rPr));
         }
+    }
+
+    /// <summary>"Gate " and a PAGE field showing "3" whose end character shares the run of "3" and " now", in
+    /// <paramref name="wrapper"/>'s element when one is named.</summary>
+    private static string PageEndSharingARun(string? wrapper) => Run("Gate ") + Char("begin") + Code(" PAGE ") + Char("separate")
+        + (wrapper is null ? "" : $"<w:{wrapper} w:id=\"93\" w:author=\"Other\" w:date=\"2026-01-01T00:00:00Z\">")
+        + "<w:r><w:t>3</w:t><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> now</w:t></w:r>"
+        + (wrapper is null ? "" : $"</w:{wrapper}>");
+
+    /// <summary>A run cut at a field character for text inserted with no side (review of issue #1899) belongs to the
+    /// insertion: one undo step takes both back, and a refusal after the cut, as at another author's move, puts the run
+    /// back whole.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARunCutAtAFieldCharacter_GoesWithTheInsertion(bool tracked)
+    {
+        using var session = Open(PageEndSharingARun(null), tracked);
+        var before = Body(session.Save()).ToString(SaveOptions.DisableFormatting);
+        Assert.True(session.ReplaceTextAtSpan(Anchor(session), "Gate 3".Length, 0, "X").Success);
+        Assert.True(session.Undo());
+        Assert.Equal(before, Body(session.Save()).ToString(SaveOptions.DisableFormatting));
+
+        using var moved = Open(PageEndSharingARun("moveTo"), tracked);
+        var unmoved = Body(moved.Save()).ToString(SaveOptions.DisableFormatting);
+        Assert.Equal(EditErrorCode.UnsupportedInlineBoundary,
+            moved.ReplaceTextAtSpan(Anchor(moved), "Gate 3".Length, 0, "X").Error?.Code);
+        Assert.Equal(unmoved, Body(moved.Save()).ToString(SaveOptions.DisableFormatting));
     }
 
     /// <summary>Text at the end of a simple field nested in a link's display text goes after the simple field, still in the
