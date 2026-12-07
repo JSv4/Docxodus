@@ -20,6 +20,7 @@ interface Shape {
   vmlFirst?: boolean; linked?: boolean; list?: boolean; floating?: boolean; placedFirst?: boolean; untrackedFirst?: boolean;
   splitByDeletedBreak?: { theirs: boolean };
   widths?: readonly number[]; altText?: string; titles?: readonly string[]; bridgeWithout?: readonly string[];
+  next?: string;
 }
 
 const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
@@ -128,6 +129,7 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
       ? D.openTypedSession(blank.save(), JSON.stringify({ trackedChanges: 'render_inline', revisionAuthor: author }))
       : blank;
     for (const [k, at] of order.entries()) if (!(shape.untrackedFirst && k === 0)) insert(s, k, at);
+    if (shape.next && !s.insertParagraph(paragraph(s), 'after', shape.next).success) throw new Error('insertParagraph');
     const bytes = s.save();
     s.close();
     if (s !== blank) blank.close();
@@ -596,6 +598,51 @@ test('in page view, replacing all from the find bar in a paragraph with a pictur
   expect(done).toEqual({ replaced: 2, focused: true });
   expect(await drawnPictures(page)).toBe(1);
   expect(await saved(page)).toMatchObject({ content: '[Picture 1]ab XY XY', failures: [] });
+});
+
+/** The text of each saved paragraph, in order, joined by `|`. */
+const savedParagraphs = (page: Page) => page.evaluate(() => {
+  const w = window as any;
+  const s = w.Docxodus.openTypedSession(w.editor.save());
+  try {
+    return Object.keys(s.project().anchorIndex).filter((id) => /^(p|li):/.test(id)).map((id) =>
+      Array.from(new DOMParser().parseFromString(s.raw.getXml(id), 'application/xml').getElementsByTagNameNS(
+        'http://schemas.openxmlformats.org/wordprocessingml/2006/main', 't')).map((t) => t.textContent).join('')).join('|');
+  } finally { s.close(); }
+});
+
+// Review of issue #1906: in page view, a replacement in a paragraph whose picture the page placed outside it redraws
+// the page, as one in a paragraph split over pages does, which rebuilds every paragraph shown.
+test('in page view, replacing all from the find bar reaches a paragraph after one with a picture placed on the page', async ({ page }) => {
+  await openWithPictures(page, 'ab cd', [0], { paginated: true }, undefined, { placedFirst: true, next: 'cd ef' });
+  const replaced = await page.evaluate(() => {
+    const bar = document.body.appendChild(document.createElement('input'));
+    bar.focus();
+    return (window as any).editor.replaceAll('cd', 'XY', { focus: false });
+  });
+  expect(replaced).toBe(2);
+  expect(await savedParagraphs(page)).toBe('ab XY|XY ef');
+});
+
+test('in page view, a replacement in a paragraph with a picture placed on the page keeps text still being typed in the next', async ({ page }) => {
+  await openWithPictures(page, 'ab cd', [0], { paginated: true }, undefined, { placedFirst: true, next: 'cd ef' });
+  await page.evaluate(() => {
+    const next: HTMLElement = Array.from((window as any).container.querySelectorAll('[data-anchor][contenteditable="true"]') as NodeListOf<HTMLElement>)
+      .find((block) => block.textContent === 'cd ef')!;
+    next.focus();
+    const walker = document.createTreeWalker(next, NodeFilter.SHOW_TEXT);
+    let last: Text | null = null;
+    while (walker.nextNode()) last = walker.currentNode as Text;
+    window.getSelection()!.collapse(last!, last!.length);
+  });
+  await page.keyboard.type('Z');
+  const replaced = await page.evaluate(() => {
+    const w = window as any;
+    const first = w.editor.find('cd').find((m: any) => m.block.textContent.startsWith('ab'));
+    return w.editor.replaceMatch(first, 'XY', { focus: false });
+  });
+  expect(replaced).toBe(true);
+  expect(await savedParagraphs(page)).toBe('ab XY|cd efZ');
 });
 
 test('in page view, Backspace takes an inline picture beside one placed on the page, which stays', async ({ page }) => {
