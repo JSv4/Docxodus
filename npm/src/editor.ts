@@ -1678,8 +1678,11 @@ function caretOffsetIn(block: HTMLElement): number | null {
 function deletedTextSideOf(block: HTMLElement, start: number, length: number): "before" | "after" | undefined {
   let before = false;
   let after = false;
-  // Only whitespace may separate the content from the typed text: an empty paragraph's
-  // placeholder space can sit between them, on either side.
+  // Content at the typed text's edge decides. Failing that, whitespace may separate the content from the typed text: an
+  // empty paragraph's placeholder space can sit between them, on either side. A space of the document's can too, so
+  // content a space away does not outweigh content at the edge, as a second picture past a space does not.
+  let atEdgeBefore = false;
+  let atEdgeAfter = false;
   const text = blockContentText(block);
   const blank = (from: number, to: number) => from <= to && trimSpaces(text.slice(from, to)).length === 0;
   const noRoom = [
@@ -1691,9 +1694,12 @@ function deletedTextSideOf(block: HTMLElement, start: number, length: number): "
     const parent = node.parentNode;
     if (!parent) continue;
     const at = contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, node));
+    if (at === start) atEdgeAfter = true;
+    else if (at === start + length) atEdgeBefore = true;
     if (blank(at, start)) after = true;
     else if (blank(start + length, at)) before = true;
   }
+  if (atEdgeBefore !== atEdgeAfter) return atEdgeBefore ? "before" : "after";
   return before === after ? undefined : before ? "before" : "after";
 }
 

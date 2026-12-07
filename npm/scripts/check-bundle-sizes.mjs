@@ -207,7 +207,9 @@ const budgetsKiB = {
   // caret break, a typed space after a field, hidden text kept off the page in every block) add 626/628/635 gzip
   // bytes: 170.067/170.142/148.940 KiB. Raised the same way. Its review round (each editor's field texts let go when it
   // closes, fields kept when the ribbon moves a document it opens into its surface) adds 105/102/83: 170.170/170.241/
-  // 149.021 KiB. Raised the same way.
+  // 149.021 KiB. Raised the same way. Its next review round (a picture between two texts of one run, the side of two
+  // pictures a space apart told by the one the typed text touches) adds 37/36/33: 170.207/170.277/149.054 KiB, which
+  // embed still fits with 0.09 KiB to spare; IIFE and editor are raised the same way.
   // A link built from a merged address edited in place (#1899: its hidden code markers kept through any edit that takes
   // them, Backspace, Delete and Enter acting past them, a selection across paragraphs replaced around them or taking the
   // field whole, an IME composition beside them) adds 814/812/830 gzip bytes over #1898's review round: 170.965/171.034/
@@ -243,7 +245,7 @@ const budgetsKiB = {
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886, above).
   // Undo repaints a table cell or note (#1893, above).
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
-  // The editor's field follow-ups (#1898, above).
+  // The editor's field follow-ups (#1898, above), and their review rounds.
   // A link built from a merged address edited in place (#1899, above).
   'embed.iife.js': 171.1,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
@@ -263,7 +265,7 @@ const budgetsKiB = {
   // Copy and cut written by the editor, and edits refused in field-code paragraphs (#1886): see the embed budget.
   // Undo repaints a table cell or note (#1893): see the embed budget.
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
-  // The editor's field follow-ups (#1898): see the embed budget.
+  // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
   // A link built from a merged address edited in place (#1899): see the embed budget.
   'editor.bundle.js': 149.9,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
