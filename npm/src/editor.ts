@@ -1775,7 +1775,8 @@ function blockContentText(block: Node, shown = false): string {
 /** Blocks the user typed or pasted a U+00A0 into, whose non-breaking spaces all stay as they are. */
 const enteredNbsp = new WeakSet<Element>();
 
-/** Record a U+00A0 the user enters, typed or pasted: see {@link typedText}. */
+/** Record a U+00A0 the user enters, typed or pasted: see {@link typedText}. Called on `beforeinput`, whose paste data
+ *  every Chromium gives (older builds give an `input` event none), and on `input`. */
 function noteEnteredNbsp(block: HTMLElement, event: Event): void {
   const input = event as InputEvent;
   if ((input.data ?? input.dataTransfer?.getData("text/plain") ?? "").includes("\u00a0")) enteredNbsp.add(block);
@@ -3938,6 +3939,7 @@ export class DocxEditor {
       noteTypedSpace(el, ev);
     });
     el.addEventListener("beforeinput", (ev) => {
+      noteEnteredNbsp(el, ev);
       editSelectionHoldingFields(el, ev as InputEvent);
       guardChromeDeletion(el, ev as InputEvent);
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);

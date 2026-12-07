@@ -1829,15 +1829,33 @@ test('typing after a real space that follows an atom whose result is empty', asy
   expect(await saved(page)).toEqual({ text: 'Dr x', failures: [] });
 });
 
+async function pasteText(page: Page, text: string) {
+  await page.evaluate((text) => navigator.clipboard.writeText(text), text);
+  await page.keyboard.press('Control+V');
+}
+
 // Text typed after a field at the paragraph's end is outside the runs, where Chromium writes U+00A0 for a typed space so
 // it shows; it is a space (issue #1898). A U+00A0 the user enters there, and one the document holds, stay what they are.
 for (const [name, lead, typed, text] of [
   ['a typed space followed by text', 'Lead ', (page: Page) => page.keyboard.type(' x'), 'Lead 1First x'],
   ['typed spaces around text', 'Lead ', (page: Page) => page.keyboard.type('  x  y '), 'Lead 1First  x  y '],
   ['an entered U+00A0', 'Lead ', (page: Page) => page.keyboard.insertText('\u00a0x'), 'Lead 1First\u00a0x'],
+  ['a pasted U+00A0', 'Lead ', (page: Page) => pasteText(page, '\u00a0x'), 'Lead 1First\u00a0x'],
+  // Chromium builds before the `insertFromPaste` dataTransfer change give an `input` event no paste data; `beforeinput`
+  // has it.
+  ['a pasted U+00A0 whose input event carries no paste data', 'Lead ', async (page: Page) => {
+    await page.evaluate(() => {
+      const own = Object.getOwnPropertyDescriptor(InputEvent.prototype, 'dataTransfer')!;
+      Object.defineProperty(InputEvent.prototype, 'dataTransfer', {
+        configurable: true, get() { return this.type === 'input' ? null : own.get!.call(this); },
+      });
+    });
+    await pasteText(page, '\u00a0x');
+  }, 'Lead 1First\u00a0x'],
   ['a typed space after the document\'s U+00A0', 'Sec\u00a05 ', (page: Page) => page.keyboard.type(' x'), 'Sec\u00a05 1First x'],
 ] as const) {
-  test(`${name} after a field at the end of a paragraph is saved as typed`, async ({ page }) => {
+  test(`${name} after a field at the end of a paragraph is saved as typed`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await openParagraph(page, run(lead) + fields[0].xml, {});
     await typeAtEnd(page, '');
     await typed(page);
