@@ -1095,6 +1095,82 @@ test.describe('a link built from a merged address keeps its address', () => {
       });
     }
 
+    // Where the session gives no render of the paragraph that stopped alone, it is shown again with the rest of the page.
+    // The next paragraph, which the page then holds in a new element, keeps its own link's address: a replacement stops
+    // at the paragraph before it, and a format, which each paragraph takes in turn, still reaches it, on the page too.
+    for (const command of ['typed over', 'made bold'] as const) {
+      test(`a selection across paragraphs ${command} after all of the display text of a link kept for its note citation went unsettled, then shown again with the page, keeps the next paragraph's link${suffix}`,
+        async ({ page }) => {
+          await open(page, harbor, tracked, 'apart', ['Lead #harborGa'.length], undefined,
+            { after: [`<w:p>${run('Next ')}${mergedLink}</w:p>`] });
+          await page.evaluate(() => {
+            const w = window as any, block: HTMLElement = w.block(), editor = w.editor;
+            const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              if ((n as Text).parentElement!.closest('a[href]:not([data-field])') && ['Ga', 'te'].includes((n as Text).data)) (n as Text).data = '';
+            }
+            // The reading's render differs from the page; the one to show the paragraph again with is withheld.
+            const renderInto = editor.renderInto;
+            let calls = 0;
+            editor.renderInto = (id: string) => {
+              if (++calls === 2) {
+                editor.renderInto = renderInto;
+                w.withheld = true;
+                return null;
+              }
+              const rendered = renderInto.call(editor, id) as HTMLElement;
+              rendered.querySelector('[data-field="code"]')!.setAttribute('data-field-cached', '#elsewhere');
+              return rendered;
+            };
+            block.focus();
+            const first = (b: HTMLElement) => document.createTreeWalker(b, NodeFilter.SHOW_TEXT).nextNode()!;
+            window.getSelection()!.setBaseAndExtent(first(block), 1, first(w.blocks()[1]), 2);
+          });
+          if (command === 'typed over') await page.keyboard.press('X');
+          else await page.evaluate(() => (window as any).editor.format('bold'));
+          expect(await page.evaluate(() => (window as any).withheld)).toBe(true);
+          expect((await savedParagraphs(page)).map(({ text }) => text.trim())).toEqual(['Lead #harbor tail', 'Next #mergedVisit']);
+          expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+          if (command === 'typed over') {
+            // The host hears once, of the paragraph that stopped.
+            expect(await page.evaluate(() => {
+              const w = window as any;
+              return w.edits.map((edit: { anchorId: string }) => edit.anchorId === w.editor.anchorIdOf(w.block()));
+            })).toEqual([true]);
+          } else expect(await boldInNext(page)).toEqual({ page: true, saved: true });
+        });
+    }
+
+    // In page view, a refused edit in a paragraph shown over a page break lays the pages out again, the next paragraph's
+    // with them: a format across both still reaches the next paragraph, whose link keeps its address.
+    test(`a format across a paragraph shown over a page break, whose edit is refused, and the next one keeps the next paragraph's link, in page view${suffix}`,
+      async ({ page }) => {
+        await openBlocks(page, [run('Alpha') + '<w:r><w:br w:type="page"/></w:r>' + run('Omega'), `<w:p>${run('Next ')}${mergedLink}</w:p>`],
+          { paginated: true, ...(tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {}) });
+        expect(await page.evaluate(() => {
+          const w = window as any, block: HTMLElement = w.block(), editor = w.editor, id = editor.anchorIdOf(block);
+          const bridge = editor.exports.DocxSessionBridge;
+          for (const name of ['ReplaceText', 'ReplaceTextAtSpan']) {
+            const own = bridge[name];
+            bridge[name] = (handle: number, target: string, ...rest: unknown[]) => target === id
+              ? JSON.stringify({ success: false, error: { code: 'refused', message: 'refused by the test' } })
+              : own.call(bridge, handle, target, ...rest);
+          }
+          const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+          text.data += 'x';
+          block.focus();
+          w.next = w.blocks().find((b: HTMLElement) => b.textContent!.includes('Next'));
+          window.getSelection()!.setBaseAndExtent(text, 1, document.createTreeWalker(w.next, NodeFilter.SHOW_TEXT).nextNode()!, 2);
+          return block.getAttribute('data-docx-split-paragraph');
+        })).toBe('true');
+        await page.evaluate(() => (window as any).editor.format('bold'));
+        // The pages were laid out again: the next paragraph is a new element.
+        expect(await page.evaluate(() => (window as any).next.isConnected)).toBe(false);
+        expect((await savedParagraphs(page)).map(({ text }) => text.trim())).toEqual(['Alpha\nOmega', 'Next #mergedVisit']);
+        expect(await boldInNext(page)).toEqual({ page: true, saved: true });
+        expect((await page.evaluate(() => (window as any).failures)).length).toBe(1);
+      });
+
     // The address goes back where the session keeps it also where the text before the link reads as the address, so
     // either place gives the same text: deleting that text then deletes it, and the link keeps its address.
     test(`text before a link kept for its note citation that reads as its address, deleted from a list item${suffix}`,
@@ -3818,6 +3894,27 @@ async function savedNote(page: Page) {
     try {
       const id = Object.keys(s.project().anchorIndex).find((a) => /^(li|p):fn:/.test(a))!;
       return s.getAnchorInfo(id).visibleText as string;
+    } finally { s.close(); }
+  });
+}
+
+/** Whether the start of the paragraph holding `Next` shows bold on the page, and whether its `Ne`, the part a selection
+ *  into it held, is a bold run in the saved document. */
+async function boldInNext(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const shown = w.blocks().find((b: HTMLElement) => b.textContent!.includes('Next'))!;
+    const text = document.createTreeWalker(shown, NodeFilter.SHOW_TEXT).nextNode()!;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex)
+        .find((a) => a.startsWith('p:') && (s.getAnchorInfo(a).visibleText as string).includes('Next'))!;
+      // (tracked, the run's properties also hold the ones it had, in a property change)
+      const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const xml = new DOMParser().parseFromString(s.raw.getXml(id), 'application/xml');
+      const bold = Array.from(xml.getElementsByTagNameNS(W, 'r')).filter((r) => Array.from(r.getElementsByTagNameNS(W, 't')).map((t) => t.textContent).join('') === 'Ne'
+        && Array.from(r.children).some((rPr) => rPr.localName === 'rPr' && Array.from(rPr.children).some((b) => b.localName === 'b')));
+      return { page: Number(getComputedStyle(text.parentElement!).fontWeight) >= 600, saved: bold.length === 1 };
     } finally { s.close(); }
   });
 }

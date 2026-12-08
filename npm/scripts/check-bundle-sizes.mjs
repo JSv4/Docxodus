@@ -237,8 +237,10 @@ const budgetsKiB = {
   // part of a paragraph the page view splits where the page ends marked by the paginator as split, a stopped replacement
   // across paragraphs keeping its edit and naming its paragraph, Backspace and Delete beside a note citation not acting
   // past it, nor stepping over a shown deletion past it) adds 215/214/207 gzip bytes: 173.548/173.538/152.312 KiB. Raised
-  // the same way; pagination still fits.
-  'embed.bundle.js': 173.6,
+  // the same way; pagination still fits. Reading the links of a block the page no longer holds as the block's, and a
+  // format across blocks finding a block again by its anchor, bring them to 173.568/173.559/152.332 KiB, so embed and
+  // IIFE, left 0.032 and 0.041 KiB, go up.
+  'embed.bundle.js': 173.7,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -271,7 +273,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above), and their review rounds.
   // A link built from a merged address edited in place (#1899, above).
-  'embed.iife.js': 173.6,
+  'embed.iife.js': 173.7,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).

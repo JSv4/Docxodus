@@ -1074,7 +1074,9 @@ function keepCodeMarkers(el: HTMLElement): void {
       if (apart) markers[0].after(...markers.slice(1));
       continue;
     }
-    const live = pieces.filter((piece) => piece.isConnected && el.contains(piece));
+    // (in the block, whether or not the page still holds it: a command over several blocks flushes one the page showed
+    // again before it, as a whole story or with its pages laid out again, from the element it had)
+    const live = pieces.filter((piece) => el.contains(piece));
     const link = live[0];
     if (link && (live.some(linkShows) || !showed)) {
       if (markers.every((marker) => link.contains(marker))) {
@@ -5891,8 +5893,11 @@ export class DocxEditor {
     }
     const swapped: Array<{ el: HTMLElement; span: { start: number; length: number } | null }> = [];
     for (const t of edited) {
-      const fresh = this.swapBlock(t.block, t.unid!, t.res!.modified?.[0]);
-      swapped.push({ el: fresh ?? t.block, span: t.span });
+      // A flush before it showed the page again (`showAgain`): the block is found again by its anchor, as `replaceAll` does.
+      const block = t.block.isConnected ? t.block
+        : this.editableList().find((shown) => shown.getAttribute("data-anchor") === t.unid) ?? t.block;
+      const fresh = this.swapBlock(block, t.unid!, t.res!.modified?.[0]);
+      swapped.push({ el: fresh ?? block, span: t.span });
     }
     const first = swapped[0];
     const last = swapped[swapped.length - 1];
