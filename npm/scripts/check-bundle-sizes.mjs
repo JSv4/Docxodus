@@ -233,8 +233,12 @@ const budgetsKiB = {
   // target owning its markers, a cancelled composition's selection put back, Backspace or Delete beside a note citation
   // doing nothing, a note paragraph the page splits read only up to the next page, an item the page cannot give the
   // addresses back to shown again from the session) measures 173.338/173.329/152.109 KiB: each is set to the next 0.1
-  // KiB that leaves 0.05 KiB to spare.
-  'embed.bundle.js': 173.4,
+  // KiB that leaves 0.05 KiB to spare. Its next review round (a header's or footer's paragraph found again in its band, the
+  // part of a paragraph the page view splits where the page ends marked by the paginator as split, a stopped replacement
+  // across paragraphs keeping its edit and naming its paragraph, Backspace and Delete beside a note citation not acting
+  // past it, nor stepping over a shown deletion past it) adds 215/214/207 gzip bytes: 173.548/173.538/152.312 KiB. Raised
+  // the same way; pagination still fits.
+  'embed.bundle.js': 173.6,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -267,7 +271,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above), and their review rounds.
   // A link built from a merged address edited in place (#1899, above).
-  'embed.iife.js': 173.4,
+  'embed.iife.js': 173.6,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -287,7 +291,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
   // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
   // A link built from a merged address edited in place (#1899): see the embed budget.
-  'editor.bundle.js': 152.2,
+  'editor.bundle.js': 152.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

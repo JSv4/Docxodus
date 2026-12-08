@@ -4592,10 +4592,14 @@ export class PaginationEngine {
     const fragment = paragraph.cloneNode(false) as HTMLElement;
     const contents = range.cloneContents();
     fragment.appendChild(contents);
+    // The part keeping the paragraph's anchor shows only some of it, as one the converter splits at a break of its own
+    // does, which the editor reads to lay out the pages again rather than give the part the whole paragraph.
+    if (retainSourceIdentity && !isFinalFragment) fragment.setAttribute("data-docx-split-paragraph", "true");
 
     if (!retainSourceIdentity) {
       fragment.removeAttribute("id");
       fragment.removeAttribute("data-anchor");
+      fragment.removeAttribute("data-docx-split-paragraph");
       // A continuation starts with a normal line rather than repeating a first-
       // line/hanging indent. Keep the side margin so paragraph alignment remains.
       fragment.style.setProperty("margin-top", "0", "important");

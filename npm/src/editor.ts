@@ -849,9 +849,9 @@ function objectBesideCaret(block: HTMLElement, side: "before" | "after"): boolea
 /**
  * Remove the live character before (Backspace) or after (Delete) the collapsed caret, measured in
  * content offsets, which rendered deletions do not occupy, so the step skips over them. Only a
- * single-character deletion is stepped, and only across chrome: when a line break, tab, image or
- * field also lies between the caret and that character, or there is no character beyond the
- * deletion, nothing is removed. The caret stays where the removed character was.
+ * single-character deletion is stepped, and only across chrome: when a line break, tab, image,
+ * field or note citation (see `citationBesideCaret`) also lies between the caret and that
+ * character, or there is no character beyond the deletion, nothing is removed. The caret stays where the removed character was.
  */
 function deleteLiveCharacterBeyond(block: HTMLElement, inputType: string): void {
   const backward = inputType === "deleteContentBackward";
@@ -881,6 +881,7 @@ function deleteLiveCharacterBeyond(block: HTMLElement, inputType: string): void 
     gap.setEnd(node, from);
   }
   const between = gap.cloneContents();
+  if (between.querySelector("a.footnote-ref, a.endnote-ref")) return;
   between.querySelectorAll(GENERATED_CHROME_SELECTOR).forEach((chrome) => chrome.remove());
   if (between.querySelector(STEP_BLOCKER_SELECTOR)) return;
   node.textContent = text.slice(0, from) + text.slice(to);
@@ -942,6 +943,8 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   const forward = ev.inputType === "deleteContentForward" || ev.inputType === "deleteWordForward";
   if (ev.defaultPrevented || (!backward && !forward)) return;
   if (!block.ownerDocument.defaultView?.getSelection()?.isCollapsed) return;
+  // A note citation beside the caret takes the key (`deleteAdjacentFieldAtom`): the tab past it is not the key's.
+  if (citationBesideCaret(block, backward)) return;
   const caret = caretOffsetIn(block);
   if (caret === null) return;
   const at = backward ? caret - 1 : caret;
@@ -1220,7 +1223,8 @@ function fieldBesideCaret(block: HTMLElement, backward: boolean): HTMLElement | 
   });
 }
 
-/** The note citation just before (`backward`) or just after the collapsed caret, nothing between them that shows. */
+/** The note citation just before (`backward`) or just after the collapsed caret, nothing between them that shows: a
+ *  comment marker, which the editor hides, is stepped over, as by `stepOverCodeMarkers`. */
 function citationBesideCaret(block: HTMLElement, backward: boolean): HTMLElement | undefined {
   const selection = block.ownerDocument.defaultView?.getSelection();
   if (!selection?.isCollapsed || !selection.rangeCount) return undefined;
@@ -1231,6 +1235,7 @@ function citationBesideCaret(block: HTMLElement, backward: boolean): HTMLElement
     if (backward) gap.setStartAfter(citation), gap.setEnd(at.startContainer, at.startOffset);
     else gap.setStart(at.startContainer, at.startOffset), gap.setEndBefore(citation);
     const between = gap.cloneContents();
+    between.querySelectorAll("a.comment-marker").forEach((marker) => marker.remove());
     return !stripBidi(between.textContent ?? "") && !between.querySelector(STEP_BLOCKER_SELECTOR + ", " + GENERATED_CHROME_SELECTOR);
   });
 }
@@ -4332,7 +4337,7 @@ export class DocxEditor {
       // An empty paragraph shows a placeholder space the caret can sit after: it is at its start.
       // A tab or a line break is content, not placeholder padding.
       const atStart = (caretOffsetIn(el) === 0 || trimSpaces(blockContentText(el)).length === 0)
-        && !objectBesideCaret(el, "before");
+        && !objectBesideCaret(el, "before") && !citationBesideCaret(el, true);
       if (sel && sel.isCollapsed && atStart) {
         // A paginated note's first paragraph opens with its number, which is not run text, and
         // the note is its own story: there is nothing before the text to delete or merge into.
@@ -4365,7 +4370,11 @@ export class DocxEditor {
       // only the next paragraph of the same cell). Anywhere else the browser deletes as usual.
       const sel = typeof window !== "undefined" ? window.getSelection() : null;
       const at = sel?.isCollapsed ? caretOffsetIn(el) : null;
-      if (at === null || trimSpaces(blockContentText(el).slice(at)).length > 0 || objectBesideCaret(el, "after")) return;
+      // Beside a note citation the browser's own deletion is left to its guard (`deleteAdjacentFieldAtom`), which keeps it.
+      // The end of a part the page view splits off is not the paragraph's while the session holds text past it.
+      if (at === null || trimSpaces(blockContentText(el).slice(at)).length > 0 || objectBesideCaret(el, "after")
+        || citationBesideCaret(el, false) || (el.dataset.docxSplitParagraph === "true"
+          && trimSpaces(this.sessionTextOf(this.anchorIdOf(el) ?? "")?.slice(at) ?? "").length > 0)) return;
       const next = this.joinableNeighbour(el, 1);
       if (!next || next.querySelector(NOTE_NUMBER_SELECTOR)) {
         if (inTableCell) ev.preventDefault();
@@ -4922,7 +4931,7 @@ export class DocxEditor {
    * (`keepAddressesTheSessionKept`). The block is then shown again from the session, and the
    * caller must stop: the operation it was about to run would act on text the document does not
    * hold, at offsets measured in the rejected DOM. The host hears of a block shown again, unless not `announce`, as from
-   * a command in a transaction, which rolls the flush back when it stops.
+   * a command in a transaction, which keeps the flush as it stops and tells the host once the transaction is over.
    */
   private syncBlock(el: HTMLElement, fullId: string, announce = true): string | undefined {
     const result = this.commitOrRestore(el, fullId);
@@ -4997,9 +5006,10 @@ export class DocxEditor {
     // it there in turn, side by side; the other dropped links the session left out. Every marker the page shows must be one
     // of them. Where a marker the page shows and a dropped link's could each be the next, the one first in the text as last
     // committed, as a link right before another to the same address. A paragraph the page view splits at a break shows
-    // only its head, the part holding its anchor, whose markers alone are read; a note paragraph it splits across pages
-    // shows only the text up to where the next page takes over, so markers past that are the rest's, and so is one right
-    // there, unless a dropped link could go there too, which no reading settles. A way leading nowhere is not followed
+    // only its head, the part holding its anchor, whose markers alone are read; one it splits where the page ends, as a long
+    // note's, marked split all the same, shows only the text up to where the next page takes over, so markers past that
+    // are the rest's, and so is one right there, unless a dropped link could go there too, which no
+    // reading settles. A way leading nowhere is not followed
     // again.
     const markersOf = (block: HTMLElement) => liveFields(block).filter(isCodeMarker)
       .map((marker) => ({ marker, at: elementOffset(block, marker), text: stripBidi(fieldText(marker)) }));
@@ -5007,8 +5017,8 @@ export class DocxEditor {
       ? Array.from(rendered.children).find((part): part is HTMLElement => part.hasAttribute("data-anchor")) ?? rendered
       : rendered;
     const [held, shown] = [markersOf(head), markersOf(el)];
-    const end = this.options.paginated && el.closest(".page-footnotes")
-      && blockContentText(head, true).length > blockContentText(el, true).length ? blockContentText(el).length : Infinity;
+    const end = el.dataset.docxSplitParagraph === "true" && blockContentText(head, true).length > blockContentText(el, true).length
+      ? blockContentText(el).length : Infinity;
     const places: (number | null)[] = dropped.map(() => null);
     const deadEnds = new Set<string>();
     const fits = (k: number, h: number) => {
@@ -5528,7 +5538,7 @@ export class DocxEditor {
     const firstIndex = this.editableList().indexOf(first.block);
     const lines = text.split(/\r\n|\r|\n/);
     const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
-    let ok = true;
+    let ok = true, stopped = -1;
     let caretIndex = firstIndex, caretOffset = firstSpan.start + lines[0].length;
     // A refusal is reported once the replacement is rolled back and the page shown again, so the host never sees what
     // the steps before it made, the pending edits of the blocks (a picture taken out among them) included.
@@ -5538,7 +5548,12 @@ export class DocxEditor {
     try {
       // (typing not yet committed in any of them goes in first, so the spans match the session)
       const ids = targets.map((t) => (t.fullId ? this.syncBlock(t.block, t.fullId, false) : undefined));
-      if (ids.some((id) => !id)) throw new Error("a block could not be committed");
+      // Where the engine accepted the typing but the page could not be given back what the session kept, the typing
+      // stays: only the replacement stops, the block shown again from the session, and the host hears of that block.
+      if (ids.some((id) => !id)) {
+        if (!refused.length) stopped = targets.findIndex((t, k) => t.fullId && !ids[k]);
+        throw new Error("a block could not be committed");
+      }
       const step = (json: string) => {
         const res = this.parseEdit(json);
         if (!res.success) throw new Error("the engine refused the edit");
@@ -5592,7 +5607,7 @@ export class DocxEditor {
     } finally {
       this.heldFailures = outer;
       if (tx) {
-        if (ok) bridge.CommitTransaction!(tx);
+        if (ok || stopped >= 0) bridge.CommitTransaction!(tx);
         else bridge.RollbackTransaction?.(tx);
       }
     }
@@ -5603,7 +5618,11 @@ export class DocxEditor {
       this.remount(ok ? caretIndex : firstIndex);
       const target = this.editableList()[ok ? caretIndex : firstIndex];
       if (target) placeCaretAtOffset(target, ok ? caretOffset : firstSpan.start);
-      if (ok && target) this.options.onEdit?.({ anchorId: this.anchorIdOf(target) ?? "", unid: target.getAttribute("data-anchor") ?? "" });
+      // (the blocks are the ones the selection held, in order: the stop left them as they were)
+      const edited = ok ? target : this.editableList()[firstIndex + stopped];
+      if ((ok || stopped >= 0) && edited) {
+        this.options.onEdit?.({ anchorId: this.anchorIdOf(edited) ?? "", unid: edited.getAttribute("data-anchor") ?? "" });
+      }
     } finally {
       for (const error of refused) this.reportEditFailure(error);
     }
@@ -7381,22 +7400,27 @@ export class DocxEditor {
 
   /** Show `el` again from the session where its page could not be given the addresses the session kept
    *  (`keepAddressesTheSessionKept`): `swapBlock`, or, where the session gives no render of the block alone, the whole
-   *  story again (`refreshAfter`), so the page keeps no text the session does not hold. */
+   *  story again (`refreshAfter`), so the page keeps no text the session does not hold. The block is then found again by
+   *  its anchor in that story: a header's or footer's blocks are not the body's. */
   private showAgain(el: HTMLElement, ref: AnchorRef | undefined, focus: boolean, caret: number | null, announce = true): void {
-    if (this.swapBlock(el, el.getAttribute("data-anchor") ?? "", ref, focus, caret, announce)) return;
+    const anchorId = ref?.id ?? this.anchorIdOf(el) ?? "";
+    const oldUnid = el.getAttribute("data-anchor") ?? "", unid = ref?.unid ?? oldUnid;
+    if (this.swapBlock(el, oldUnid, ref, focus, caret, announce)) return;
     // (the block the remount takes away commits nothing as it loses the focus, as in `remountSplitParagraph`)
-    const index = this.blockIndex(el), replacing = this.replacing;
+    const band = this.region?.bandOf(el), index = focus ? this.editableList().indexOf(el) : -1, replacing = this.replacing;
     this.replacing = true;
-    try { this.refreshAfter(el, focus ? index : -1, false, true); }
+    try { this.refreshAfter(el, index, false, true); }
     finally { this.replacing = replacing; }
-    const shown = this.editableList()[index];
+    const blocks = band ? Array.from(this.region!.blockRootOf(band)?.querySelectorAll<HTMLElement>("[data-anchor]") ?? [])
+      : this.editableList();
+    const shown = blocks.find((block) => this.anchorIdOf(block) === anchorId);
     if (focus && shown && caret !== null) selectRange(shown, caret, 0);
-    if (announce && shown) this.options.onEdit?.({ anchorId: this.anchorIdOf(shown) ?? "", unid: shown.getAttribute("data-anchor") ?? "" });
+    if (announce) this.options.onEdit?.({ anchorId, unid });
   }
 
   /** Re-render one block from the live session by EditResult ref, swapping it in place; with `caret`, a caret offset in
    *  its text, the caret goes there before the host hears of the edit, so a host that moves the focus keeps it. Without
-   *  `announce`, the host does not hear of it: the edit is a flush a command may still roll back (`syncBlock`). */
+   *  `announce`, the host does not hear of it here: the edit is a flush the command announces itself (`syncBlock`). */
   private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true, caret: number | null = null,
     announce = true): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);

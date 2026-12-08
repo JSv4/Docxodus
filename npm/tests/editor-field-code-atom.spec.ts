@@ -1041,17 +1041,21 @@ test.describe('a link built from a merged address keeps its address', () => {
     }
 
     // A command first commits the block's pending edit, and where the page cannot be given the addresses back the block is
-    // shown again from the session and the command stops. Typed over, a selection across paragraphs is replaced in one
-    // transaction, which then rolls that edit back with the rest, so the host is not told of it; a command that keeps it,
-    // as a footnote inserted, tells the host. The display text goes here with no input event, as while a composition
-    // holds it, and the render is made to differ as above.
-    for (const command of ['a selection across paragraphs typed over', 'a footnote inserted'] as const) {
-      const across = command !== 'a footnote inserted';
+    // shown again from the session and the command stops. The edit the engine took stays, and the host is told of it:
+    // a selection across paragraphs typed over stops before its replacement, which it makes in one transaction where the
+    // engine has them, and keeps that edit as a footnote inserted does. The host hears of the paragraph that stopped, also
+    // where the selection starts in the paragraph before it. The display text goes here with no input event, as while a
+    // composition holds it, and the render is made to differ as above.
+    for (const command of ['a selection across paragraphs typed over', 'a selection across paragraphs typed over with no transaction',
+      'a selection from the paragraph before typed over', 'a footnote inserted'] as const) {
+      const across = command !== 'a footnote inserted', from = command.includes('before');
       test(`${command} after all of the display text of a link kept for its note citation went unsettled${suffix}`,
       async ({ page }) => {
-        await open(page, harbor, tracked, 'apart', ['Lead #harborGa'.length], undefined, { after: [`<w:p>${run('Next')}</w:p>`] });
-        await page.evaluate((across) => {
+        await open(page, harbor, tracked, 'apart', ['Lead #harborGa'.length], undefined,
+          { after: [`<w:p>${run('Next')}</w:p>`], before: from ? [`<w:p>${run('First')}</w:p>`] : [] });
+        expect(await page.evaluate(({ across, bare, from }) => {
           const w = window as any, block: HTMLElement = w.block(), editor = w.editor;
+          if (bare) editor.exports.DocxSessionBridge.BeginTransaction = undefined;
           const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
           for (let n = walker.nextNode(); n; n = walker.nextNode()) {
             if ((n as Text).parentElement!.closest('a[href]:not([data-field])') && ['Ga', 'te'].includes((n as Text).data)) (n as Text).data = '';
@@ -1065,20 +1069,29 @@ test.describe('a link built from a merged address keeps its address', () => {
             return rendered;
           };
           block.focus();
-          const range = document.createRange();
-          range.setStart(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode()!, 1);
-          range.setEnd(document.createTreeWalker(w.blocks()[1], NodeFilter.SHOW_TEXT).nextNode()!, 2);
-          window.getSelection()!.removeAllRanges();
-          window.getSelection()!.addRange(range);
+          const first = (b: HTMLElement) => document.createTreeWalker(b, NodeFilter.SHOW_TEXT).nextNode()!;
+          // From the paragraph before, the selection is extended back from this one, where the caret was.
+          if (from) window.getSelection()!.setBaseAndExtent(first(block), 2, first(w.blocks()[0]), 1);
+          else window.getSelection()!.setBaseAndExtent(first(block), 1, first(w.blocks()[1]), 2);
           if (!across) window.getSelection()!.collapseToStart();
-        }, across);
+          return typeof editor.exports.DocxSessionBridge.BeginTransaction;
+        }, { across, bare: command.endsWith('no transaction'), from })).toBe(command.endsWith('no transaction') ? 'undefined' : 'function');
         expect(await page.evaluate(() => (window as any).block().textContent.includes('Ga'))).toBe(false);
         if (across) await page.keyboard.press('X');
         else await page.evaluate(() => (window as any).editor.insertFootnote('Another.'));
         expect(await page.evaluate(() => (window as any).stubbed)).toBe(true);
-        expect(await page.evaluate(() => (window as any).edits.length)).toBe(across ? 0 : 1);
+        expect(await page.evaluate(() => {
+          const w = window as any;
+          return w.edits.map((edit: { anchorId: string }) => edit.anchorId === w.editor.anchorIdOf(w.block()));
+        })).toEqual([true]);
         expect((await savedParagraphs(page)).map(({ text }) => text.trim()))
-          .toEqual([across ? 'Lead #harborGate tail' : 'Lead #harbor tail', 'Next']);
+          .toEqual([...(from ? ['First'] : []), 'Lead #harbor tail', 'Next']);
+        // The command stopped: the document still has its one note.
+        expect(await page.evaluate(() => {
+          const w = window as any, s = w.Docxodus.openTypedSession(w.editor.save());
+          try { return Object.keys(s.project().anchorIndex).filter((a) => /^(p|li):fn:/.test(a)).length; } finally { s.close(); }
+        })).toBe(1);
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
     }
 
@@ -1448,14 +1461,7 @@ test.describe('a link built from a merged address keeps its address', () => {
       async ({ page }) => {
         const there = field(code(' HYPERLINK "') + field(code(` MERGEFIELD ${address} `), run(atBreak ? '#other' : '#merged'))
           + code('" '), run('there'));
-        const words = Array.from({ length: 400 }, (_, n) => `w${n}`).join(' ');
-        await openBlocks(page, [run('Body 0'), ...Array.from({ length: 33 }, (_, n) => `<w:p>${run(`Body ${n + 1}`)}</w:p>`),
-          `<w:p>${run('Lead here')}</w:p>`], { paginated: true, ...(tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {}) },
-        { in: 'Lead', at: 4, runs: run(' ') + mergedLink + run(` ${words} `) + there + run(' tail') });
-        await page.evaluate(() => {
-          const w = window as any;
-          w.block = () => w.blocks().find((b: HTMLElement) => b.closest('.page-footnotes'));
-        });
+        await openSplitNote(page, (words) => run(' ') + mergedLink + run(` ${words} `) + there + run(' tail'), tracked);
         const head = () => page.evaluate(() => ((window as any).block()?.textContent ?? '').replace(/[\u200e\u200f]/g, '')
           .replace(/\u00a0/g, ' ') as string);
         await page.evaluate(() => (window as any).block().focus());
@@ -1496,6 +1502,40 @@ test.describe('a link built from a merged address keeps its address', () => {
         const after = await savedNote(page);
         expect(after.replace('X', '')).toBe(before);
         expect(after).toContain(`${last}X`);
+        expect(await shownInNotes(page, 'there')).toBe(1);
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+      });
+    }
+
+    // The page's part of such a paragraph has no mark of the split, but is laid out again with the rest of the note when it
+    // is committed, or shown again from the session, which a render of it alone would show whole, the rest a second time
+    // on the next page. It is shown again here where the session gives no render of it as all of a link's display text
+    // goes, the link holding no citation, so left out whole.
+    for (const how of ['typed in', 'shown again after all of the display text of a link is deleted in'] as const) {
+      const again = how !== 'typed in';
+      test(`text ${how} a note paragraph the page splits is shown once, in page view${suffix}`, async ({ page }) => {
+        await openSplitNote(page, (words) => run(' ') + mergedLink + run(` ${words} tail`), tracked);
+        expect(await page.evaluate(() => (window as any).block().textContent)).not.toContain(' tail');
+        expect(await shownInNotes(page, ' tail')).toBe(1);
+        const before = await savedNote(page);
+        if (again) {
+          await page.evaluate(() => {
+            const w = window as any, editor = w.editor, renderInto = editor.renderInto;
+            editor.renderInto = () => {
+              editor.renderInto = renderInto;
+              w.stubbed = true;
+              return null;
+            };
+          });
+          await selectTexts(page, ['Visit', 0], ['Visit', 5]);
+          await page.keyboard.press('Backspace');
+          expect(await page.evaluate(() => (window as any).stubbed)).toBe(true);
+          expect(await shownInNotes(page, ' tail')).toBe(1);
+        }
+        await typeAtEnd(page, 'X');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        expect(await shownInNotes(page, ' tail')).toBe(1);
+        expect((await savedNote(page)).replace('X', '')).toBe(again ? before.replace('#mergedVisit', '') : before);
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
     }
@@ -2338,6 +2378,61 @@ test("Ctrl+Z after all of a merged link's display text is deleted in a header ba
     const onScreen = await shown();
     await page.evaluate(() => (window as any).editor['remount']()); // every story shown again from the session
     expect(await shown()).toBe(onScreen);
+  });
+
+// A header's paragraph that cannot be given back the address the session kept, with no render of it alone, is shown again
+// with its band: the caret, and the edit the host hears of, stay in the header, not the body's paragraph at its place.
+// The render is withheld for the reading and the swap only; a paragraph the session can never render is left out of
+// its band by any repaint.
+test("a command after all of a merged link's display text is deleted in a header band the session cannot render alone keeps to the header",
+  async ({ page }) => {
+    await page.goto('/test-harness.html');
+    await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+    await page.evaluate((bytes) => {
+      const w = window as any;
+      const container = document.body.appendChild(document.createElement('div'));
+      container.id = 'band-host';
+      w.edits = [];
+      w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus,
+        { headerFooter: true, onEdit: (e: unknown) => w.edits.push(e) });
+    }, Array.from(fieldInHeaderDocx(mergedLink)));
+    const header = page.locator('#band-host [data-hf-band="header"] [data-anchor][contenteditable="true"]').first();
+    await header.click();
+    await header.evaluate((block) => {
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      let n = walker.nextNode() as Text;
+      while (!n.data.includes('Visit')) n = walker.nextNode() as Text;
+      const range = document.createRange();
+      range.setStart(n, n.data.indexOf('Visit'));
+      range.setEnd(n, n.data.indexOf('Visit') + 'Visit'.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await page.keyboard.press('Backspace');
+    // Neither the reading of the paragraph nor its showing again alone gets a render; the band's repaint does.
+    await page.evaluate(() => {
+      const w = window as any, editor = w.editor, renderInto = editor.renderInto;
+      w.unrendered = 0;
+      editor.renderInto = (id: string) => {
+        if (++w.unrendered === 2) editor.renderInto = renderInto;
+        return null;
+      };
+      editor.format('bold');
+    });
+    expect(await page.evaluate(() => (window as any).unrendered)).toBe(2);
+    const where = await page.evaluate(() => {
+      const w = window as any, node = window.getSelection()!.anchorNode;
+      const block = (node instanceof Element ? node : node?.parentElement)?.closest('[data-anchor]');
+      return {
+        inHeader: !!block?.closest('[data-hf-band="header"]'),
+        edited: w.edits[w.edits.length - 1]?.anchorId,
+        header: document.querySelector('#band-host [data-hf-band="header"] [data-anchor][contenteditable="true"]')!
+          .getAttribute('data-hf-anchor'),
+      };
+    });
+    expect(where.inHeader).toBe(true);
+    expect(where.edited).toBe(where.header);
+    expect(await header.evaluate((block) => block.textContent ?? '')).not.toContain('Visit');
   });
 
 // A field that lands in the task the editor closes in is kept off the page too: the keeper runs no more after that.
@@ -3674,9 +3769,10 @@ for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', '']
 }
 
 // A document of several blocks: the blank document's paragraph holding the first, the others after it. With `note`, a
-// footnote is cited at `at` in the paragraph whose text holds `in`.
+// footnote is cited at `at` in the paragraph whose text holds `in`, its paragraph ending in `runs` and followed by one
+// holding `next`.
 async function openBlocks(page: Page, blocks: string[], options: Record<string, unknown> = {},
-  note?: { in: string, at: number, runs?: string }) {
+  note?: { in: string, at: number, runs?: string, next?: string }) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
   await page.evaluate(({ blocks, options, note }) => {
@@ -3695,12 +3791,13 @@ async function openBlocks(page: Page, blocks: string[], options: Record<string, 
       const id = Object.keys(s.project().anchorIndex)
         .find((a) => a.startsWith('p:') && (s.getAnchorInfo(a).visibleText as string).includes(note.in))!;
       if (!s.insertFootnote(id, note.at, 'A note.').success) throw new Error('insertFootnote');
+      const fn = () => Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:fn:'))!;
       if (note.runs) {
-        const fn = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:fn:'))!;
-        if (!s.raw.replaceXml(fn, (s.raw.getXml(fn) as string).replace(/<\/w:p>$/, `${note.runs}</w:p>`)).success) {
+        if (!s.raw.replaceXml(fn(), (s.raw.getXml(fn()) as string).replace(/<\/w:p>$/, `${note.runs}</w:p>`)).success) {
           throw new Error('note runs');
         }
       }
+      if (note.next && !s.raw.insertXml(fn(), 'after', `<w:p ${ns}>${note.next}</w:p>`).success) throw new Error('note next');
     }
     const bytes = s.save();
     s.close();
@@ -3723,6 +3820,28 @@ async function savedNote(page: Page) {
       return s.getAnchorInfo(id).visibleText as string;
     } finally { s.close(); }
   });
+}
+
+/** Open, in page view, a footnote cited at the end of a body that fills the first page, its paragraph ending in the runs
+ *  `runs` makes around 400 words, which the page splits across pages: `block()` is the part on the first page, the one
+ *  that keeps the paragraph's anchor. */
+async function openSplitNote(page: Page, runs: (words: string) => string, tracked: boolean, after: string[] = [],
+  next?: string) {
+  const words = Array.from({ length: 400 }, (_, n) => `w${n}`).join(' ');
+  await openBlocks(page, [run('Body 0'), ...Array.from({ length: 33 }, (_, n) => `<w:p>${run(`Body ${n + 1}`)}</w:p>`),
+    `<w:p>${run('Lead here')}</w:p>`, ...after.map((text) => `<w:p>${run(text)}</w:p>`)],
+  { paginated: true, ...(tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {}) },
+  { in: 'Lead', at: 4, runs: runs(words), next });
+  await page.evaluate(() => {
+    const w = window as any;
+    w.block = () => w.blocks().find((b: HTMLElement) => b.closest('.page-footnotes'));
+  });
+}
+
+/** How many times the page's note areas show `text`. */
+async function shownInNotes(page: Page, text: string) {
+  return page.evaluate((text) => Array.from(document.querySelectorAll('.page-footnotes'))
+    .reduce((count, area) => count + (area.textContent ?? '').split(text).length - 1, 0), text);
 }
 
 /** The text each paragraph shows on the page, once committed, and the text each shows when the saved document is
@@ -4017,6 +4136,196 @@ test('a refused part of an edit on both sides of an atom is reported after the o
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   expect(await page.evaluate(() => (window as any).seen)).toEqual(['Lead 1First tail']);
 });
+
+// In page view a long footnote paragraph is split across pages: the part on the first page holds its anchor, the rest on
+// the next page none. Whatever the editor does in that part, the page shows the rest once and the note is what the key
+// made it: Enter splits the paragraph in two, Delete at the part's end (not the paragraph's) does nothing, whether the
+// next block is a paragraph of the body or the note's own next one, and an edit the session refuses, longer than the
+// rest of the paragraph, leaves the note as it was.
+for (const [how, next] of [
+  ['Enter in', 'After'], ['Delete at the end of', 'After'], ['Delete at the end of', 'Second'], ['a refused edit in', 'After'],
+] as const) {
+  const second = next === 'Second';
+  test(`${how} the part on one page of a note paragraph the page splits${second ? ', before its next paragraph' : ''}, in page view`, async ({ page }) => {
+    await openSplitNote(page, (words) => run(` ${words} tail`), false, second ? [] : ['After'], second ? run('Second') : undefined);
+    expect(await shownInNotes(page, ' tail')).toBe(1);
+    const before = await savedNote(page);
+    if (how === 'Enter in') await selectTexts(page, ['w1 ', 2], ['w1 ', 2]);
+    else await page.evaluate(() => {
+      const block: HTMLElement = (window as any).block();
+      block.focus();
+      window.getSelection()!.selectAllChildren(block);
+      window.getSelection()!.collapseToEnd();
+    });
+    if (how === 'a refused edit in') {
+      await page.evaluate(() => {
+        const bridge = (window as any).editor.exports.DocxSessionBridge;
+        bridge.ReplaceTextAtSpan = bridge.ReplaceText = () =>
+          JSON.stringify({ success: false, error: { code: 'refused', message: 'refused by the test' } });
+      });
+      await page.keyboard.insertText('x'.repeat(4000));
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    } else await page.keyboard.press(how === 'Enter in' ? 'Enter' : 'Delete');
+    expect(await shownInNotes(page, ' tail')).toBe(1);
+    const notes = await page.evaluate(() => {
+      const w = window as any, s = w.Docxodus.openTypedSession(w.editor.save());
+      try {
+        return Object.keys(s.project().anchorIndex).filter((a) => a.startsWith('p:fn:'))
+          .map((id) => s.getAnchorInfo(id).visibleText as string);
+      } finally { s.close(); }
+    });
+    if (how === 'Enter in') expect([notes.length, notes.join('')]).toEqual([2, before]);
+    else expect(notes).toEqual(second ? [before, 'Second'] : [before]);
+    expect((await savedParagraphs(page)).map(({ text }) => text.trim()).slice(second ? -1 : -2))
+      .toEqual(second ? ['Lead here'] : ['Lead here', 'After']);
+    expect((await page.evaluate(() => (window as any).failures)).length).toBe(how === 'a refused edit in' ? 1 : 0);
+  });
+}
+
+// Backspace or Delete beside a note citation does nothing, as the session keeps the citation, also where the key would
+// otherwise act past it: on a tab after it, or joining the next paragraph to the one it ends, or the paragraph it opens
+// to the one before. From the citation's other side the key acts as it does anywhere.
+for (const [key, side, shape, kept] of [
+  ['Delete', 'before', 'a tab after it', ['Alpha\tBeta']],
+  ['Delete', 'after', 'a tab after it', ['AlphaBeta']],
+  ['Delete', 'before', 'the end of its paragraph', ['Alpha', 'Beta']],
+  ['Delete', 'after', 'the end of its paragraph', ['Alpha Beta']],
+  ['Backspace', 'after', 'the start of its paragraph', ['Alpha', 'Beta']],
+  ['Backspace', 'before', 'the start of its paragraph', ['Alpha Beta']],
+] as const) {
+  test(`${key} just ${side} a note citation at ${shape}`, async ({ page }) => {
+    const tab = shape === 'a tab after it';
+    await openBlocks(page, tab ? [run('Alpha') + '<w:r><w:tab/></w:r>' + run('Beta')] : [run('Alpha'), `<w:p>${run('Beta')}</w:p>`],
+      {}, shape === 'the start of its paragraph' ? { in: 'Beta', at: 0 } : { in: 'Alpha', at: 5 });
+    await page.evaluate((side) => {
+      const block: HTMLElement = (window as any).blocks().find((b: HTMLElement) => b.querySelector('a.footnote-ref'));
+      block.focus();
+      const range = document.createRange();
+      const citation = block.querySelector('a.footnote-ref')!;
+      if (side === 'before') range.setStartBefore(citation);
+      else range.setStartAfter(citation);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    }, side);
+    await page.keyboard.press(key);
+    expect(await page.evaluate(() => document.querySelectorAll('a.footnote-ref').length)).toBe(1);
+    expect((await savedParagraphs(page)).map(({ text }) => text.trim())).toEqual(kept);
+    expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+  });
+}
+
+/** Open the saved document again in place of the editor, its first body paragraph changed as `change` says: the run
+ *  holding `xyz` made a tracked deletion, or a comment's end moved to just after the note citation after it, as Word
+ *  puts it for a comment on a word and its citation (the editor's own comment ends before the citation). */
+async function reopenChanged(page: Page, change: 'delete xyz' | 'comment past citation', options: Record<string, unknown> = {}) {
+  await page.evaluate(({ change, options }) => {
+    const w = window as any, D = w.Docxodus;
+    const s = D.openTypedSession(w.editor.save());
+    let bytes: Uint8Array;
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:body:'))!;
+      const runOf = (inner: string) => new RegExp(`<w:r\\b[^>]*>(?:(?!<w:r\\b).)*?${inner}(?:(?!<w:r\\b).)*?</w:r>`, 's');
+      let xml = s.raw.getXml(id) as string;
+      if (change === 'delete xyz') {
+        const run = runOf('<w:t\\b[^>]*>xyz</w:t>').exec(xml)![0];
+        xml = xml.replace(run, '<w:del w:id="9001" w:author="Author" w:date="2026-01-01T00:00:00Z">'
+          + run.replace(/<w:t\b[^>]*>xyz<\/w:t>/, '<w:delText xml:space="preserve">xyz</w:delText>') + '</w:del>');
+      } else {
+        const end = /<w:commentRangeEnd\b[^>]*\/>/.exec(xml)![0], ref = runOf('<w:commentReference\\b').exec(xml)![0];
+        xml = xml.replace(end, '').replace(ref, '');
+        const citation = runOf('<w:footnoteReference\\b').exec(xml)![0];
+        xml = xml.replace(citation, citation + end + ref);
+      }
+      if (!s.raw.replaceXml(id, xml).success) throw new Error('reopen');
+      bytes = s.save();
+    } finally { s.close(); }
+    let root: HTMLElement = w.blocks()[0];
+    while (root.parentElement !== document.body) root = root.parentElement!;
+    w.editor.close();
+    root.remove();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (e: unknown) => w.failures.push(e), ...options });
+    w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
+  }, { change, options });
+}
+
+// A comment marker is hidden: between the caret and a citation it leaves the citation beside the caret, and the key does
+// nothing there as well. A comment on the word before the citation puts its marker between them for Delete; one on the
+// word and the citation, as Word puts it, after the citation, between it and the caret for Backspace.
+for (const [key, shape] of [
+  ['Delete', 'a tab after it'], ['Delete', 'the end of its paragraph'], ['Backspace', 'a tab after it'],
+] as const) {
+  const backward = key === 'Backspace';
+  test(backward ? 'Backspace just after a note citation and a comment marker'
+    : `Delete just before a comment marker and a note citation at ${shape}`, async ({ page }) => {
+    const tab = shape === 'a tab after it';
+    await openBlocks(page, tab ? [run('Alpha') + '<w:r><w:tab/></w:r>' + run('Beta')] : [run('Alpha'), `<w:p>${run('Beta')}</w:p>`],
+      {}, { in: 'Alpha', at: 5 });
+    await page.evaluate(() => {
+      const w = window as any, block: HTMLElement = w.blocks()[0];
+      block.focus();
+      const alpha = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode() as Text;
+      const range = document.createRange();
+      range.setStart(alpha, 0);
+      range.setEnd(alpha, 5);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      w.editor.addComment('Check.');
+    });
+    if (backward) await reopenChanged(page, 'comment past citation');
+    expect(await page.evaluate((backward) => {
+      const block: HTMLElement = (window as any).blocks()[0];
+      const marker = block.querySelector('a.comment-marker')!, citation = block.querySelector('a.footnote-ref')!;
+      block.focus();
+      const range = document.createRange();
+      if (backward) range.setStartAfter(marker);
+      else range.setStartBefore(marker);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      return !!(marker.compareDocumentPosition(citation)
+        & (backward ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING));
+    }, backward)).toBe(true);
+    await page.keyboard.press(key);
+    expect(await page.evaluate(() => ['a.footnote-ref', 'a.comment-marker'].map((s) => document.querySelectorAll(s).length)))
+      .toEqual([1, 1]);
+    expect((await savedParagraphs(page)).map(({ text }) => text.trim())).toEqual(tab ? ['Alpha\tBeta'] : ['Alpha', 'Beta']);
+    expect(await page.evaluate(() => (window as any).editor.listComments().length)).toBe(1);
+    expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+  });
+}
+
+// With tracked changes shown, Backspace or Delete beside a shown deletion steps over it to the live letter beyond, as in
+// Word. A note citation past the deletion stops the key, as one beside the caret does: the citation stays, and so does
+// the letter past it.
+for (const key of ['Backspace', 'Delete'] as const) {
+  test(`${key} over a shown deletion to a note citation does nothing`, async ({ page }) => {
+    const backward = key === 'Backspace';
+    const tracked = { trackedChanges: 1, revisionAuthor: 'Reviewer' };
+    // The citation right after `Alpha` for Backspace, right before `Beta` for Delete, with `xyz` deleted between.
+    await openBlocks(page, [run('Alpha') + run('xyz') + run('Beta')], tracked, { in: 'Alpha', at: backward ? 5 : 8 });
+    await reopenChanged(page, 'delete xyz', tracked);
+    const shown = () => page.evaluate(() => ((window as any).blocks()[0].textContent as string).replace(/[\u200e\u200f]/g, ''));
+    const [page0, saved0] = [await shown(), await savedParagraphs(page)];
+    expect(await page.evaluate((backward) => {
+      const block: HTMLElement = (window as any).blocks()[0];
+      const del = block.querySelector('del')!, citation = block.querySelector('a.footnote-ref')!;
+      block.focus();
+      const range = document.createRange();
+      if (backward) range.setStartAfter(del);
+      else range.setStartBefore(del);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      return [del.textContent, !!(del.compareDocumentPosition(citation)
+        & (backward ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING))];
+    }, backward)).toEqual(['xyz', true]);
+    await page.keyboard.press(key);
+    expect(await page.evaluate(() => document.querySelectorAll('a.footnote-ref').length)).toBe(1);
+    expect(await shown()).toBe(page0);
+    expect(await savedParagraphs(page)).toEqual(saved0);
+    expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+  });
+}
 
 // Issue #1886, second review on main: a footnote citation between the caret and an atom stands between them as an
 // image does, so Backspace after the citation does not take the field on its far side.
