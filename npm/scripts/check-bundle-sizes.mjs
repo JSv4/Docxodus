@@ -231,9 +231,10 @@ const budgetsKiB = {
   // however alike they are) adds 213/200/202: 172.953/172.971/151.787 KiB. Raised the same way. Its follow-up (the
   // addresses put back by reading the session's render of the block, Enter not stepping over a citation, a link with no
   // target owning its markers, a cancelled composition's selection put back, Backspace or Delete beside a note citation
-  // taking its box only) measures 173.146/173.153/151.957 KiB: each is set to the next 0.1 KiB that leaves 0.05 KiB to
-  // spare.
-  'embed.bundle.js': 173.2,
+  // doing nothing, a note paragraph the page splits read only up to the next page, an item the page cannot give the
+  // addresses back to shown again from the session) measures 173.338/173.329/152.109 KiB: each is set to the next 0.1
+  // KiB that leaves 0.05 KiB to spare.
+  'embed.bundle.js': 173.4,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -266,7 +267,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above), and their review rounds.
   // A link built from a merged address edited in place (#1899, above).
-  'embed.iife.js': 173.3,
+  'embed.iife.js': 173.4,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -286,7 +287,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
   // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
   // A link built from a merged address edited in place (#1899): see the embed budget.
-  'editor.bundle.js': 152.1,
+  'editor.bundle.js': 152.2,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

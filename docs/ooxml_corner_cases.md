@@ -10329,8 +10329,10 @@ Known limits:
   the markers, where Chromium types before an ordinary link's start. Backspace, Delete and Enter beside the markers
   act past them, so Enter at the display text's start splits before the link; as for any HYPERLINK field, Enter
   inside the display text is refused, since the split would cut the field. They do not act past a note citation that a
-  link before still shows: Backspace or Delete beside it removes the citation's box only, as beside an atom, where
-  Chromium's own deletion of a citation between two links' markers took the second link and the rest of the paragraph.
+  link before still shows: Backspace or Delete beside it does nothing, as beside a note's number, where Chromium's own
+  deletion of a citation between two links' markers took the second link and the rest of the paragraph. (Taking the
+  citation's box from the page alone hid a citation the saved document keeps, and the editor, which numbers the page's
+  citations by the session's notes in order, then gave the citations after it the notes before theirs.)
   A hidden comment marker they do act past. Chromium composed an IME's first text
   twice right after an empty non-editable element with text before it, so the editor gives each empty field box an
   empty child element, after which it composes once. Still: from just before the link one ArrowRight passes the

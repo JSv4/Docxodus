@@ -1006,32 +1006,81 @@ test.describe('a link built from a merged address keeps its address', () => {
         });
     }
 
-    // Where the session's render of the item cannot be read as the page's markers and the ones the edit took, the page's
-    // text already differs from the session's: the item is shown again from the session rather than left short of the
-    // address, so text typed after it goes at its end. The render is made to differ here by giving its marker another text.
-    test(`text typed in a list item whose render does not match its page after a link's display text is deleted${suffix}`,
-      async ({ page }) => {
+    // Where the session's render of the item cannot be read as the page's markers and the ones the edit took, or there
+    // is none, the page's text already differs from the session's: the item is shown again from the session rather than
+    // left short of the address, so text typed after it goes at its end. The render is made to differ here by giving its
+    // marker another text.
+    for (const missing of [false, true]) {
+      const how = missing ? 'that cannot be rendered' : 'whose render does not match its page';
+      test(`text typed in a list item ${how} after a link's display text is deleted${suffix}`, async ({ page }) => {
         await open(page, harbor, tracked, 'apart', ['Lead #harborGa'.length]);
         await page.evaluate(() => (window as any).block().focus());
         await page.evaluate(() => (window as any).editor.toggleList('decimal'));
         await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
           .toBe(true);
-        await page.evaluate(() => {
-          const editor = (window as any).editor;
-          const renderInto = editor.renderInto;
+        await page.evaluate((missing) => {
+          const w = window as any, editor = w.editor;
+          const renderInto = w.renderInto = editor.renderInto;
           editor.renderInto = (id: string) => {
+            w.stubbed = true;
+            if (missing) return null; // every time, until the test gives it back
             editor.renderInto = renderInto;
             const rendered = renderInto.call(editor, id) as HTMLElement;
             rendered.querySelector('[data-field="code"]')!.setAttribute('data-field-cached', '#elsewhere');
             return rendered;
           };
-        });
+        }, missing);
         await selectTexts(page, ['Ga', 0], ['te', 2]);
         await page.keyboard.press('Delete');
+        expect(await page.evaluate(() => (window as any).stubbed)).toBe(true);
+        await page.evaluate(() => { const w = window as any; w.editor.renderInto = w.renderInto; });
         await typeAtEnd(page, 'X');
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         expect(await savedItem(page)).toEqual({ text: '1. Lead #harbor tailX', failures: [] });
       });
+    }
+
+    // A command first commits the block's pending edit, and where the page cannot be given the addresses back the block is
+    // shown again from the session and the command stops. Typed over, a selection across paragraphs is replaced in one
+    // transaction, which then rolls that edit back with the rest, so the host is not told of it; a command that keeps it,
+    // as a footnote inserted, tells the host. The display text goes here with no input event, as while a composition
+    // holds it, and the render is made to differ as above.
+    for (const command of ['a selection across paragraphs typed over', 'a footnote inserted'] as const) {
+      const across = command !== 'a footnote inserted';
+      test(`${command} after all of the display text of a link kept for its note citation went unsettled${suffix}`,
+      async ({ page }) => {
+        await open(page, harbor, tracked, 'apart', ['Lead #harborGa'.length], undefined, { after: [`<w:p>${run('Next')}</w:p>`] });
+        await page.evaluate((across) => {
+          const w = window as any, block: HTMLElement = w.block(), editor = w.editor;
+          const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if ((n as Text).parentElement!.closest('a[href]:not([data-field])') && ['Ga', 'te'].includes((n as Text).data)) (n as Text).data = '';
+          }
+          const renderInto = editor.renderInto;
+          editor.renderInto = (id: string) => {
+            editor.renderInto = renderInto;
+            w.stubbed = true;
+            const rendered = renderInto.call(editor, id) as HTMLElement;
+            rendered.querySelector('[data-field="code"]')!.setAttribute('data-field-cached', '#elsewhere');
+            return rendered;
+          };
+          block.focus();
+          const range = document.createRange();
+          range.setStart(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode()!, 1);
+          range.setEnd(document.createTreeWalker(w.blocks()[1], NodeFilter.SHOW_TEXT).nextNode()!, 2);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+          if (!across) window.getSelection()!.collapseToStart();
+        }, across);
+        expect(await page.evaluate(() => (window as any).block().textContent.includes('Ga'))).toBe(false);
+        if (across) await page.keyboard.press('X');
+        else await page.evaluate(() => (window as any).editor.insertFootnote('Another.'));
+        expect(await page.evaluate(() => (window as any).stubbed)).toBe(true);
+        expect(await page.evaluate(() => (window as any).edits.length)).toBe(across ? 0 : 1);
+        expect((await savedParagraphs(page)).map(({ text }) => text.trim()))
+          .toEqual([across ? 'Lead #harborGate tail' : 'Lead #harbor tail', 'Next']);
+      });
+    }
 
     // The address goes back where the session keeps it also where the text before the link reads as the address, so
     // either place gives the same text: deleting that text then deletes it, and the link keeps its address.
@@ -1209,9 +1258,9 @@ test.describe('a link built from a merged address keeps its address', () => {
 
     // Enter or Backspace at the start of the next link's display text steps over that link's markers only, not the citation
     // the link before still shows: Enter leaves the citation in its paragraph, with its link, and Backspace there, as Delete
-    // just before the citation, takes the citation from the page and nothing else, as beside any citation, which the
-    // session keeps where it was. The browser's own deletion of a citation between two links' markers took the next link
-    // and the rest of the paragraph with it.
+    // just before the citation, does nothing, as beside any citation, which the session keeps where it was, and the page
+    // too. The browser's own deletion of a citation between two links' markers took the next link and the rest of the
+    // paragraph with it.
     for (const [key, where, paragraphs] of [
       ['Enter', 'display text', ['Lead #harbor', '#mergedVisit tail']],
       ['Backspace', 'display text', ['Lead #harbor#mergedVisit tail']],
@@ -1236,11 +1285,50 @@ test.describe('a link built from a merged address keeps its address', () => {
           });
         }
         await page.keyboard.press(key);
+        expect(await page.evaluate(() => (window as any).block().querySelectorAll('a.footnote-ref').length)).toBe(1);
         expect((await savedParagraphs(page)).map(({ text }) => text.trim())).toEqual(paragraphs);
         expect((await savedLinkParagraph(page)).cited).toEqual([true]);
         expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
     }
+
+    // The page keeps the citation as the session does: a citation taken from the page alone left the paragraphs after it
+    // citing the notes before theirs once one of them was shown again, as the editor numbers the page's citations by the
+    // session's notes in order.
+    test(`Backspace just after a note citation, then text typed in a later paragraph citing another note${suffix}`,
+      async ({ page }) => {
+        await open(page, mergedLink, tracked, 'apart', 'Lead'.length, undefined, { after: [`<w:p>${run('Next')}</w:p>`] });
+        const typeAfterNext = (typed: string) => page.evaluate((typed) => {
+          const next: HTMLElement = (window as any).blocks()[1];
+          next.focus();
+          const text = document.createTreeWalker(next, NodeFilter.SHOW_TEXT).nextNode() as Text;
+          window.getSelection()!.collapse(text, text.data.indexOf('Next') + 4);
+          if (typed) document.execCommand('insertText', false, typed);
+        }, typed);
+        await typeAfterNext('');
+        await page.evaluate(() => (window as any).editor.insertFootnote('Second note.'));
+        await expect.poll(() => page.evaluate(() => (window as any).blocks()[1].querySelectorAll('a.footnote-ref').length))
+          .toBe(1);
+        await page.evaluate(() => {
+          const block: HTMLElement = (window as any).block();
+          block.focus();
+          const range = document.createRange();
+          range.setStartAfter(block.querySelector('a.footnote-ref')!);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(range);
+        });
+        await page.keyboard.press('Backspace');
+        expect(await page.evaluate(() => (window as any).block().querySelectorAll('a.footnote-ref').length)).toBe(1);
+        await typeAfterNext('X');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        const cited = () => page.evaluate(() => {
+          const citation = (window as any).blocks()[1].querySelector('a.footnote-ref') as HTMLElement;
+          const note = document.getElementById(citation.getAttribute('href')!.slice(1));
+          return { number: citation.textContent!.trim(), note: note?.textContent?.includes('Second note.') ?? false };
+        });
+        await expect.poll(cited).toEqual({ number: '2', note: true });
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+      });
 
     // A comment marker is hidden: Delete just before one right before a link steps over it and the link's markers, as
     // before the link alone, and takes the first letter of the display text.
@@ -1346,6 +1434,69 @@ test.describe('a link built from a merged address keeps its address', () => {
         await typeAtEnd(page, 'X');
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         expect(await savedItem(page)).toEqual({ text: `1. Lead  midX\n${more}#mergedthere tail`, failures: [] });
+      });
+    }
+
+    // So it is for a note paragraph the page view splits across pages, which shows here only the text before the next
+    // page: a link to the same address there is not taken for the link deleted here, and one to another address that
+    // starts the next page is the rest's, the item keeping its markup. The page view's split is made to fall right before
+    // that link by cutting the session's render of the paragraph there.
+    for (const [how, address, atBreak] of [
+      ['a link to the same address later', 'Url', false], ['another link starting the next page', 'Other', true],
+    ] as const) {
+      test(`text typed in a numbered note paragraph the page splits after all of the display text of a link is deleted, ${how}${suffix}`,
+      async ({ page }) => {
+        const there = field(code(' HYPERLINK "') + field(code(` MERGEFIELD ${address} `), run(atBreak ? '#other' : '#merged'))
+          + code('" '), run('there'));
+        const words = Array.from({ length: 400 }, (_, n) => `w${n}`).join(' ');
+        await openBlocks(page, [run('Body 0'), ...Array.from({ length: 33 }, (_, n) => `<w:p>${run(`Body ${n + 1}`)}</w:p>`),
+          `<w:p>${run('Lead here')}</w:p>`], { paginated: true, ...(tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {}) },
+        { in: 'Lead', at: 4, runs: run(' ') + mergedLink + run(` ${words} `) + there + run(' tail') });
+        await page.evaluate(() => {
+          const w = window as any;
+          w.block = () => w.blocks().find((b: HTMLElement) => b.closest('.page-footnotes'));
+        });
+        const head = () => page.evaluate(() => ((window as any).block()?.textContent ?? '').replace(/[\u200e\u200f]/g, '')
+          .replace(/\u00a0/g, ' ') as string);
+        await page.evaluate(() => (window as any).block().focus());
+        await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+        await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
+          .toBe(true);
+        // The page shows the deleted link here and the other on the next page.
+        expect(await head()).toContain('Visit');
+        expect(await head()).not.toContain('there');
+        if (atBreak) {
+          await page.evaluate(() => {
+            const w = window as any, editor = w.editor, renderInto = editor.renderInto;
+            const last = (w.block().textContent as string).replace(/[\u200e\u200f]/g, '').match(/w\d+\s*$/)![0];
+            editor.renderInto = (id: string) => {
+              editor.renderInto = renderInto;
+              const rendered = renderInto.call(editor, id) as HTMLElement;
+              const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
+              for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+                const at = n.data.search(new RegExp(`${last.trim()}\\b`));
+                if (at < 0) continue;
+                n.data = n.data.slice(0, at + last.length);
+                w.cut = true;
+              }
+              return rendered;
+            };
+          });
+        }
+        await page.evaluate(() => { (window as any).head = (window as any).block(); });
+        await selectTexts(page, ['Visit', 0], ['Visit', 5]);
+        await page.keyboard.press('Backspace');
+        expect(await page.evaluate(() => (window as any).cut ?? false)).toBe(atBreak);
+        expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field="code"]').length)).toBe(0);
+        expect(await page.evaluate(() => (window as any).block() === (window as any).head)).toBe(true);
+        const before = await savedNote(page);
+        const last = (await head()).slice(-6);
+        await typeAtEnd(page, 'X');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        const after = await savedNote(page);
+        expect(after.replace('X', '')).toBe(before);
+        expect(after).toContain(`${last}X`);
+        expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
       });
     }
 
@@ -3525,7 +3676,7 @@ for (const [gesture, added] of [['type', 'x'], ['Backspace', ''], ['Delete', '']
 // A document of several blocks: the blank document's paragraph holding the first, the others after it. With `note`, a
 // footnote is cited at `at` in the paragraph whose text holds `in`.
 async function openBlocks(page: Page, blocks: string[], options: Record<string, unknown> = {},
-  note?: { in: string, at: number }) {
+  note?: { in: string, at: number, runs?: string }) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
   await page.evaluate(({ blocks, options, note }) => {
@@ -3544,6 +3695,12 @@ async function openBlocks(page: Page, blocks: string[], options: Record<string, 
       const id = Object.keys(s.project().anchorIndex)
         .find((a) => a.startsWith('p:') && (s.getAnchorInfo(a).visibleText as string).includes(note.in))!;
       if (!s.insertFootnote(id, note.at, 'A note.').success) throw new Error('insertFootnote');
+      if (note.runs) {
+        const fn = Object.keys(s.project().anchorIndex).find((a) => a.startsWith('p:fn:'))!;
+        if (!s.raw.replaceXml(fn, (s.raw.getXml(fn) as string).replace(/<\/w:p>$/, `${note.runs}</w:p>`)).success) {
+          throw new Error('note runs');
+        }
+      }
     }
     const bytes = s.save();
     s.close();
@@ -3554,6 +3711,18 @@ async function openBlocks(page: Page, blocks: string[], options: Record<string, 
     w.blocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
     w.block = () => w.blocks()[0];
   }, { blocks, options, note });
+}
+
+/** The saved footnote's text. */
+async function savedNote(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const s = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(s.project().anchorIndex).find((a) => /^(li|p):fn:/.test(a))!;
+      return s.getAnchorInfo(id).visibleText as string;
+    } finally { s.close(); }
+  });
 }
 
 /** The text each paragraph shows on the page, once committed, and the text each shows when the saved document is
