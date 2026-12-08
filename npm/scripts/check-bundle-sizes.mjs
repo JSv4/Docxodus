@@ -227,7 +227,9 @@ const budgetsKiB = {
   // fit with 0.05 KiB to spare, and the editor is raised to the next 0.1 KiB that leaves that much. Its fourth (bare
   // markers kept together and apart from another link's across a citation, markers settled as a composition ends, a
   // cancelled composition's cut link joined again) adds 330/337/341: 172.745/172.775/151.590 KiB. Raised the same way.
-  'embed.bundle.js': 172.8,
+  // Its fifth (a page-break mark before a field's end in a shared run, the addresses an edit took put back exactly
+  // however alike they are) adds 213/200/202: 172.953/172.971/151.787 KiB. Raised the same way.
+  'embed.bundle.js': 173.1,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -260,7 +262,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906, above).
   // The editor's field follow-ups (#1898, above), and their review rounds.
   // A link built from a merged address edited in place (#1899, above).
-  'embed.iife.js': 172.9,
+  'embed.iife.js': 173.1,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -280,7 +282,7 @@ const budgetsKiB = {
   // A picture removed with Backspace or Delete saved to the document (#1906): see the embed budget.
   // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
   // A link built from a merged address edited in place (#1899): see the embed budget.
-  'editor.bundle.js': 151.7,
+  'editor.bundle.js': 151.9,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

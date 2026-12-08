@@ -4952,35 +4952,61 @@ export class DocxEditor {
     const recordedAt = new Map((committedFields.get(el) ?? []).map(([field, at]) => [field, at]));
     dropped.sort((a, b) => (recordedAt.get(a[0]) ?? 0) - (recordedAt.get(b[0]) ?? 0));
     const addresses = dropped.map((markers) => markers.map((marker) => stripBidi(fieldText(marker))).join(""));
+    const shown = blockContentText(el).replace(/\u00a0$/, " ");
     // Each one's place, or null where the session did not keep it, found for all at once: one at a time, an address that
-    // starts another's, as `#harbor` does `#harbor/path`, could take the other's place. Of the ways to put some back,
-    // each past those before it, the one after which the most of the session's text matches; of equals, the first, so
-    // the earlier place, and putting one back before leaving it out. The search ends at the session's text, or after a
-    // few thousand tries, with the best yet.
-    let places: (number | null)[] = [], best = -1, tries = 4096;
-    // Where a way to put them back leads depends only on the address it is at, the text it has made and where the next
-    // may go. Alike addresses put back in turn reach the same text by many ways; searched once, it is not searched again,
-    // as it can lead nowhere better (#1915).
-    const searched = new Set<string>();
-    const search = (g: number, text: string, from: number, chosen: (number | null)[]): void => {
-      if (best === kept.length) return;
-      const state = `${g}\u0000${from}\u0000${text}`;
-      if (searched.has(state) || --tries < 0) return;
-      searched.add(state);
-      if (g === addresses.length) {
-        const score = matching(text, kept);
-        if (score > best) [places, best] = [chosen, score];
-        return;
-      }
+    // starts another's, as `#harbor` does `#harbor/path`, could take the other's place. Each goes past those before it, and
+    // all together make the page's text the session's; of the ways that do, the first, so the earlier place, and putting
+    // one back before leaving it out. A way is where it has come to in the addresses, the page's text and the session's,
+    // and one that leads nowhere is not followed again, so the search ends however alike the addresses are (#1915).
+    let places: (number | null)[] = [];
+    const chosen: (number | null)[] = [];
+    const deadEnds = new Set<string>();
+    const exact = (g: number, i: number, j: number): boolean => {
+      if (g === addresses.length) return shown.slice(i) === kept.slice(j);
+      const state = `${g},${i},${j}`;
+      if (deadEnds.has(state)) return false;
       const address = addresses[g];
-      if (address && text.length + address.length <= kept.length) {
-        for (let i = from, same = matching(text, kept); i <= same; i++) {
-          if (kept.startsWith(address, i)) search(g + 1, text.slice(0, i) + address + text.slice(i), i + address.length, [...chosen, i]);
+      // Put back here, or further on, past text the two share.
+      for (let a = i, b = j; address; a++, b++) {
+        if (kept.startsWith(address, b)) {
+          chosen.push(b);
+          if (exact(g + 1, a, b + address.length)) return true;
+          chosen.pop();
         }
+        if (a >= shown.length || shown[a] !== kept[b]) break;
       }
-      search(g + 1, text, from, [...chosen, null]);
+      chosen.push(null);
+      if (exact(g + 1, i, j)) return true;
+      chosen.pop();
+      deadEnds.add(state);
+      return false;
     };
-    search(0, blockContentText(el).replace(/\u00a0$/, " "), 0, []);
+    if (exact(0, 0, 0)) places = chosen;
+    else {
+      // The page's text differs from the session's elsewhere too, so no way makes them one: the way after which the most
+      // of the session's text matches, as near as a few thousand tries find.
+      let best = -1, tries = 4096;
+      const searched = new Set<string>();
+      const search = (g: number, text: string, from: number, ways: (number | null)[]): void => {
+        if (best === kept.length) return;
+        const state = `${g}\u0000${from}\u0000${text}`;
+        if (searched.has(state) || --tries < 0) return;
+        searched.add(state);
+        if (g === addresses.length) {
+          const score = matching(text, kept);
+          if (score > best) [places, best] = [ways, score];
+          return;
+        }
+        const address = addresses[g];
+        if (address && text.length + address.length <= kept.length) {
+          for (let i = from, same = matching(text, kept); i <= same; i++) {
+            if (kept.startsWith(address, i)) search(g + 1, text.slice(0, i) + address + text.slice(i), i + address.length, [...ways, i]);
+          }
+        }
+        search(g + 1, text, from, [...ways, null]);
+      };
+      search(0, shown, 0, []);
+    }
     dropped.forEach((markers, g) => {
       const at = places[g];
       if (at === null || at === undefined) return;
