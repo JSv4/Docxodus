@@ -973,9 +973,10 @@ function isCodeMarker(field: Element): boolean {
   return (field as HTMLElement).dataset.field === "code";
 }
 
-/** The link in `block` whose field's code `marker` holds, or null. */
+/** The link in `block` whose field's code `marker` holds, or null: the anchor around it, also one the page shows with no
+ *  target, as a link to a merged script address. */
 function linkOfCode(block: HTMLElement, marker: HTMLElement): HTMLElement | null {
-  const link = marker.parentElement?.closest<HTMLElement>("a[href]");
+  const link = marker.parentElement?.closest<HTMLElement>("a");
   return link && block.contains(link) ? link : null;
 }
 
@@ -986,11 +987,11 @@ function showsAnything(content: DocumentFragment): boolean {
   return !!stripBidi(content.textContent ?? "") || !!content.querySelector(STEP_BLOCKER_SELECTOR);
 }
 
-/** Whether two code markers outside any link, `between` between them, are parts of one link's address: nothing shows
- *  between them, and no note citation or comment marker, which a link's result holds, not its code. A tracked deletion
- *  can be between them: a part of the address deleted. */
-function oneAddress(between: DocumentFragment): boolean {
-  return !between.querySelector("a.footnote-ref, a.endnote-ref, a.comment-marker") && !showsAnything(between);
+/** Whether `content` shows nothing, not even a note citation or a comment marker, which `showsAnything` passes, as a
+ *  link's result holds them, not its code: two code markers outside any link with such content between them are parts of
+ *  one link's address. A tracked deletion can be in it: a part of the address deleted. */
+function showsNothingAtAll(content: DocumentFragment): boolean {
+  return !content.querySelector("a.footnote-ref, a.endnote-ref, a.comment-marker") && !showsAnything(content);
 }
 
 /** The links of `el` whose field's code its code markers hold, each as the pieces the page shows it in (`linkPieces`),
@@ -1090,7 +1091,8 @@ function keepCodeMarkers(el: HTMLElement): void {
 }
 
 /**
- * Backspace (`backward`), Enter or Delete with the caret beside a link's code markers, nothing shown between, acts past
+ * Backspace (`backward`), Enter or Delete with the caret beside a link's code markers, nothing between that shows, not
+ * even a note citation, as a link before them can show, but a hidden comment marker can be, acts past
  * them (issue #1899), as at any link's edge: the markers show nothing, the browser would delete one as a character, and
  * a split between the address and the display text would cut the field, so Enter at the start of the display text
  * splits before the link. The caret moves on the key press, before the browser reads the selection for its deletion
@@ -1105,7 +1107,8 @@ function stepOverCodeMarkers(block: HTMLElement, backward: boolean): void {
     const gap = block.ownerDocument.createRange();
     if (backward) gap.setStartAfter(marker), gap.setEnd(at.startContainer, at.startOffset);
     else gap.setStart(at.startContainer, at.startOffset), gap.setEndBefore(marker);
-    return !showsAnything(gap.cloneContents());
+    const between = gap.cloneContents();
+    return !between.querySelector("a.footnote-ref, a.endnote-ref") && !showsAnything(between);
   });
   if (passed.length === 0) return;
   const past = block.ownerDocument.createRange();
@@ -1152,19 +1155,20 @@ function startTakingWholeLinks(block: HTMLElement, start: number, end: number): 
 }
 
 /**
- * Backspace just after, or Delete just before, a field atom takes that atom and nothing else (issue #1886). The
- * browser's own deletion beside a non-editable box can take the boxes after it and the text beyond them, even with the
- * box alone selected, or, in a right-to-left paragraph, only the invisible direction mark the converter writes beside a
- * field. So the atom's box goes as a tab's does (see `deleteAdjacentWhitespaceAtom`): removed, the caret where it was.
+ * Backspace just after, or Delete just before, a field atom or a note citation takes that box and nothing else (issues
+ * #1886, #1899). The browser's own deletion beside a non-editable box can take the boxes after it and the text beyond
+ * them, even with the box alone selected, or, in a right-to-left paragraph, only the invisible direction mark the
+ * converter writes beside a field: a citation between two links' code markers went with the second link and the rest of
+ * the paragraph. So the box goes as a tab's does (see `deleteAdjacentWhitespaceAtom`): removed, the caret where it was.
  */
 function deleteAdjacentFieldAtom(block: HTMLElement, ev: InputEvent): void {
   const backward = ev.inputType === "deleteContentBackward" || ev.inputType === "deleteWordBackward";
   const forward = ev.inputType === "deleteContentForward" || ev.inputType === "deleteWordForward";
   if (ev.defaultPrevented || (!backward && !forward)) return;
   const atom = fieldBesideCaret(block, backward);
-  if (!atom) return;
+  const box = atom ? atomBox(block, atom) : citationBesideCaret(block, backward);
+  if (!box) return;
   ev.preventDefault();
-  const box = atomBox(block, atom);
   // The caret goes where the box was: an image beside it takes no offset, so an offset could put the caret past it.
   const where = block.ownerDocument.createRange();
   where.setStartBefore(box);
@@ -1206,6 +1210,21 @@ function fieldBesideCaret(block: HTMLElement, backward: boolean): HTMLElement | 
     if (between.querySelector("a.footnote-ref, a.endnote-ref, " + NOTE_NUMBER_SELECTOR)) return false;
     between.querySelectorAll(GENERATED_CHROME_SELECTOR).forEach((chrome) => chrome.remove());
     return !stripBidi(between.textContent ?? "") && !between.querySelector(STEP_BLOCKER_SELECTOR);
+  });
+}
+
+/** The note citation just before (`backward`) or just after the collapsed caret, nothing between them that shows. */
+function citationBesideCaret(block: HTMLElement, backward: boolean): HTMLElement | undefined {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return undefined;
+  const at = selection.getRangeAt(0);
+  return Array.from(block.querySelectorAll<HTMLElement>("a.footnote-ref, a.endnote-ref")).find((citation) => {
+    if ((at.comparePoint(citation, 0) < 0) !== backward) return false;
+    const gap = block.ownerDocument.createRange();
+    if (backward) gap.setStartAfter(citation), gap.setEnd(at.startContainer, at.startOffset);
+    else gap.setStart(at.startContainer, at.startOffset), gap.setEndBefore(citation);
+    const between = gap.cloneContents();
+    return !stripBidi(between.textContent ?? "") && !between.querySelector(STEP_BLOCKER_SELECTOR + ", " + GENERATED_CHROME_SELECTOR);
   });
 }
 
@@ -1321,22 +1340,28 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
   composedOver.delete(block);
   if (!taken || ev.data) return;
   const { taken: content, at, cut: [before, after] } = taken;
-  // The copies along each edge, outermost first, and past them the first and last nodes the selection held whole.
-  const copies = (node: Node | null, depth: number, child: "firstChild" | "lastChild") => {
-    const along: (Node | null)[] = [];
-    for (let n = 0; n < depth; n++, node = node?.[child] ?? null) along.push(node);
-    return { along, past: node };
+  // The copies along each edge, outermost first. An empty text in the innermost marks the selection's edge, and goes with
+  // that copy's content, also from a copy holding nothing, as one taken from the end of the element it was cut from.
+  const along = (depth: number, child: "firstChild" | "lastChild") => {
+    const copies: (Node | null)[] = [];
+    for (let node = content[child]; copies.length < depth; node = node?.[child] ?? null) copies.push(node);
+    return copies;
   };
-  const [head, tail] = [copies(content.firstChild, before.length, "firstChild"),
-    copies(content.lastChild, after.length, "lastChild")];
+  const [head, tail] = [along(before.length, "firstChild"), along(after.length, "lastChild")];
+  const [start, end] = ([[head, "prepend"], [tail, "append"]] as const).map(([copies, how]) => {
+    const mark = block.ownerDocument.createTextNode("");
+    (copies.filter((copy): copy is Element => copy instanceof Element).pop() ?? content)[how](mark);
+    return mark;
+  });
   at.collapse(true);
   at.insertNode(content);
-  rejoin(head.along, before, "append");
-  rejoin(tail.along, after, "prepend");
-  const [from, to] = [head.past, tail.past];
-  if (!from?.isConnected || !to?.isConnected) return;
-  at.setStartBefore(from);
-  at.setEndAfter(to);
+  rejoin(head, before, "append");
+  rejoin(tail, after, "prepend");
+  const placed = start.isConnected && end.isConnected;
+  if (placed) at.setStartBefore(start), at.setEndAfter(end);
+  start.remove();
+  end.remove();
+  if (!placed) return;
   const selection = block.ownerDocument.defaultView?.getSelection();
   selection?.removeAllRanges();
   selection?.addRange(at);
@@ -1604,13 +1629,14 @@ function markCommitted(el: HTMLElement): void {
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
   const links = new Map<HTMLElement, HTMLElement[]>();
   // Markers outside any link, of a link the session kept showing nothing (`keepAddressesTheSessionKept`): each run of
-  // them that `oneAddress` joins is one link's, the parts of its address; a citation between them starts another's.
+  // them with nothing between (`showsNothingAtAll`) is one link's, the parts of its address; a citation between them
+  // starts another's.
   const bare: HTMLElement[][] = [];
   let last: HTMLElement | null = null;
   for (const marker of fields.filter(isCodeMarker)) {
     const link = linkOfCode(el, marker);
     if (link) links.set(link, [...(links.get(link) ?? []), marker]);
-    else if (last && oneAddress(contentBetween(last, marker))) bare[bare.length - 1].push(marker);
+    else if (last && showsNothingAtAll(contentBetween(last, marker))) bare[bare.length - 1].push(marker);
     else bare.push([marker]);
     last = link ? null : marker;
   }
@@ -4193,9 +4219,10 @@ export class DocxEditor {
     // another bullet; numbering also needs whole-document context a single-block render lacks. The
     // DOM already shows what the user typed with the correct marker — sync the baseline only.
     if (el.querySelector(":scope > [data-list-marker]")) {
-      this.keepAddressesTheSessionKept(el, newAnchor);
-      markCommitted(el);
-      this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
+      if (this.keepAddressesTheSessionKept(el, newAnchor)) {
+        markCommitted(el);
+        this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
+      } else this.swapBlock(el, unid, result.modified?.[0], false);
       return;
     }
 
@@ -4884,7 +4911,8 @@ export class DocxEditor {
 
   /**
    * Flush a block's current (uncommitted) text to the session; returns the live full id, or
-   * undefined when the engine rejected the text. The block is then restored from the session, and the
+   * undefined when the engine rejected the text, or the page could not be given back the addresses the session kept
+   * (`keepAddressesTheSessionKept`). The block is then shown again from the session, and the
    * caller must stop: the operation it was about to run would act on text the document does not
    * hold, at offsets measured in the rejected DOM.
    */
@@ -4893,8 +4921,12 @@ export class DocxEditor {
     if (!result) return fullId;
     if (!result.success) return undefined;
     this.dropStaleSignatures(el);
-    const id = result.modified?.[0]?.id ?? fullId;
-    this.keepAddressesTheSessionKept(el, id);
+    const ref = result.modified?.[0];
+    const id = ref?.id ?? fullId;
+    if (!this.keepAddressesTheSessionKept(el, id)) {
+      this.swapBlock(el, el.getAttribute("data-anchor") ?? "", ref, true, caretOffsetIn(el));
+      return undefined;
+    }
     markCommitted(el);
     return id;
   }
@@ -4918,9 +4950,8 @@ export class DocxEditor {
     if (!unid || !fullId || !result?.success) return;
     this.dropStaleSignatures(el);
     const ref = result.modified?.[0];
-    this.keepAddressesTheSessionKept(el, ref?.id ?? fullId);
-    // A list item is not shown again, as on blur (`commitBlock`): its number needs the whole list.
-    if (isListBlock(el)) {
+    // A list item given the addresses back is not shown again, as on blur (`commitBlock`): its number needs the whole list.
+    if (this.keepAddressesTheSessionKept(el, ref?.id ?? fullId) && isListBlock(el)) {
       markCommitted(el);
       this.options.onEdit?.({ anchorId: ref?.id ?? fullId, unid: ref?.unid ?? unid });
       return;
@@ -4931,91 +4962,87 @@ export class DocxEditor {
   /**
    * Put back the code markers `keepCodeMarkers` dropped from `el` for the edit just committed whose address the session
    * kept: it keeps the address of a link it leaves when an edit takes all of the link's text, as one holding a note
-   * citation or a tracked change, which the editor cannot tell (#1899). Each link's markers go where the session's text
-   * has its address: of the places the text before matches the session's, the one where the most of the session's text
-   * then matches, the first of equals, as when the text after the link starts like the address. So the block's text
-   * stays the session's after a commit that keeps the block's markup, as a list item's or one made before a command's
-   * own edit (`syncBlock`). A caret in the block keeps its place in the text, before an address put back where it is.
+   * citation or a tracked change, which the editor cannot tell (#1899). Each link's markers go where the block as the
+   * session renders it has them, so the block's text stays the session's after a commit that keeps the block's markup,
+   * as a list item's or one made before a command's own edit (`syncBlock`), and each address is at the session's place
+   * for it in the text, also where the text beside the link reads as the address; of the two sides of a note citation
+   * there, the first, also at the start of the text. A caret in the block keeps its place in the text, before an
+   * address put back where it is. Returns whether the page now holds the session's text: false where it could not be
+   * given them, and the caller shows the block again from the session.
    */
-  private keepAddressesTheSessionKept(el: HTMLElement, fullId: string): void {
+  private keepAddressesTheSessionKept(el: HTMLElement, fullId: string): boolean {
     const dropped = droppedCodeMarkers.get(el) ?? [];
     droppedCodeMarkers.delete(el);
-    const kept = dropped.length ? this.sessionTextOf(fullId) : null;
-    if (kept === null) return;
+    const rendered = dropped.length ? this.renderInto(fullId) : null;
+    if (!rendered) return true;
     let caret = el.contains(el.ownerDocument.activeElement) ? caretOffsetIn(el) : null;
-    const matching = (a: string, b: string) => {
-      let n = 0;
-      while (n < a.length && n < b.length && a[n] === b[n]) n++;
-      return n;
-    };
     // In their order in the text.
     const recordedAt = new Map((committedFields.get(el) ?? []).map(([field, at]) => [field, at]));
     dropped.sort((a, b) => (recordedAt.get(a[0]) ?? 0) - (recordedAt.get(b[0]) ?? 0));
-    const addresses = dropped.map((markers) => markers.map((marker) => stripBidi(fieldText(marker))).join(""));
-    const shown = blockContentText(el).replace(/\u00a0$/, " ");
-    // Each one's place, or null where the session did not keep it, found for all at once: one at a time, an address that
-    // starts another's, as `#harbor` does `#harbor/path`, could take the other's place. Each goes past those before it, and
-    // all together make the page's text the session's; of the ways that do, the first, so the earlier place, and putting
-    // one back before leaving it out. A way is where it has come to in the addresses, the page's text and the session's,
-    // and one that leads nowhere is not followed again, so the search ends however alike the addresses are (#1915).
-    let places: (number | null)[] = [];
-    const chosen: (number | null)[] = [];
+    const texts = dropped.map((markers) => markers.map((marker) => stripBidi(fieldText(marker))));
+    const addresses = texts.map((parts) => parts.join(""));
+    // Each one's place, or null where the session did not keep it. The text alone cannot tell where: an address that starts
+    // another's, as `#harbor` does `#harbor/path`, or text before the link that reads as its address, reads the same in
+    // more than one place (#1915). So the session's render of the block is read, its code markers in order: each is one the
+    // page still shows, at its place past the addresses put back before it, or one of a dropped link's, whose markers follow
+    // it there in turn, side by side; the other dropped links the session left out. Every marker the page shows must be one
+    // of them. Where a marker the page shows and a dropped link's could each be the next, the one first in the text as last
+    // committed, as a link right before another to the same address. A paragraph the page view splits at a break shows
+    // only its head, the part holding its anchor, whose markers alone are read. A way leading nowhere is not followed again.
+    const markersOf = (block: HTMLElement) => liveFields(block).filter(isCodeMarker)
+      .map((marker) => ({ marker, at: elementOffset(block, marker), text: stripBidi(fieldText(marker)) }));
+    const head = rendered.hasAttribute("data-docx-break-paragraph")
+      ? Array.from(rendered.children).find((part): part is HTMLElement => part.hasAttribute("data-anchor")) ?? rendered
+      : rendered;
+    const [held, shown] = [markersOf(head), markersOf(el)];
+    const places: (number | null)[] = dropped.map(() => null);
     const deadEnds = new Set<string>();
-    const exact = (g: number, i: number, j: number): boolean => {
-      if (g === addresses.length) return shown.slice(i) === kept.slice(j);
-      const state = `${g},${i},${j}`;
-      if (deadEnds.has(state)) return false;
-      const address = addresses[g];
-      // Put back here, or further on, past text the two share.
-      for (let a = i, b = j; address; a++, b++) {
-        if (kept.startsWith(address, b)) {
-          chosen.push(b);
-          if (exact(g + 1, a, b + address.length)) return true;
-          chosen.pop();
-        }
-        if (a >= shown.length || shown[a] !== kept[b]) break;
+    const read = (k: number, i: number, g: number, shift: number): boolean => {
+      // The dropped links not put back on the way here are left out.
+      if (i === shown.length && k === held.length) {
+        places.fill(null, g);
+        return true;
       }
-      chosen.push(null);
-      if (exact(g + 1, i, j)) return true;
-      chosen.pop();
+      const state = `${k},${i},${g}`;
+      if (k === held.length || deadEnds.has(state)) return false;
+      const { at, text } = held[k];
+      const ways: [number, () => boolean][] = [];
+      if (shown[i]?.at + shift === at && shown[i].text === text) {
+        ways.push([recordedAt.get(shown[i].marker) ?? Infinity, () => read(k + 1, i + 1, g, shift)]);
+      }
+      dropped.forEach((markers, h) => {
+        let from = at;
+        const fits = texts[h].every((part, n) => {
+          if (held[k + n]?.text !== part || held[k + n].at !== from) return false;
+          from += part.length;
+          return true;
+        });
+        if (h < g || !fits) return;
+        ways.push([recordedAt.get(markers[0]) ?? 0, () => {
+          places.fill(null, g);
+          places[h] = at;
+          return read(k + markers.length, i, h + 1, shift + addresses[h].length);
+        }]);
+      });
+      if (ways.sort((a, b) => a[0] - b[0]).some(([, way]) => way())) return true;
       deadEnds.add(state);
       return false;
     };
-    if (exact(0, 0, 0)) places = chosen;
-    else {
-      // The page's text differs from the session's elsewhere too, so no way makes them one: the way after which the most
-      // of the session's text matches, as near as a few thousand tries find.
-      let best = -1, tries = 4096;
-      const searched = new Set<string>();
-      const search = (g: number, text: string, from: number, ways: (number | null)[]): void => {
-        if (best === kept.length) return;
-        const state = `${g}\u0000${from}\u0000${text}`;
-        if (searched.has(state) || --tries < 0) return;
-        searched.add(state);
-        if (g === addresses.length) {
-          const score = matching(text, kept);
-          if (score > best) [places, best] = [ways, score];
-          return;
-        }
-        const address = addresses[g];
-        if (address && text.length + address.length <= kept.length) {
-          for (let i = from, same = matching(text, kept); i <= same; i++) {
-            if (kept.startsWith(address, i)) search(g + 1, text.slice(0, i) + address + text.slice(i), i + address.length, [...ways, i]);
-          }
-        }
-        search(g + 1, text, from, [...ways, null]);
-      };
-      search(0, shown, 0, []);
-    }
+    // None makes the page the session's: the block's text already differs from it.
+    if (!read(0, 0, 0, 0)) return false;
     dropped.forEach((markers, g) => {
       const at = places[g];
       if (at === null || at === undefined) return;
-      const { node, offset } = contentPositionIn(el, at);
       const range = el.ownerDocument.createRange();
+      // With nothing before it, at the very start, past a list item's number: the text's own first place is past any note
+      // citation and markers there, so inside a link starting there.
+      const number = el.querySelector(":scope > [data-list-marker]");
+      const { node, offset } = at > 0 ? contentPositionIn(el, at) : number
+        ? { node: el, offset: Array.prototype.indexOf.call(el.childNodes, number) + 1 } : { node: el, offset: 0 };
       range.setStart(node, offset);
       // Not into a link ending there: the markers are of a link that shows nothing, which no other holds.
-      for (let link = (node instanceof Element ? node : node.parentElement)?.closest("a[href]"); link && el.contains(link);
-        link = link.parentElement?.closest("a[href]")) {
+      for (let link = (node instanceof Element ? node : node.parentElement)?.closest("a"); link && el.contains(link);
+        link = link.parentElement?.closest("a")) {
         const rest = el.ownerDocument.createRange();
         rest.setStart(range.startContainer, range.startOffset);
         rest.setEnd(link, link.childNodes.length);
@@ -5028,6 +5055,7 @@ export class DocxEditor {
       if (caret !== null && caret > at) caret += addresses[g].length;
     });
     if (caret !== null) placeCaretAtOffset(el, caret);
+    return true;
   }
 
   /**

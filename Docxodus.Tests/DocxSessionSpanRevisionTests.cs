@@ -967,15 +967,17 @@ public class DocxSessionSpanRevisionTests
         Assert.Equal(flat, Flat(session, p));
     }
 
-    // The cut is made only for a side, and undone when the insertion is refused, as it is inside a move destination or a
-    // simple field's result.
+    // The cut is made only for a side, or with none at a field's character before any picture, and undone when the
+    // insertion is refused, as it is inside a move destination or a simple field's result.
     [Theory]
     [InlineData("no side", EditErrorCode.OffsetOutOfRange)]
+    [InlineData("no side, a picture before a field", EditErrorCode.OffsetOutOfRange)]
     [InlineData("move destination", EditErrorCode.UnsupportedInlineBoundary)]
     [InlineData("simple field", EditErrorCode.OffsetOutOfRange)]
     public void Control_InsideARunOfTextAroundAPicture_ARefusedInsertionLeavesTheRunWhole(string shape, EditErrorCode code)
     {
-        var run = TextAroundContentTakingNoRoom(field: false);
+        var run = TextAroundContentTakingNoRoom(field: shape == "no side, a picture before a field");
+        if (run.Element(W.fldChar) is { } begin) begin.AddBeforeSelf(new XElement(W.drawing));
         var (session, p) = Open(TrackedChangeMode.Accept, "Pat", Run("Pre "), shape switch
         {
             "move destination" => new XElement(W.moveTo, Stamp("Alex", 11), run),
@@ -985,7 +987,7 @@ public class DocxSessionSpanRevisionTests
         var before = session.Raw.GetXml(p);
         var version = session.Version;
 
-        var edit = shape == "no side"
+        var edit = shape.StartsWith("no side", StringComparison.Ordinal)
             ? session.ReplaceTextAtSpan(p, 9, 0, "x")
             : session.ReplaceTextAtSpan(p, 9, 0, "x", DeletedTextSide.After);
 
