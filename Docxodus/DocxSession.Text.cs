@@ -489,7 +489,9 @@ public sealed partial class DocxSession
         }
         if (map.Segments.FirstOrDefault(s => s.StartOffsetInBlock < offset && offset < s.EndOffsetInBlock) is { Run: { } straddled } within
             && ContentTakingNoRoomAt(straddled, offset - within.StartOffsetInBlock) is { } cutBefore
-            && (deletedTextSide is not null || cutBefore.Name == W.fldChar))
+            // A field's character can come after a mark that takes no room either, as a page-break mark Word leaves.
+            && (deletedTextSide is not null || cutBefore.ElementsAfterSelf().Prepend(cutBefore)
+                .TakeWhile(c => TakesNoRoomInARun(c) && !IsPicture(c)).Any(c => c.Name == W.fldChar)))
         {
             preOp = TakeSnapshot();
             CutRunBefore(cutBefore);

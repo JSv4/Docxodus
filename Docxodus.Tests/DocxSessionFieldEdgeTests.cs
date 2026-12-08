@@ -309,6 +309,12 @@ public class DocxSessionFieldEdgeTests
                 + "<w:r><w:t>#harbor</w:t><w:fldChar w:fldCharType=\"end\"/><w:instrText xml:space=\"preserve\">\" </w:instrText>"
                 + "<w:fldChar w:fldCharType=\"separate\"/><w:t>Dock</w:t></w:r>" + Char("end"),
             "#harbor".Length, null, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
+        { "the address, the link's separate character and its display text sharing one run, a page-break mark after the address",
+            Char("begin") + Code(Merged) + Char("begin") + Code(" MERGEFIELD Site ") + Char("separate")
+                + "<w:r><w:t>#harbor</w:t><w:lastRenderedPageBreak/><w:fldChar w:fldCharType=\"end\"/>"
+                + "<w:instrText xml:space=\"preserve\">\" </w:instrText><w:fldChar w:fldCharType=\"separate\"/><w:t>Dock</w:t></w:r>"
+                + Char("end"),
+            "#harbor".Length, null, "Gate #harborXDock wide", "HYPERLINK", "XDock", null },
         { "after a PAGE field whose end shares a run with its result and the text after it, stepping out of the field",
             Char("begin") + Code(" PAGE ") + Char("separate")
                 + "<w:r><w:t>3</w:t><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> now</w:t></w:r>",

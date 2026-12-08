@@ -916,6 +916,27 @@ test.describe('a link built from a merged address keeps its address', () => {
         });
     }
 
+    // Review of #1915: where the addresses the edit took go back is searched for all at once, each put back or left out,
+    // so many links whose addresses are alike make many ways to try. Twelve links to `#a` before one to `#aaaaaaaaaaaab`
+    // with a note citation, all of their display text deleted: the session keeps only the last address, and the page
+    // gives back that one, not twelve of the others in its place.
+    test(`text typed in a list item after the display text of many links with alike addresses is deleted${suffix}`,
+      async ({ page }) => {
+        const link = (address: string, shown: string) =>
+          field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run(address)) + code('" '), run(shown));
+        const links = link('a', 'Start') + Array.from({ length: 11 }, () => link('a', 'x')).join('') + link('aaaaaaaaaaaab', 'Visit');
+        await open(page, links, tracked, 'apart', [`Lead aStart${'ax'.repeat(11)}aaaaaaaaaaaabVis`.length]);
+        await page.evaluate(() => (window as any).block().focus());
+        await page.evaluate(() => (window as any).editor.toggleList('decimal'));
+        await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
+          .toBe(true);
+        await selectTexts(page, ['Start', 0], ['it', 2]);
+        await page.keyboard.press('Delete');
+        await typeAtEnd(page, 'X');
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        expect(await savedItem(page)).toEqual({ text: '1. Lead aaaaaaaaaaaab tailX', failures: [] });
+      });
+
     // The paragraph is shown again before the host hears of the edit, so a host that moves the focus then keeps it.
     test(`a host that moves the focus as it hears all of a link's display text deleted keeps it${suffix}`, async ({ page }) => {
       await open(page, mergedLink, tracked);

@@ -4958,8 +4958,15 @@ export class DocxEditor {
     // the earlier place, and putting one back before leaving it out. The search ends at the session's text, or after a
     // few thousand tries, with the best yet.
     let places: (number | null)[] = [], best = -1, tries = 4096;
+    // Where a way to put them back leads depends only on the address it is at, the text it has made and where the next
+    // may go. Alike addresses put back in turn reach the same text by many ways; searched once, it is not searched again,
+    // as it can lead nowhere better (#1915).
+    const searched = new Set<string>();
     const search = (g: number, text: string, from: number, chosen: (number | null)[]): void => {
-      if (best === kept.length || --tries < 0) return;
+      if (best === kept.length) return;
+      const state = `${g}\u0000${from}\u0000${text}`;
+      if (searched.has(state) || --tries < 0) return;
+      searched.add(state);
       if (g === addresses.length) {
         const score = matching(text, kept);
         if (score > best) [places, best] = [chosen, score];
