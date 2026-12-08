@@ -4118,7 +4118,9 @@ namespace Docxodus
         /// link's target and style, and the anchor stays as it is (issue #1878). A piece that would draw
         /// nothing, such as the empty spans a field's code leaves before a note, would be a link a
         /// keyboard user could tab onto and see nothing; its content goes into the piece beside it, past
-        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).</summary>
+        /// nothing but such anchors, so no text the editor counts moves (see <see cref="MergeEmptyPieces"/>).
+        /// The pieces of a link split so carry <c>data-link-piece</c>, <c>first</c> on the first and <c>next</c>
+        /// on the rest, so an editor can tell them from separate links to the same target (issue #1899).</summary>
         private static object DocumentLink(XElement a)
         {
             if (a.Attribute("href") is { } href && Internal.LinkTarget.IsScript(href.Value))
@@ -4130,6 +4132,12 @@ namespace Docxodus
             pieces = new List<XElement>();
             var split = new XElement(Xhtml.span, Around(TakeNodes(a)));
             MergeEmptyPieces(split, pieces);
+            // The pieces of one link are marked as such, the first `first` and the rest `next`, so an editor can tell
+            // them from separate links to the same target (issue #1899).
+            var kept = pieces.Where(piece => piece.Parent != null).ToList();
+            if (kept.Count > 1)
+                for (var i = 0; i < kept.Count; i++)
+                    kept[i].SetAttributeValue("data-link-piece", i == 0 ? "first" : "next");
             return TakeNodes(split);
 
             // Each stretch of content with no anchor in it becomes a piece of the link; an element that holds one
@@ -12685,9 +12693,10 @@ namespace Docxodus
         }
 
         /// <summary>Hidden code content in HTML an editor addresses (<see cref="WmlToHtmlConverterSettings.StampAnchors"/>)
-        /// that no field atom (<see cref="FieldAtom"/>) holds, a safety net for content converted outside its field's
-        /// grouping. It renders as an empty field marker whose <c>data-field-cached</c> holds the session's text for it,
-        /// which the editor counts, so its offsets stay the session's (issue #1875). An atom drops these.</summary>
+        /// that no field atom (<see cref="FieldAtom"/>) holds: the code of a HYPERLINK field, which is no atom, as a merged
+        /// address is (issue #1899), and otherwise content converted outside its field's grouping. It renders as an empty
+        /// field marker whose <c>data-field-cached</c> holds the session's text for it, which the editor counts, so its
+        /// offsets stay the session's (issue #1875). An atom drops these.</summary>
         private static XElement? HiddenFieldCode(XElement hidden) =>
             HiddenCodeText(hidden) is { Length: > 0 } text
                 ? new XElement(Xhtml.span, new XAttribute("data-field", HiddenCodeKind), new XAttribute("data-field-cached", text), new XText(""))
@@ -13199,10 +13208,10 @@ namespace Docxodus
                     // Convert the field's own children, as a w:hyperlink does, so a tracked change,
                     // bookmark or comment range inside the link keeps its rendering, and its tabs too. The link
                     // goes where Word's does: to the address a field nested in the code gives (issue #1875).
-                    // The atom goes inside the link: a link in an editable block stays inert to a click, one
-                    // inside the atom's non-editable island would be followed.
-                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()),
-                        FieldAtom(settings, g, () => instrText, id => id == key, Nested(link: true)));
+                    // A link is no atom, even when its code holds hidden text (a merged address): that code
+                    // converts to the hidden code markers that count the text, at the link's start, and the
+                    // display text after them is edited in place, as any link's is (issue #1899).
+                    return HyperlinkFieldLink(HyperlinkInstruction.Target(Evaluated()), Nested(link: true));
                 })
                 .ToList();
 
