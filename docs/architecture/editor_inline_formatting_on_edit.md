@@ -96,9 +96,14 @@ opened the editor, and a closed editor's observer runs no more.
 
 ### Re-render & focus behavior
 
-Unchanged. `commitBlock` still skips re-render for list items (a re-render during the
-blur cancels the browser's in-flight focus transfer) and re-renders plain blocks from
-the live session for canonical HTML. Only the underlying session op changes. Because
+`commitBlock` re-renders the committed block from the live session for canonical HTML. A
+list item is re-rendered only while tracked changes are shown, where the commit's insertions
+and deletions appear only once it is (#1916); with them hidden the page already shows what was
+typed. The single-block render numbers a list item from the whole document's numbering (in a
+package with a styles part, which Word always writes; without one it numbers the item alone, as
+every single-block render does), and re-rendering during the blur leaves the browser's focus
+transfer to the clicked block alone.
+Only the underlying session op changes. Because
 `ReplaceTextAtSpan` returns the same anchor (no unid churn), `syncBlock` keeps the id
 stable across the flush-before-structural-op path.
 

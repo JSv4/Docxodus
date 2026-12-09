@@ -4330,18 +4330,16 @@ export class DocxEditor {
       return;
     }
 
-    // List items: do NOT re-render on a text commit. Re-rendering replaces the node *during* the
-    // blur, cancelling the browser's in-flight focus transfer when the user clicks straight to
-    // another bullet; numbering also needs whole-document context a single-block render lacks. The
-    // DOM already shows what the user typed with the correct marker — sync the baseline only.
-    if (el.querySelector(":scope > [data-list-marker]")) {
+    // List items are not redrawn while revisions are hidden: the page already shows what the user typed. With them shown,
+    // the commit's tracked insertions and deletions show only once the item is redrawn (issue #1916).
+    if (el.querySelector(":scope > [data-list-marker]") && !this.renderTrackedChanges) {
       this.keepAddressesTheSessionKept(el, newAnchor);
       markCommitted(el);
       this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
       return;
     }
 
-    // Plain block: re-render ONLY this block from the live session for canonical HTML. Swapping the
+    // Re-render ONLY this block from the live session for canonical HTML. Swapping the
     // just-blurred node here is safe (verified — focus stays on the newly-clicked block).
     const html = this.renderBlockHtml(newAnchor);
     if (html.charCodeAt(0) !== 0x7b /* not an error object */) {
