@@ -393,6 +393,21 @@ test('a pasted link to a bookmark of the document is saved as a link to that boo
   expect(await saved(page)).toEqual({ text: 'Lead [see above](#_Toc1) tail', propertyChange: false, failures: [] });
 });
 
+test('a pasted link to a bookmark is kept as one in an empty paragraph too', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, '<w:p/>', '');
+  const href = await page.evaluate(() => `${location.href.split('#')[0]}#_Toc1`);
+  await paste(page, `<a href="${href}">see above</a>`, 'see above');
+  expect(await saved(page)).toEqual({ text: '[see above](#_Toc1)', propertyChange: false, failures: [] });
+});
+
+test('a pasted relative link is not kept in an empty paragraph either, and is reported', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, '<w:p/>', '');
+  await paste(page, '<a href="/relative/page">there</a>', 'there');
+  expect(await saved(page)).toEqual({ text: 'there', propertyChange: false, failures: ['invalid_hyperlink_target'] });
+});
+
 test('a pasted relative link, which the browser resolves against the host page, is not kept, and is reported', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ');

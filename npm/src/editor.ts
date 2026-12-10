@@ -579,8 +579,11 @@ function styledSegment(text: string, parent: HTMLElement | null): InlineSeg {
     const cs = getComputedStyle(parent);
     bold = fontWeightIsBold(cs.fontWeight);
     italic = cs.fontStyle === "italic" || cs.fontStyle === "oblique";
-    const a = parent.closest("a");
-    href = a ? a.getAttribute("href") : null;
+    // A link to the host page itself (a bookmark of the document, as the browser writes one it copies) or to another
+    // address of its site is not one to write as a web address: the paste step makes the first a link to the bookmark and
+    // reports the second (`commitInsertedMarkup`, #1911).
+    const link = parent.closest("a")?.getAttribute("href") ?? null;
+    href = link !== null && pastedLinkTarget(link, parent.ownerDocument)?.kind === "external" ? link : null;
   }
   return { text, bold, italic, href };
 }
