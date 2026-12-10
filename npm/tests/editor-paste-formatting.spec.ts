@@ -315,6 +315,20 @@ test('such a link to a file address with spaces and brackets keeps its whole add
   expect(await saved(page)).toEqual({ text: `[ ](${links[0][1]})xyz`, propertyChange: false, failures: [] });
 });
 
+test('such a link to an address with an unpaired closing bracket keeps its whole address', async ({ page }) => {
+  const rels = `<Relationship Id="rClose" Type="${R_NS}/hyperlink" Target="Docs)2.docx" TargetMode="External"/>`;
+  await open(page, `<w:p><w:hyperlink r:id="rClose">${run(' ')}</w:hyperlink></w:p>`, ' ', false, { rels });
+  await page.keyboard.type('xyz');
+  expect(await saved(page)).toEqual({ text: '[ ](Docs)2.docx)xyz', propertyChange: false, failures: [] });
+  expect(await savedLinks(page)).toEqual([[' ', 'Docs)2.docx']]);
+});
+
+test('text typed beside such a link to a bookmark the document lacks is saved, and the link stays', async ({ page }) => {
+  await open(page, `<w:p><w:hyperlink w:anchor="Missing">${run(' ')}</w:hyperlink></w:p>`, ' ');
+  await page.keyboard.type('xyz');
+  expect(await saved(page)).toEqual({ text: '[ ](#Missing)xyz', propertyChange: false, failures: [] });
+});
+
 test('a bracket typed after such a link to an address with an unpaired bracket stays text', async ({ page }) => {
   const rels = `<Relationship Id="rOpen" Type="${R_NS}/hyperlink" Target="https://x.example/p(q" TargetMode="External"/>`;
   await open(page, `<w:p><w:hyperlink r:id="rOpen">${run(' ')}</w:hyperlink></w:p>`, ' ', false, { rels });

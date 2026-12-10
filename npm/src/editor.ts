@@ -543,8 +543,7 @@ function escapeLeadingBlockMarkers(md: string): string {
     .join("\n");
 }
 
-function collectInlineSegments(node: Node, out: InlineSeg[],
-  kept = node.nodeType === 1 ? committedElements.get(node as HTMLElement) : undefined): void {
+function collectInlineSegments(node: Node, out: InlineSeg[]): void {
   node.childNodes.forEach((child) => {
     // Skip converter-generated chrome (list markers, note citation markers, note backrefs) —
     // it isn't part of the paragraph's content and must never be committed as text.
@@ -557,7 +556,7 @@ function collectInlineSegments(node: Node, out: InlineSeg[],
     }
     const atom = atomText(child);
     if (atom !== null) {
-      if (atom) out.push(styledSegment(atom, child.parentElement, kept));
+      if (atom) out.push(styledSegment(atom, child.parentElement));
       return;
     }
     if (child.nodeType === 3 /* TEXT_NODE */) {
@@ -567,17 +566,16 @@ function collectInlineSegments(node: Node, out: InlineSeg[],
       const mark = caretHolders.get(child as Text);
       const text = mark ? raw.replace(mark, "") : raw;
       if (!text) return;
-      out.push(styledSegment(text, child.parentElement, kept));
+      out.push(styledSegment(text, child.parentElement));
     } else if (child.nodeType === 1 /* ELEMENT_NODE */) {
       const el = child as HTMLElement;
-      collectInlineSegments(el, out, kept);
+      collectInlineSegments(el, out);
     }
   });
 }
 
-/** `text` with the bold, italic and link the page shows it in, inside `parent`; `kept` holds the elements of its block at
- *  the block's last commit (`markCommitted`), when it has one. */
-function styledSegment(text: string, parent: HTMLElement | null, kept?: WeakSet<Element>): InlineSeg {
+/** `text` with the bold, italic and link the page shows it in, inside `parent`. */
+function styledSegment(text: string, parent: HTMLElement | null): InlineSeg {
   let bold = false;
   let italic = false;
   let href: string | null = null;
@@ -585,17 +583,14 @@ function styledSegment(text: string, parent: HTMLElement | null, kept?: WeakSet<
     const cs = getComputedStyle(parent);
     bold = fontWeightIsBold(cs.fontWeight);
     italic = cs.fontStyle === "italic" || cs.fontStyle === "oblique";
-    // A link the block held at its last commit is the document's, written as it stands (#1933). One new since (a paste's,
-    // a drop's or a host's insertHTML) is written only to a web or mail address, as the paste step reads it: that step
-    // makes a link to the host page's own address with a fragment (a bookmark of the document, as the browser writes one
-    // it copies) a link to the bookmark, and reports one to another address of its site (`commitInsertedMarkup`, #1911).
-    const link = parent.closest("a");
-    const written = link?.getAttribute("href") ?? null;
-    if (link && written !== null && (!kept || kept.has(link))) href = written;
-    else if (link && written !== null) {
-      const target = pastedLinkTarget(written, parent.ownerDocument);
-      href = target?.kind === "external" ? target.target : null;
-    }
+    // Only a paragraph that holds no link of the document's is serialized (`rewritesFromStart`, #1933): a link here is a
+    // paste's, a drop's or a host's insertHTML. It is written only to a web or mail address, as the paste step reads it:
+    // that step makes a link to the host page's own address with a fragment (a bookmark of the document, as the browser
+    // writes one it copies) a link to the bookmark, and reports one to another address of its site
+    // (`commitInsertedMarkup`, #1911).
+    const written = parent.closest("a")?.getAttribute("href") ?? null;
+    const target = written === null ? null : pastedLinkTarget(written, parent.ownerDocument);
+    href = target?.kind === "external" ? target.target : null;
   }
   return { text, bold, italic, href };
 }
@@ -669,11 +664,9 @@ export function serializeInlineMarkdown(block: HTMLElement): string {
   // browser's bogus trailing <br> serializes as a hard break — EXCEPT the single space a user
   // types before a page-number field goes in: "Page " + PAGE must not commit as "Page". The
   // engine writes it with xml:space="preserve"; `trimBounds` counts it the same way.
-  const joined = merged.map(segToMarkdown).join("");
-  const md = trimSpaces(joined);
+  const md = trimSpaces(merged.map(segToMarkdown).join(""));
   const content = md.startsWith("\n") ? "  " + md : md;
-  // (A trailing space inside a link's or emphasis's markup is in the markdown already: only a bare one was trimmed.)
-  return escapeLeadingBlockMarkers(content + (keepsTrailingSpace(block) && /\s$/.test(joined) ? " " : ""));
+  return escapeLeadingBlockMarkers(content + (keepsTrailingSpace(block) ? " " : ""));
 }
 
 /**
@@ -996,6 +989,12 @@ function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void
  *  commit that serializes the paragraph leaves it out wherever it is, as a copy or a cut of it does
  *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
 const caretHolders = new WeakMap<Text, string>();
+
+/** Whether `el` holds a link it held at its last commit (`markCommitted`): one of the document's, not a paste's. */
+function holdsDocumentLink(el: HTMLElement): boolean {
+  const kept = committedElements.get(el);
+  return !!kept && Array.from(el.querySelectorAll("a[href]")).some((link) => kept.has(link));
+}
 
 /** Whether `range` holds the mark of a caret holder (see `caretHolders`). */
 function holdsCaretHolderMark(range: Range): boolean {
@@ -5091,7 +5090,10 @@ export class DocxEditor {
     const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
     return trimSpaces(old).length === 0 && !liveFields(el).length
       && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
-      && el.dataset.docxSplitParagraph !== "true";
+      && el.dataset.docxSplitParagraph !== "true"
+      // A link the document has, whose text is only white space, is the session's: the text goes in beside it, and the
+      // link stays as it is, its address never read back from the page (#1933).
+      && !holdsDocumentLink(el);
   }
 
   /**
