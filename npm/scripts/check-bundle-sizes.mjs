@@ -236,9 +236,9 @@ const budgetsKiB = {
   // A list item redrawn after an edit while tracked changes are shown (#1916) adds 3/3/3 gzip bytes over that:
   // 173.802/173.802/152.633 KiB, which all three still fit.
   // A paste's bold, italic, links and pictures given to the session when the paragraph commits, and the pictures it
-  // cannot insert taken out as it lands (#1911), add 1829/1854/1890 gzip bytes over that: 175.588/175.612/154.479 KiB.
-  // Raised the same way.
-  'embed.bundle.js': 175.7,
+  // cannot insert taken out as it lands, and the refusals of a commit reported once it is finished (#1911), add
+  // 1993/2020/2047 gzip bytes over that: 175.748/175.774/154.632 KiB. Raised the same way.
+  'embed.bundle.js': 175.8,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -274,7 +274,7 @@ const budgetsKiB = {
   // Shift+Enter before content that holds no caret (#1912, #1914, above).
   // A list item redrawn with its tracked changes (#1916, above).
   // A paste's formatting, links and pictures kept (#1911, above).
-  'embed.iife.js': 175.7,
+  'embed.iife.js': 175.9,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -297,7 +297,7 @@ const budgetsKiB = {
   // Shift+Enter before content that holds no caret (#1912, #1914): see the embed budget.
   // A list item redrawn with its tracked changes (#1916): see the embed budget.
   // A paste's formatting, links and pictures kept (#1911): see the embed budget.
-  'editor.bundle.js': 154.6,
+  'editor.bundle.js': 154.7,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

@@ -4424,6 +4424,14 @@ export class DocxEditor {
 
   /** Commit a block edit on blur: diff → run-preserving session op → re-render only this block. */
   private commitBlock(el: HTMLElement, focusTarget: EventTarget | null): void {
+    try {
+      this.commitBlockNow(el, focusTarget);
+    } finally {
+      this.reportFinishedCommit();
+    }
+  }
+
+  private commitBlockNow(el: HTMLElement, focusTarget: EventTarget | null): void {
     if (this.closed || this.replacing) return;
     const unid = el.getAttribute("data-anchor");
     if (!unid) return;
@@ -4856,9 +4864,11 @@ export class DocxEditor {
     // What a paste, a drop or a host's insertHTML put in beyond its text: pictures, and formatting and links on the text
     // it inserted (issue #1911).
     const added = addedPictures(el, committedPictures.get(el) ?? []);
-    if (old === next && !gone.length && !pictures.length && !added.length) return null;
-    if (this.refusesText(el)) return { success: false };
+    // (Text pasted over the same text, as bold `Bold` over a plain `Bold`, leaves the text as it was: the range is the
+    // whole block, and only its markup the session does not have counts.)
     const marked = insertedMarkup(el, ...insertedRange(old, next));
+    if (old === next && !gone.length && !pictures.length && !added.length && !marked.length) return null;
+    if (this.refusesText(el)) return { success: false };
     if (!pictures.length && !added.length && !marked.length) return this.commitText(el, fullId, old, next, fields, alive, gone);
     // A list item is not redrawn after a commit while revisions are hidden; one that took a paste is, so the page shows
     // what the session kept of it.
@@ -5037,16 +5047,19 @@ export class DocxEditor {
       }
       return made.success;
     };
-    let runs: FormattingInspection["runs"] = [];
+    // The session's runs, to apply only what differs; a bridge that cannot read them gets the bold and italic the page
+    // shows applied as such.
+    let runs: FormattingInspection["runs"] | null = null;
     try {
       if (marked.length && bridge.GetFormatting) runs = (JSON.parse(bridge.GetFormatting(this.handle, id)) as FormattingInspection).runs ?? [];
-    } catch { /* none read: the formatting is left as the text took it */ }
+    } catch { runs = []; /* none read: the formatting is left as the text took it */ }
     for (const key of ["bold", "italic"] as const) {
       const spans: { start: number; end: number; on: boolean }[] = [];
       for (const piece of marked) {
         for (let at = piece.start - shift; at < piece.end - shift; at++) {
-          const run = runs.find((r) => at >= r.span.start && at < r.span.start + r.span.length);
-          if (!run || !!run.effective[key] === piece[key]) continue;
+          const run = runs?.find((r) => at >= r.span.start && at < r.span.start + r.span.length);
+          const current = runs === null ? false : run ? !!run.effective[key] : null;
+          if (current === null || current === piece[key]) continue;
           const last = spans[spans.length - 1];
           if (last && last.end === at && last.on === piece[key]) last.end++;
           else spans.push({ start: at, end: at + 1, on: piece[key] });
@@ -5070,8 +5083,16 @@ export class DocxEditor {
     } catch { /* none read */ }
     for (const link of links) {
       const start = link.start - shift, length = link.end - link.start;
-      if (linked.some((other) => other.anchorId === id && other.span.start < start + length && start < other.span.start + other.span.length)) continue;
       const target = pastedLinkTarget(link.href, el.ownerDocument);
+      // Text already in a link keeps that link; a pasted link to somewhere else is reported.
+      const within = linked.find((other) => other.anchorId === id && other.span.start < start + length && start < other.span.start + other.span.length);
+      if (within) {
+        if (target?.target !== within.target) {
+          this.reportEditFailure({ code: "invalid_hyperlink_target", anchorId: id, message: `The pasted link to ${link.href} `
+            + `was not kept: its text is in a link to ${within.target ?? "another place"}` });
+        }
+        continue;
+      }
       if (!target || !bridge.AddHyperlink) {
         this.reportEditFailure({ code: "invalid_hyperlink_target", anchorId: id, message: `The pasted link to ${link.href} `
           + "was not kept: only links to web and mail addresses, and to bookmarks of the document, are" });
@@ -5287,14 +5308,18 @@ export class DocxEditor {
    * hold, at offsets measured in the rejected DOM.
    */
   private syncBlock(el: HTMLElement, fullId: string): string | undefined {
-    const result = this.commitOrRestore(el, fullId);
-    if (!result) return fullId;
-    if (!result.success) return undefined;
-    this.dropStaleSignatures(el);
-    const id = result.modified?.[0]?.id ?? fullId;
-    this.keepAddressesTheSessionKept(el, id);
-    markCommitted(el);
-    return id;
+    try {
+      const result = this.commitOrRestore(el, fullId);
+      if (!result) return fullId;
+      if (!result.success) return undefined;
+      this.dropStaleSignatures(el);
+      const id = result.modified?.[0]?.id ?? fullId;
+      this.keepAddressesTheSessionKept(el, id);
+      markCommitted(el);
+      return id;
+    } finally {
+      this.reportFinishedCommit();
+    }
   }
 
   /**
@@ -5307,6 +5332,14 @@ export class DocxEditor {
    * (`flushActiveBlock`): the repaint after an undo does not reach it.
    */
   private settleCodeMarkers(el: HTMLElement): void {
+    try {
+      this.settleCodeMarkersNow(el);
+    } finally {
+      this.reportFinishedCommit();
+    }
+  }
+
+  private settleCodeMarkersNow(el: HTMLElement): void {
     if (this.closed || this.replacing || !el.isConnected || !committedCodeLinks.get(el)?.length) return;
     keepCodeMarkers(el);
     if (this.isBandBlock(el) && !this.options.paginated) return;
@@ -5437,14 +5470,29 @@ export class DocxEditor {
     const outer = this.heldFailures;
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
+    let result: EditResultLite | null = null;
     try {
-      const result = this.commitTextChange(el, fullId);
+      result = this.commitTextChange(el, fullId);
       if (result && !result.success) this.restoreBlock(el, fullId);
       return result;
     } finally {
       this.heldFailures = outer;
-      for (const error of refused) this.reportEditFailure(error);
+      // A commit made with parts of it refused (a paste's link or picture) is reported once the caller has finished it,
+      // its baseline and page updated (`reportFinishedCommit`): a host handler that throws must not leave the baseline
+      // behind the session, or the next commit would make the edit again (issue #1911).
+      if (result?.success) this.refusedInCommit.push(...refused);
+      else for (const error of refused) this.reportEditFailure(error);
     }
+  }
+
+  /** Refusals of parts of a commit that succeeded, waiting for its caller to finish it (see `commitOrRestore`). */
+  private refusedInCommit: EditResultLite["error"][] = [];
+
+  /** Report the refusals `commitOrRestore` kept for a commit its caller has now finished. */
+  private reportFinishedCommit(): void {
+    const refused = this.refusedInCommit;
+    this.refusedInCommit = [];
+    for (const error of refused) this.reportEditFailure(error);
   }
 
   /** Whether the page view moved a floating picture of block `fullId` out of it into the page (see `removePictures`). */

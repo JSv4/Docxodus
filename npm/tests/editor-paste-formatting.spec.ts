@@ -23,7 +23,8 @@ function docx(body: string): Uint8Array {
       + '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
     '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rDoc" Type="${R_NS}/officeDocument" Target="word/document.xml"/></Relationships>`,
     'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rNum" Type="${R_NS}/numbering" Target="numbering.xml"/>`
-      + `<Relationship Id="rStyles" Type="${R_NS}/styles" Target="styles.xml"/></Relationships>`,
+      + `<Relationship Id="rStyles" Type="${R_NS}/styles" Target="styles.xml"/>`
+      + `<Relationship Id="rOld" Type="${R_NS}/hyperlink" Target="https://old.example/" TargetMode="External"/></Relationships>`,
     'word/styles.xml': `<w:styles xmlns:w="${W_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
     'word/document.xml': `<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:body>${body}<w:p><w:bookmarkStart w:id="0" w:name="_Toc1"/>${run('Other paragraph')}<w:bookmarkEnd w:id="0"/></w:p><w:sectPr/></w:body></w:document>`,
     'word/numbering.xml': `<w:numbering xmlns:w="${W_NS}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>`
@@ -35,17 +36,23 @@ function docx(body: string): Uint8Array {
 
 /** Open `body` (tracked changes shown inline when `tracked`) with the caret just after `after` in the first editable block
  *  that holds it, or at the start of the first editable block when `after` is empty. */
-async function open(page: Page, body: string, after: string, tracked = false) {
+async function open(page: Page, body: string, after: string, tracked = false, options: { without?: string[]; throwing?: boolean } = {}) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  await page.evaluate(({ bytes, after, tracked }) => {
+  await page.evaluate(({ bytes, after, tracked, options }) => {
     const w = window as any;
     const container = document.createElement('div');
     document.body.appendChild(container);
     w.failures = [];
-    w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, {
+    // A host whose session bridge lacks some methods (`without`), or whose failure handler throws (`throwing`).
+    const bridge = new Proxy(w.Docxodus.DocxSessionBridge, { get: (target, key) => (options.without ?? []).includes(String(key)) ? undefined : target[key] });
+    const exports = new Proxy(w.Docxodus, { get: (target, key) => key === 'DocxSessionBridge' ? bridge : target[key] });
+    w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), exports, {
       ...(tracked ? { trackedChanges: 1, revisionAuthor: 'Reviewer' } : {}),
-      onEditFailed: (failure: unknown) => w.failures.push(failure),
+      onEditFailed: (failure: unknown) => {
+        w.failures.push(failure);
+        if (options.throwing) throw new Error('the host failed');
+      },
     });
     w.container = container;
     const blocks = Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
@@ -68,7 +75,7 @@ async function open(page: Page, body: string, after: string, tracked = false) {
     }
     window.getSelection()!.removeAllRanges();
     window.getSelection()!.addRange(range);
-  }, { bytes: Array.from(docx(body)), after, tracked });
+  }, { bytes: Array.from(docx(body)), after, tracked, options });
 }
 
 /** Put `html` (and `text`) on the clipboard and paste it with a real Ctrl+V. */
@@ -185,6 +192,43 @@ test('a paste over a selection in the paragraph keeps its bold', async ({ page, 
   await page.keyboard.up('Shift');
   await paste(page, '<b>Bold</b>', 'Bold');
   expect(await saved(page)).toEqual({ text: 'Lead **Bold** tail', propertyChange: false, failures: [] });
+});
+
+test('a bold paste over a selection of the same text keeps its bold', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, `<w:p>${run('Lead middle tail')}</w:p>`, 'Lead ');
+  await page.keyboard.down('Shift');
+  for (let k = 0; k < 'middle'.length; k++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.up('Shift');
+  await paste(page, '<b>middle</b>', 'middle');
+  expect(await saved(page)).toEqual({ text: 'Lead **middle** tail', propertyChange: false, failures: [] });
+});
+
+test('a paste whose link is not kept is made once, even when the host\'s failure handler throws', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ', false, { throwing: true });
+  await paste(page, '<a href="/relative/page">X</a>', 'X');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // Into the paragraph and out again: nothing more to commit.
+  await page.evaluate(() => (window as any).block().focus());
+  expect(await saved(page)).toEqual({ text: 'Lead Xtail', propertyChange: false, failures: ['invalid_hyperlink_target'] });
+});
+
+test('a host bridge that cannot read formatting still gets the pasted bold', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ', false, { without: ['GetFormatting'] });
+  await paste(page, '<b>Bold</b> ', 'Bold ');
+  expect(await saved(page)).toEqual({ text: 'Lead **Bold** tail', propertyChange: false, failures: [] });
+});
+
+test('a link pasted into a link to somewhere else is not kept, and is reported; its text is', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, `<w:p>${run('Lead ')}<w:hyperlink r:id="rOld">${run('old link')}</w:hyperlink>${run(' tail')}</w:p>`, 'old ');
+  await paste(page, '<a href="https://new.example/">new </a>', 'new ');
+  const result = await saved(page);
+  expect(result.failures).toEqual(['invalid_hyperlink_target']);
+  expect(result.text).toContain('new ');
+  expect(result.text).not.toContain('new.example');
 });
 
 test('a paste into an empty paragraph keeps its bold and its link', async ({ page, context }) => {
