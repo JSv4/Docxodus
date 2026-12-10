@@ -238,10 +238,10 @@ const budgetsKiB = {
   // A paste's bold, italic, links and pictures given to the session when the paragraph commits, and the pictures it
   // cannot insert taken out as it lands, and the refusals of a commit reported once it is finished (#1911), add
   // 2009/2052/2075 gzip bytes over that: 175.764/175.806/154.659 KiB. Raised the same way.
-  // The caret-holding mark left out of a copy or a cut (with its line break as a <br>), list items redrawn as a link's
-  // code markers settle, and a paragraph rewritten from empty writing the document's links as they stand (#1933) add
-  // 465/446/438 gzip bytes over that: 176.218/176.241/155.087 KiB. Raised the same way.
-  'embed.bundle.js': 176.3,
+  // The caret-holding mark left out of a copy or a cut, list items redrawn as a link's code markers settle, and a
+  // paragraph rewritten from empty writing the document's links as they stand (#1933) add 328/314/306 gzip bytes over
+  // that: 176.084/176.112/154.958 KiB. Raised the same way.
+  'embed.bundle.js': 176.2,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -277,7 +277,7 @@ const budgetsKiB = {
   // Shift+Enter before content that holds no caret (#1912, #1914, above).
   // A list item redrawn with its tracked changes (#1916, above).
   // A paste's formatting, links and pictures kept (#1911, above).
-  'embed.iife.js': 176.3,
+  'embed.iife.js': 176.2,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -300,7 +300,7 @@ const budgetsKiB = {
   // Shift+Enter before content that holds no caret (#1912, #1914): see the embed budget.
   // A list item redrawn with its tracked changes (#1916): see the embed budget.
   // A paste's formatting, links and pictures kept (#1911): see the embed budget.
-  'editor.bundle.js': 155.2,
+  'editor.bundle.js': 155.1,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

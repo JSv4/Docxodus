@@ -102,14 +102,14 @@ public class MarkdownPayloadParserTests
     }
 
     [Fact]
-    public void DS027_LinkAddressWithAnUnpairedOpeningBracketEndsAtItsFirstClosingBracket()
+    public void DS027_LinkAddressHoldingSpacesAndBracketsIsKeptWhole()
     {
-        // Past its first ')', an address holds no space: the ')' after the words is the text's.
-        var r = MarkdownPayloadParser.Parse("[a](https://x.example/p(q) see note b) here");
+        // As the projection and the editor write a file: link whose address the document holds with %20 escapes.
+        var r = MarkdownPayloadParser.Parse("[f](file:///C:/My Docs (2)/My File.docx) x");
         Assert.True(r.Success);
         var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
-        Assert.Equal("https://x.example/p(q", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
-        Assert.Equal("a see note b) here", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+        Assert.Equal("file:///C:/My Docs (2)/My File.docx", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("f x", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
     }
 
     [Fact]

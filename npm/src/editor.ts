@@ -995,7 +995,7 @@ function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void
  *  direction mark that does (see `insertLineBreakAtCaret`). Text typed on that line joins the node, before the mark or
  *  after it. The mark stays in the page, which the browser's own typing and undo record (#1933); it is the page's, and a
  *  commit that serializes the paragraph leaves it out wherever it is, as a copy or a cut of it does
- *  (`clipboardTextOf`), where a mark the user entered stays. */
+ *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
 const caretHolders = new WeakMap<Text, string>();
 
 /** Whether `range` holds the mark of a caret holder (see `caretHolders`). */
@@ -1020,27 +1020,16 @@ function textNodesIn(range: Range): Text[] {
   return nodes;
 }
 
-/** The text of `clone`, a copy of `range`'s contents, as the page shows it (#1933): without the caret holders' marks (the
- *  page's own, never the text's), and with each line break the page keeps as a newline (a Shift+Enter in text whose white
- *  space is kept) a `<br>`, as a paste reads one; a newline in a copied span is read as a space. */
-function clipboardTextOf(range: Range, clone: Node): void {
+/** Take the caret holders' marks out of `clone`, a copy of `range`'s contents (#1933): the page's own, never the text's. */
+function withoutCaretHolderMarks(range: Range, clone: Node): void {
   const originals = textNodesIn(range);
   const walker = (clone.ownerDocument ?? document).createTreeWalker(clone, NodeFilter.SHOW_TEXT);
   const copies: Text[] = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) copies.push(node as Text);
   if (copies.length !== originals.length) return;
   originals.forEach((original, at) => {
-    const copy = copies[at];
     const mark = caretHolders.get(original);
-    if (mark) copy.data = copy.data.replace(mark, "");
-    const view = original.ownerDocument.defaultView;
-    const kept = original.parentElement && view ? view.getComputedStyle(original.parentElement).whiteSpace : "normal";
-    if (!copy.data.includes("\n") || !/^(pre|pre-wrap|pre-line|break-spaces)$/.test(kept)) return;
-    const lines = copy.data.split("\n");
-    copy.replaceWith(...lines.flatMap((line, index) => [
-      ...(index ? [copy.ownerDocument.createElement("br")] : []),
-      ...(line ? [copy.ownerDocument.createTextNode(line)] : []),
-    ]));
+    if (mark) copies[at].data = copies[at].data.replace(mark, "");
   });
 }
 
@@ -2878,7 +2867,7 @@ export class DocxEditor {
   private clipboardPayload(range: Range, blocks: HTMLElement[], numbers: boolean): { text: string; html: string } {
     const clone = this.container.ownerDocument.createElement("div");
     clone.append(range.cloneContents());
-    clipboardTextOf(range, clone);
+    withoutCaretHolderMarks(range, clone);
     // Range.cloneContents keeps selected descendants in document order, including partial
     // ancestors. Read styles and placeholder status from their live counterparts before the
     // clone loses its editing host and the document's class-based stylesheet.
@@ -2890,6 +2879,9 @@ export class DocxEditor {
     };
     const common = range.commonAncestorContainer;
     inlineTextStyle(clone, common.nodeType === 1 ? common as Element : common.parentElement!);
+    // A copy within one block is text of one paragraph, and a paste puts it in the paragraph it lands in. Under a block,
+    // the paste reads its line breaks (a Shift+Enter's newline, a <br>) as spaces (#1933).
+    if (blocks.length < 2) clone.style.display = "inline";
     eachClonedElement(range, clone, (copy, original) => {
       if (isPlaceholderBreak(original)) { copy.remove(); return; }
       const display = inlineTextStyle(copy, original).display;

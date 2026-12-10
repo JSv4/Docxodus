@@ -304,7 +304,14 @@ for (const [name, paragraph, after, tracked, expected] of [
       const caret = selection.getRangeAt(0);
       selection.setBaseAndExtent((window as any).block, 0, caret.endContainer, caret.endOffset);
     });
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
     await page.keyboard.press('Control+c');
+    // The editor's own copy, with no mark: the browser's would carry it.
+    expect(await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return `${await (await item.getType('text/plain')).text()}${await (await item.getType('text/html')).text()}`;
+    })).not.toMatch(/[\u200E\u200F]/);
     await page.evaluate(() => {
       const other = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
         .find((block) => (block.textContent ?? '').includes('Other paragraph'))!;
@@ -330,6 +337,7 @@ for (const [name, paragraph, after, tracked, expected] of [
         session.close();
       }
     })).toBe(expected);
+    expect(errors).toEqual([]);
   });
 }
 
