@@ -558,7 +558,9 @@ function collectInlineSegments(node: Node, out: InlineSeg[]): void {
       return;
     }
     if (child.nodeType === 3 /* TEXT_NODE */) {
-      const text = child.textContent ?? "";
+      // The direction mark that holds the caret on a line a Shift+Enter starts is the page's, not the paragraph's.
+      const raw = child.textContent ?? "";
+      const text = caretHolders.has(child as Text) ? raw.replace(/^[\u200E\u200F]/, "") : raw;
       if (!text) return;
       out.push(styledSegment(text, child.parentElement));
     } else if (child.nodeType === 1 /* ELEMENT_NODE */) {
@@ -888,6 +890,138 @@ function deleteLiveCharacterBeyond(block: HTMLElement, inputType: string): void 
   block.dispatchEvent(new InputEvent("input", { inputType, bubbles: true, composed: true }));
 }
 
+/** Whether the character of `block` just after (`forward`) or just before the collapsed `caret` is a direction mark. */
+function markBesideCaret(block: HTMLElement, caret: Range, forward: boolean): boolean {
+  const side = block.ownerDocument.createRange();
+  side.selectNodeContents(block);
+  if (forward) side.setStart(caret.startContainer, caret.startOffset);
+  else side.setEnd(caret.startContainer, caret.startOffset);
+  const text = side.toString();
+  return BIDI_MARK_RE.test(forward ? text.slice(0, 1) : text.slice(-1));
+}
+
+/** Move the collapsed caret of `selection` past the direction marks next to it in `direction` (see `modify`), up to the
+ *  first step that would cross anything else, or leave `block`. Whether it moved. */
+function stepPastDirectionMarks(block: HTMLElement, selection: Selection, direction: "forward" | "backward" | "left" | "right"):
+  boolean {
+  const crossed = block.ownerDocument.createRange();
+  let moved = false;
+  for (let steps = 0; steps < 8; steps++) {
+    const before = selection.getRangeAt(0).cloneRange();
+    selection.modify("move", direction, "character");
+    const after = selection.rangeCount ? selection.getRangeAt(0) : null;
+    const order = after && block.contains(after.startContainer) ? before.compareBoundaryPoints(Range.START_TO_START, after) : 0;
+    if (order !== 0) {
+      crossed.setStart(order < 0 ? before.startContainer : after!.startContainer, order < 0 ? before.startOffset : after!.startOffset);
+      crossed.setEnd(order < 0 ? after!.startContainer : before.startContainer, order < 0 ? after!.startOffset : before.startOffset);
+    }
+    if (order === 0 || stripBidi(crossed.toString()) || crossed.cloneContents().querySelector(STEP_BLOCKER_SELECTOR)) {
+      selection.removeAllRanges();
+      selection.addRange(before);
+      return moved;
+    }
+    moved = true;
+  }
+  return moved;
+}
+
+/** An arrow key moves the caret as the browser moves it, but past the direction marks it crosses on the way: they show as
+ *  nothing (the converter writes them, and one holds the caret on the line a Shift+Enter starts before a field atom or a
+ *  shown deletion), so with a mark next in the key's direction, the editor steps past the marks and then once more. A step
+ *  that would leave the block is the browser's. */
+function moveAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing
+    || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  const start = selection.getRangeAt(0).cloneRange();
+  const host = start.startContainer.nodeType === 1 ? start.startContainer as Element : start.startContainer.parentElement;
+  const rtl = !!host && block.ownerDocument.defaultView!.getComputedStyle(host).direction === "rtl";
+  const direction = ev.key === "ArrowRight" ? "right" : "left";
+  if (!markBesideCaret(block, start, (ev.key === "ArrowRight") !== rtl) || !stepPastDirectionMarks(block, selection, direction)) return;
+  selection.modify("move", direction, "character");
+  const after = selection.rangeCount ? selection.getRangeAt(0) : null;
+  if (after && block.contains(after.startContainer)) {
+    ev.preventDefault();
+    return;
+  }
+  selection.removeAllRanges();
+  selection.addRange(start);
+}
+
+/** Backspace and Delete act on what lies beyond the direction marks next to the caret (see `moveAcrossDirectionMarks`):
+ *  the caret steps past them first, and the key then takes the character, break or field there as it would without them. */
+function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing
+    || (ev.key !== "Backspace" && ev.key !== "Delete")) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  const forward = ev.key === "Delete";
+  if (markBesideCaret(block, selection.getRangeAt(0), forward)) stepPastDirectionMarks(block, selection, forward ? "forward" : "backward");
+}
+
+/** The text nodes the editor made to hold the caret on a line before content that holds no place for it, each starting
+ *  with the direction mark that does (see `insertLineBreakAtCaret`). Text typed there joins the node; the mark is the
+ *  page's, and a commit that serializes the paragraph leaves it out, where a mark the user entered stays. */
+const caretHolders = new WeakSet<Text>();
+
+/** Where each block's last deletion started, in its text (see `restoreCaretHolder`). */
+const deletionStarts = new WeakMap<HTMLElement, number>();
+
+/** Note where a deletion in `block` starts, before the browser makes it; not one another handler made instead. */
+function noteDeletionStart(block: HTMLElement, ev: InputEvent): void {
+  const target = !ev.defaultPrevented && ev.inputType.startsWith("delete") && typeof ev.getTargetRanges === "function"
+    ? ev.getTargetRanges()[0] : undefined;
+  if (target && block.contains(target.startContainer)) deletionStarts.set(block, contentOffsetOf(block, target.startContainer, target.startOffset));
+  else deletionStarts.delete(block);
+}
+
+/** A deletion that leaves a line break right before content that holds no place for the caret (a field atom, a shown
+ *  deletion, a note or comment mark) took the direction mark that held the caret there, or the text that did: the browser
+ *  then puts the caret at the end of the line before, and text typed next lands before the break (issues #1912, #1914).
+ *  A direction mark holds the caret after the break again, as Shift+Enter leaves it. */
+function restoreCaretHolder(block: HTMLElement, ev: InputEvent): void {
+  const start = deletionStarts.get(block);
+  deletionStarts.delete(block);
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (start === undefined || !ev.inputType.startsWith("delete") || !selection?.isCollapsed || !selection.rangeCount) return;
+  if (blockContentText(block)[start - 1] !== "\n") return;
+  const { node, offset } = contentPositionIn(block, start);
+  if (node.nodeType === 3) {
+    // A mark still after the break holds the caret: it goes after it.
+    const data = (node as Text).data;
+    let past = offset;
+    while (past < data.length && BIDI_MARK_RE.test(data[past])) past++;
+    if (past > offset) {
+      selection.collapse(node, past);
+      return;
+    }
+  }
+  const tail = block.ownerDocument.createRange();
+  tail.selectNodeContents(block);
+  tail.setStart(node, offset);
+  // What follows the break: nothing editable before an island.
+  const next = (() => {
+    const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ALL);
+    for (let n: Node | null = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!tail.intersectsNode(n) || n.contains(node)) continue;
+      if (n.nodeType === 3 && !stripBidi((n as Text).data.slice(n === tail.startContainer ? tail.startOffset : 0))) continue;
+      return n;
+    }
+    return null;
+  })();
+  const island = next?.nodeType === 1 ? next as Element : next?.parentElement ?? null;
+  if (!island?.closest('[contenteditable="false"]') || !block.contains(island)) return;
+  if (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset))) return;
+  const rtl = block.ownerDocument.defaultView!.getComputedStyle(node.nodeType === 1 ? node as Element : node.parentElement!).direction === "rtl";
+  const mark = rtl ? "\u200F" : "\u200E";
+  const holder = block.ownerDocument.createTextNode(mark);
+  caretHolders.add(holder);
+  if (node.nodeType === 3) (node as Text).splitText(offset).before(holder);
+  else node.insertBefore(holder, node.childNodes[offset] ?? null);
+  selection.collapse(holder, 1);
+}
+
 /** Let the browser choose visual direction (including bidi), then cross a tab's empty layout
  *  wrapper if that step did not advance in the document's content text. */
 function moveAcrossTab(block: HTMLElement, ev: KeyboardEvent): void {
@@ -951,9 +1085,15 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
     "[data-docx-tab], br, [data-page-break], [data-column-break]",
   )).find((box) => !isInMarker(box) && box.parentNode && atomText(box) === text
     && contentOffsetOf(block, box.parentNode, Array.prototype.indexOf.call(box.parentNode.childNodes, box)) === at);
-  if (!atom) return;
+  // With pre-wrap, Chromium writes a typed line break as an LF in the text. A direction mark beside it (one holds the
+  // caret on the line a Shift+Enter starts before a field atom or a shown deletion) would take the key and leave the
+  // break.
+  const { node: lf, offset: past } = contentPositionIn(block, at + 1);
+  const inText = !atom && text === "\n" && lf.nodeType === 3 && !isInMarker(lf) && lf.textContent?.[past - 1] === "\n";
+  if (!atom && !inText) return;
   ev.preventDefault();
-  atom.remove();
+  if (atom) atom.remove();
+  else (lf as Text).deleteData(past - 1, 1);
   placeCaretAtOffset(block, at);
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
@@ -4107,6 +4247,7 @@ export class DocxEditor {
     el.addEventListener("input", (ev) => {
       noteEnteredNbsp(el, ev);
       keepPlaceholderBreakLast(el, ev);
+      restoreCaretHolder(el, ev as InputEvent);
       noteTypedSpace(el, ev);
       // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
       if (!(ev as InputEvent).isComposing) queueMicrotask(() => this.settleCodeMarkers(el));
@@ -4118,6 +4259,7 @@ export class DocxEditor {
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
       deleteAdjacentFieldAtom(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
+      noteDeletionStart(el, ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
     el.addEventListener("dragstart", keepAtomsFromDrag);
@@ -4234,6 +4376,8 @@ export class DocxEditor {
   private onKeydown(el: HTMLElement, ev: KeyboardEvent): void {
     if (this.closed) return;
     if (this.crossBlockKey(el, ev)) return;
+    moveAcrossDirectionMarks(el, ev);
+    deleteAcrossDirectionMarks(el, ev);
     moveAcrossTab(el, ev);
     // Common formatting / history shortcuts.
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
@@ -4425,24 +4569,34 @@ export class DocxEditor {
       if (range) tail.setStart(range.endContainer, range.endOffset);
       const showsNothingAfter = !stripBidi(tail.toString()).trim();
       document.execCommand("insertLineBreak");
-      // On a line that then shows nothing, as at the paragraph's end, Chromium inserts a second break to hold the caret: a
-      // BR, or with pre-wrap a literal LF. That break is the caret's placeholder, which the paragraph's end holds, so a
-      // terminal LF becomes a BR. Before fields that show nothing it was counted as another line break (issue #1898), so
-      // it goes. Before content that takes no text but shows, as a tracked deletion, the caret still needs it there.
-      if (end + hidden !== before || blockContentText(block).length !== before - (end - start) + 2) return;
+      // Where the new line would hold no place for the caret, Chromium inserts a second break to hold it: a BR, or with
+      // pre-wrap a literal LF. At the paragraph's end that break is the caret's placeholder, which the paragraph's end
+      // holds, so a terminal LF becomes a BR. Before fields that show nothing it was counted as another line break (issue
+      // #1898), so it goes. Before content that shows but takes no caret, as a field atom or a tracked deletion, it was
+      // counted too (issues #1912, #1914): a direction mark holds the caret there instead, a character the page shows as
+      // nothing and every offset and commit leaves out, as it leaves out the marks the converter writes.
+      if (blockContentText(block).length !== before - (end - start) + 2) return;
       const added = Array.from(block.querySelectorAll("br")).filter((br) => !breaks.has(br) && !br.hasAttribute("data-docx-break"));
       let extra: ChildNode = added[1];
       if (added.length !== 2) {
         const { node, offset } = contentPositionIn(block, start + 2);
         if (node.nodeType !== 3 || node.textContent?.[offset - 1] !== "\n") return;
-        extra = (node as Text).splitText(offset - 1);
-        extra.replaceWith(extra = block.ownerDocument.createElement("br"));
+        extra = (node as Text).splitText(offset - 1).splitText(1).previousSibling!;
       }
-      if (showsNothingAfter && !isPlaceholderBreak(extra as HTMLElement)) {
-        extra.remove();
-        if (!Array.from(block.querySelectorAll("br")).some(isPlaceholderBreak)) block.append(block.ownerDocument.createElement("br"));
+      if (showsNothingAfter && end + hidden === before) {
+        if (extra.nodeType === 3) extra.replaceWith(extra = block.ownerDocument.createElement("br"));
+        if (!isPlaceholderBreak(extra as HTMLElement)) {
+          extra.remove();
+          if (!Array.from(block.querySelectorAll("br")).some(isPlaceholderBreak)) block.append(block.ownerDocument.createElement("br"));
+        }
+        placeCaretAtOffset(block, start + 1);
+        return;
       }
-      placeCaretAtOffset(block, start + 1);
+      const rtl = extra.parentElement && getComputedStyle(extra.parentElement).direction === "rtl";
+      const holder = block.ownerDocument.createTextNode(rtl ? "\u200F" : "\u200E");
+      caretHolders.add(holder);
+      extra.replaceWith(holder);
+      selection?.collapse(holder, 1);
     }
   }
 
@@ -4739,7 +4893,9 @@ export class DocxEditor {
       const typedText = typed.replace(TRAILING_SPACES, "");
       const side = deletedTextSideOf(el, next.indexOf(typedText), typedText.length);
       const besideShownDeletion = side !== undefined && holdsOnlyPlainText(el);
-      if (!pictured && !besideShownDeletion && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
+      // Line breaks alone go in as a span insertion too: as markdown, a paragraph's only break is lost.
+      const breaksOnly = /^\n+$/.test(typedText);
+      if (!pictured && !besideShownDeletion && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
         const whole = this.parseEdit(
           this.exports.DocxSessionBridge.ReplaceText(this.handle, fullId, serializeInlineMarkdown(el)),
           { expectRejection: true },
@@ -5627,6 +5783,8 @@ export class DocxEditor {
     ev.clipboardData.setData("text/html", html);
     ev.clipboardData.setData("text/plain", text);
     const spanning = this.crossBlockSelection();
+    // The deletion fires no `beforeinput`, so where it starts is noted here (see `restoreCaretHolder`).
+    if (blocks.length === 1) deletionStarts.set(blocks[0], contentOffsetOf(blocks[0], range.startContainer, range.startOffset));
     if (spanning && this.crossBlockEditable(spanning)) this.replaceCrossBlockSelection("");
     else if (blocks.length === 1 && takeSelectionHoldingFields(blocks[0])) {
       blocks[0].dispatchEvent(new InputEvent("input", { inputType: "deleteByCut", bubbles: true, composed: true }));
