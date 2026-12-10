@@ -158,6 +158,16 @@ public class MarkdownPayloadParserTests
     }
 
     [Fact]
+    public void DS032_LinkTextKeepsABackslashBeforeALetter()
+    {
+        // Only a backslash before punctuation escapes it (as CommonMark reads one): a path in a link's text keeps its own.
+        var r = MarkdownPayloadParser.Parse(@"[C:\docs](file:///C:/docs)");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal(@"C:\docs", string.Concat(link.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
     public void DS017_Headings()
     {
         var r = MarkdownPayloadParser.Parse("# H1\n\n## H2\n\n###### H6");

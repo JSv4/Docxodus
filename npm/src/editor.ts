@@ -4922,9 +4922,17 @@ export class DocxEditor {
     // offset space is unchanged. Both sides are normalized the same way, so an untouched
     // placeholder (the NBSP an empty paragraph renders as) never reads as an edit \u2014 a blur that
     // committed "" over a paragraph another op just filled would wipe that op's work.
-    const old = stripBidi(committedTexts.get(el) ?? "").replace(/\u00a0$/, " ");
+    const committed = stripBidi(committedTexts.get(el) ?? "");
+    const old = committed.replace(/\u00a0$/, " ");
     keepCodeMarkers(el);
-    const next = blockContentText(el).replace(/\u00a0$/, " ");
+    let next = blockContentText(el).replace(/\u00a0$/, " ");
+    // The no-break space `old` ended in is the same character where `next` still has it with text typed after it, as at
+    // the end of a link whose text it is: read apart, the edit would start at it and take it, and the text typed after
+    // it would join its run (#1933).
+    const last = committed.length - 1;
+    if (committed.endsWith("\u00a0") && next.length > committed.length && next[last] === "\u00a0") {
+      next = `${next.slice(0, last)} ${next.slice(last + 1)}`;
+    }
     // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
     const fields = committedFields.get(el) ?? [];
     const alive = survivingFields(el, fields, old, next);

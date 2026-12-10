@@ -396,16 +396,6 @@ internal static class MarkdownPayloadParser
     }
 
     /// <summary>
-    /// Where the address of a link that starts at <paramref name="start"/> ends: at the first <c>)</c> that closes no
-    /// <c>(</c> of the address, so an address keeps each pair of brackets it holds, as in
-    /// <c>https://en.wikipedia.org/wiki/Foo_(bar)</c> (CommonMark reads a link's address the same way). Past its first
-    /// <c>)</c>, the address holds none of the subset's markup: no backslash-escaped character, no <c>[</c> or <c>]</c>
-    /// (another link), no <c>*</c>, <c>`</c>, <c>~</c>, <c>{</c> or <c>&lt;</c>, and no line break. When one comes before
-    /// the address is closed, the address ends at that first <c>)</c>, and what follows is the paragraph's. The
-    /// projection and the editor escape the brackets of text, so a <c>)</c> after a link to an address with an unpaired
-    /// <c>(</c> stays text, and no address takes the link or the emphasis after it. -1 when no <c>)</c> follows.
-    /// </summary>
-    /// <summary>
     /// Where the text of a link that starts at <paramref name="start"/> ends: at its first <c>]</c> that no backslash
     /// escapes, as the editor and the projection escape one in a link's text (#1933). -1 when none follows.
     /// </summary>
@@ -426,7 +416,10 @@ internal static class MarkdownPayloadParser
         return -1;
     }
 
-    /// <summary><paramref name="text"/> with each backslash escape read as the character it escapes, as in other text.</summary>
+    /// <summary>
+    /// <paramref name="text"/> with each backslash escape read as the character it escapes: a backslash before ASCII
+    /// punctuation, as CommonMark reads one, so a path's own backslash before a letter (<c>C:\docs</c>) stays.
+    /// </summary>
     private static string Unescaped(string text)
     {
         if (!text.Contains('\\'))
@@ -437,14 +430,28 @@ internal static class MarkdownPayloadParser
         var sb = new StringBuilder(text.Length);
         for (int at = 0; at < text.Length; at++)
         {
-            sb.Append(text[at] == '\\' && at + 1 < text.Length ? text[++at] : text[at]);
+            bool escape = text[at] == '\\' && at + 1 < text.Length && AsciiPunctuation.Contains(text[at + 1]);
+            sb.Append(escape ? text[++at] : text[at]);
         }
 
         return sb.ToString();
     }
 
+    /// <summary>The characters a backslash escapes in CommonMark: ASCII punctuation.</summary>
+    private const string AsciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+
     private const string AddressMarkupStops = "\\[]*`~{<\n";
 
+    /// <summary>
+    /// Where the address of a link that starts at <paramref name="start"/> ends: at the first <c>)</c> that closes no
+    /// <c>(</c> of the address, so an address keeps each pair of brackets it holds, as in
+    /// <c>https://en.wikipedia.org/wiki/Foo_(bar)</c> (CommonMark reads a link's address the same way). Past its first
+    /// <c>)</c>, the address holds none of the subset's markup: no backslash-escaped character, no <c>[</c> or <c>]</c>
+    /// (another link), no <c>*</c>, <c>`</c>, <c>~</c>, <c>{</c> or <c>&lt;</c>, and no line break. When one comes before
+    /// the address is closed, the address ends at that first <c>)</c>, and what follows is the paragraph's. The
+    /// projection and the editor escape the brackets of text, so a <c>)</c> after a link to an address with an unpaired
+    /// <c>(</c> stays text, and no address takes the link or the emphasis after it. -1 when no <c>)</c> follows.
+    /// </summary>
     private static int LinkAddressEnd(string text, int start)
     {
         int first = -1;

@@ -329,6 +329,21 @@ test('text typed beside such a link to a bookmark the document lacks is saved, a
   expect(await saved(page)).toEqual({ text: '[ ](#Missing)xyz', propertyChange: false, failures: [] });
 });
 
+// A no-break space the document has, at the paragraph's end, is the same character once text is typed after it: the text
+// goes in after the link that holds it, not into the link.
+test('text typed after a link whose text is a no-break space goes after the link', async ({ page }) => {
+  const rels = `<Relationship Id="rW" Type="${R_NS}/hyperlink" Target="https://example.com/w" TargetMode="External"/>`;
+  await open(page, `<w:p><w:hyperlink r:id="rW">${run('\u00a0')}</w:hyperlink></w:p>`, '\u00a0', false, { rels });
+  await page.keyboard.type('xyz');
+  expect(await saved(page)).toEqual({ text: '[\u00a0](https://example.com/w)xyz', propertyChange: false, failures: [] });
+});
+
+test('text typed after such a link at the end of a paragraph with text goes after the link', async ({ page }) => {
+  await open(page, `<w:p>${run('Lead ')}<w:hyperlink w:anchor="_Toc1">${run('\u00a0')}</w:hyperlink></w:p>`, '\u00a0');
+  await page.keyboard.type('xyz');
+  expect(await saved(page)).toEqual({ text: 'Lead [\u00a0](#_Toc1)xyz', propertyChange: false, failures: [] });
+});
+
 test('a bracket typed after such a link to an address with an unpaired bracket stays text', async ({ page }) => {
   const rels = `<Relationship Id="rOpen" Type="${R_NS}/hyperlink" Target="https://x.example/p(q" TargetMode="External"/>`;
   await open(page, `<w:p><w:hyperlink r:id="rOpen">${run(' ')}</w:hyperlink></w:p>`, ' ', false, { rels });
