@@ -579,8 +579,11 @@ function styledSegment(text: string, parent: HTMLElement | null): InlineSeg {
     const cs = getComputedStyle(parent);
     bold = fontWeightIsBold(cs.fontWeight);
     italic = cs.fontStyle === "italic" || cs.fontStyle === "oblique";
-    const a = parent.closest("a");
-    href = a ? a.getAttribute("href") : null;
+    // A link to the host page itself (a bookmark of the document, as the browser writes one it copies) or to another
+    // address of its site is not one to write as a web address: the paste step makes the first a link to the bookmark and
+    // reports the second (`commitInsertedMarkup`, #1911).
+    const link = parent.closest("a")?.getAttribute("href") ?? null;
+    href = link !== null && pastedLinkTarget(link, parent.ownerDocument)?.kind === "external" ? link : null;
   }
   return { text, bold, italic, href };
 }
@@ -1733,12 +1736,122 @@ function removedPictures(el: HTMLElement, committed: [Element, number][]): [Elem
   });
 }
 
+/** The elements a block held at its last commit (`markCommitted`). An element since is the browser's: a paste's, a drop's or
+ *  a host's `insertHTML` markup, or a copy the browser made of one it held. */
+const committedElements = new WeakMap<HTMLElement, WeakSet<Element>>();
+
+/** A stretch of a block's text that an element new since its last commit holds (see `insertedMarkup`): where it is in
+ *  the block's text, as [start, end), and the bold, italic and link the page shows it in. */
+interface InsertedText { start: number; end: number; bold: boolean; italic: boolean; href: string | null }
+
+/** The text within [from, to) of `el`'s text that sits in an element new since the block's last commit, with the
+ *  formatting the page shows it in (issue #1911). A link counts only when it is new too: text typed into a link the
+ *  document has is the session's to place. */
+function insertedMarkup(el: HTMLElement, from: number, to: number): InsertedText[] {
+  const kept = committedElements.get(el);
+  const view = el.ownerDocument.defaultView;
+  const out: InsertedText[] = [];
+  if (!kept || !view || from >= to) return out;
+  const isNew = (node: Element | null): boolean => {
+    for (let at = node; at && at !== el; at = at.parentElement) if (!kept.has(at)) return true;
+    return false;
+  };
+  let at = 0;
+  const walk = (node: Node): void => {
+    if (at >= to) return;
+    const atom = atomText(node);
+    if (atom !== null && !isInMarker(node)) {
+      at += stripBidi(atom).length;
+      return;
+    }
+    if (node.nodeType === 3 /* TEXT_NODE */) {
+      if (isInMarker(node)) return;
+      const start = at;
+      at += stripBidi(typedText(node)).length;
+      const parent = node.parentElement;
+      if (at <= from || !parent || !isNew(parent)) return;
+      const style = view.getComputedStyle(parent);
+      const link = parent.closest("a[href]");
+      out.push({
+        start: Math.max(start, from), end: Math.min(at, to), bold: fontWeightIsBold(style.fontWeight),
+        italic: style.fontStyle === "italic" || style.fontStyle === "oblique",
+        href: link && el.contains(link) && !kept.has(link) ? link.getAttribute("href") : null,
+      });
+      return;
+    }
+    node.childNodes.forEach(walk);
+  };
+  walk(el);
+  return out;
+}
+
+/** Where the text inserted between `old` and `next` is in `next`, as [from, to): where the two differ, widened over the
+ *  text the insertion repeats (a word pasted beside the same word could be either), and never inside a character written
+ *  as two UTF-16 units, so an edit made from it cannot split one. */
+function insertedRange(old: string, next: string): [number, number] {
+  let head = 0;
+  while (head < old.length && head < next.length && old[head] === next[head]) head++;
+  let tail = 0;
+  while (tail < old.length && tail < next.length && old[old.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
+  const grown = Math.max(0, next.length - old.length);
+  let from = Math.max(0, Math.min(head, next.length - tail - grown));
+  let to = Math.min(next.length, Math.max(next.length - tail, head + grown));
+  const splits = (at: number) => at > 0 && at < next.length && /[\uD800-\uDBFF]/.test(next[at - 1]) && /[\uDC00-\uDFFF]/.test(next[at]);
+  if (splits(from)) from--;
+  if (splits(to)) to++;
+  return [from, to];
+}
+
+/** Blocks whose last commit took markup a paste, a drop or a host's `insertHTML` put there (see `commitTextChange`). */
+const pastedInto = new WeakSet<HTMLElement>();
+
+/** The base64 image of a picture the session can insert (a `data:` PNG, JPEG, GIF, BMP, TIFF or WebP image), else null. */
+function insertableImage(picture: Element): string | null {
+  const image = /^data:image\/(?:png|jpe?g|gif|bmp|tiff?|webp)(?:;[^,;]*)*;base64,([\w+/=\s]+)$/i.exec(picture.getAttribute("src") ?? "");
+  return image ? image[1].replace(/\s/g, "") : null;
+}
+
+/** What a pasted link points at, as the session can take it: a web or mail address, or a bookmark of the document. The
+ *  browser resolves every address against the page the editor runs in (its base address, else its own), so a link to a
+ *  bookmark it copies, or a relative address, arrives as that page's address: one with a fragment is a link to the bookmark
+ *  the fragment names, and any other address of that page's site is the host's, not one the clipboard gave. Null for
+ *  anything else. */
+function pastedLinkTarget(href: string, page: Document): { kind: "external" | "internal"; target: string } | null {
+  try {
+    const pages = [page.baseURI, page.location?.href ?? page.baseURI].map((address) => new URL(address));
+    const url = new URL(href.trim(), pages[0]);
+    const bare = (address: URL) => address.href.slice(0, address.href.length - address.hash.length);
+    if (url.hash.length > 1 && pages.some((address) => bare(address) === bare(url))) {
+      return { kind: "internal", target: decodeURIComponent(url.hash.slice(1)) };
+    }
+    if (pages.some((address) => address.origin !== "null" && address.origin === url.origin)) return null;
+    return /^(https?|mailto):$/.test(url.protocol) ? { kind: "external", target: href.trim() } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The pictures of `el` that are new since its last commit (`committed`, as `markCommitted` recorded them), with where
+ *  each stands in its text: what a paste, a drop or a host's `insertHTML` put there. A copy the browser made of a recorded
+ *  picture that is gone is that picture (see `removedPictures`). */
+function addedPictures(el: HTMLElement, committed: [Element, number][]): [Element, number][] {
+  const recorded = committed.map(([picture]) => picture);
+  const gone = recorded.filter((picture) => !el.contains(picture));
+  return livePictures(el).filter((picture) => {
+    if (recorded.includes(picture)) return false;
+    const copy = gone.findIndex((other) => other.isEqualNode(picture));
+    if (copy >= 0) gone.splice(copy, 1);
+    return copy < 0;
+  }).map((picture) => [picture, elementOffset(el, picture)]);
+}
+
 /** A block's committed text (`markCommitted`), off the DOM, where a copy the browser makes would carry the hidden code
  *  text in it (issue #1898). */
 const committedTexts = new WeakMap<HTMLElement, string>();
 
 /** Record `el`'s text as committed, with where each field atom's counted text and each picture lies in it. */
 function markCommitted(el: HTMLElement): void {
+  committedElements.set(el, new WeakSet(Array.from(el.querySelectorAll("*"))));
   committedTexts.set(el, blockContentText(el));
   const fields = liveFields(el);
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
@@ -4245,6 +4358,7 @@ export class DocxEditor {
     });
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
     el.addEventListener("input", (ev) => {
+      this.dropPicturesFromElsewhere(el, ev as InputEvent);
       noteEnteredNbsp(el, ev);
       keepPlaceholderBreakLast(el, ev);
       restoreCaretHolder(el, ev as InputEvent);
@@ -4313,6 +4427,14 @@ export class DocxEditor {
 
   /** Commit a block edit on blur: diff → run-preserving session op → re-render only this block. */
   private commitBlock(el: HTMLElement, focusTarget: EventTarget | null): void {
+    try {
+      this.commitBlockNow(el, focusTarget);
+    } finally {
+      this.reportFinishedCommit();
+    }
+  }
+
+  private commitBlockNow(el: HTMLElement, focusTarget: EventTarget | null): void {
     if (this.closed || this.replacing) return;
     const unid = el.getAttribute("data-anchor");
     if (!unid) return;
@@ -4331,8 +4453,9 @@ export class DocxEditor {
     }
 
     // List items are not redrawn while revisions are hidden: the page already shows what the user typed. With them shown,
-    // the commit's tracked insertions and deletions show only once the item is redrawn (issue #1916).
-    if (el.querySelector(":scope > [data-list-marker]") && !this.renderTrackedChanges) {
+    // the commit's tracked insertions and deletions show only once the item is redrawn (issue #1916). An item that took a
+    // paste is redrawn too, so the page shows what the session kept of it (issue #1911).
+    if (el.querySelector(":scope > [data-list-marker]") && !this.renderTrackedChanges && !pastedInto.delete(el)) {
       this.keepAddressesTheSessionKept(el, newAnchor);
       markCommitted(el);
       this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
@@ -4741,13 +4864,23 @@ export class DocxEditor {
     const alive = survivingFields(el, fields, old, next);
     const gone = fields.filter(([field]) => !alive.has(field));
     const pictures = removedPictures(el, committedPictures.get(el) ?? []);
-    if (old === next && !gone.length && !pictures.length) return null;
+    // What a paste, a drop or a host's insertHTML put in beyond its text: pictures, and formatting and links on the text
+    // it inserted (issue #1911).
+    const added = addedPictures(el, committedPictures.get(el) ?? []);
+    // (Text pasted over the same text, as bold `Bold` over a plain `Bold`, leaves the text as it was: the range is the
+    // whole block, and only its markup the session does not have counts.)
+    const marked = insertedMarkup(el, ...insertedRange(old, next));
+    if (old === next && !gone.length && !pictures.length && !added.length && !marked.length) return null;
     if (this.refusesText(el)) return { success: false };
-    if (!pictures.length) return this.commitText(el, fullId, old, next, fields, alive, gone);
+    if (!pictures.length && !added.length && !marked.length) return this.commitText(el, fullId, old, next, fields, alive, gone);
+    // A list item is not redrawn after a commit while revisions are hidden; one that took a paste is, so the page shows
+    // what the session kept of it.
+    if (added.length || marked.length) pastedInto.add(el);
 
     // The pictures the edit took out go first, in one undo step with its text: they take no offset, so the text's
     // offsets still hold after them. A refusal is reported once the step is rolled back, so the host never sees the
-    // pictures removed before it.
+    // pictures removed before it. What the text alone does not carry of a paste follows it, in the same step; a part of
+    // it the session refuses is reported, and the text stays.
     const bridge = this.exports.DocxSessionBridge;
     const tx = undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
     const outer = this.heldFailures;
@@ -4755,12 +4888,23 @@ export class DocxEditor {
     this.heldFailures = refused;
     let made = false;
     try {
-      let result = this.removePictures(el, fullId, pictures);
-      if (!result?.success) return result ?? { success: false };
-      fullId = result.modified?.[0]?.id ?? fullId;
+      // A paragraph that was empty takes its text from its start: the session's text is the page's without the
+      // placeholder space before it.
+      const shift = this.rewritesFromStart(el, old, fullId) ? (next.match(LEADING_SPACES)?.[0].length ?? 0) : 0;
+      let result: EditResultLite | null = null;
+      if (pictures.length) {
+        result = this.removePictures(el, fullId, pictures);
+        if (!result?.success) return result ?? { success: false };
+        fullId = result.modified?.[0]?.id ?? fullId;
+      }
       result = this.commitText(el, fullId, old, next, fields, alive, gone) ?? result;
+      if (result && !result.success) return result;
+      fullId = result?.modified?.[0]?.id ?? fullId;
+      result = this.commitInsertedMarkup(el, fullId, shift, marked, added) ?? result;
       made = !!result?.success;
-      return result;
+      // A paste of which the session took nothing, a picture or a link over the same text refused, leaves nothing to save:
+      // the page is shown again without it, and the refusal is reported once.
+      return result ?? (added.length || refused.length ? { success: false } : null);
     } finally {
       this.heldFailures = outer;
       if (tx !== undefined) {
@@ -4859,6 +5003,133 @@ export class DocxEditor {
     return result;
   }
 
+  /** The pictures a paste or drop put in a block that the session cannot insert (one whose image is elsewhere, a web,
+   *  `file:` or `blob:` address, or not a PNG, JPEG, GIF, BMP, TIFF or WebP image the clipboard holds itself) are taken out
+   *  as the paste lands, before the page shows them, and reported (issue #1911); the rest of the paste stays. They showed
+   *  until the paragraph committed, then went without a word. The others are inserted when it commits
+   *  (`commitInsertedMarkup`). */
+  private dropPicturesFromElsewhere(el: HTMLElement, ev: InputEvent): void {
+    if (ev.inputType !== "insertFromPaste" && ev.inputType !== "insertFromDrop") return;
+    const away = addedPictures(el, committedPictures.get(el) ?? []).filter(([picture]) => insertableImage(picture) === null);
+    if (!away.length) return;
+    for (const [picture] of away) picture.remove();
+    this.reportEditFailure({ code: "image_insert_not_supported", anchorId: this.anchorIdOf(el) ?? undefined,
+      message: `${away.length} pasted picture${away.length > 1 ? "s were" : " was"} not kept: the editor can insert only a picture `
+        + "whose image the clipboard holds itself, as a PNG, JPEG, GIF, BMP, TIFF or WebP image" });
+  }
+
+  /** Whether the text of an edit of block `el` (session block `fullId`), whose committed text is `old`, goes in from the
+   *  paragraph's start rather than as spans of its text: see `commitText`. */
+  private rewritesFromStart(el: HTMLElement, old: string, fullId: string): boolean {
+    const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
+    return trimSpaces(old).length === 0 && !liveFields(el).length
+      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
+      && el.dataset.docxSplitParagraph !== "true";
+  }
+
+  /**
+   * Give the session what a paste, a drop or a host's `insertHTML` brought beyond its text, once that text is committed to
+   * block `fullId` (issue #1911): the bold and italic the page shows on the inserted text where the session's runs differ
+   * (the text took the formatting beside it, as typed text does), its links (see `pastedLinkTarget`), and its pictures, each
+   * inserted where it stands at the size the page shows it. `marked` and `added` are in the page's text of block `el`,
+   * whose offset `shift` is the session's offset 0. The text stays whatever the session refuses of the rest, which is
+   * reported; a picture it refuses leaves the page too. The last edit made, or null when none was.
+   */
+  private commitInsertedMarkup(el: HTMLElement, fullId: string, shift: number, marked: InsertedText[],
+    added: [Element, number][]): EditResultLite | null {
+    const bridge = this.exports.DocxSessionBridge;
+    let result: EditResultLite | null = null;
+    let id = fullId;
+    const make = (json: string, what: string): boolean => {
+      const made = this.parseEdit(json, { expectRejection: true });
+      if (made.success) {
+        result = made;
+        id = made.modified?.[0]?.id ?? id;
+      } else {
+        this.reportEditFailure(made.error && { ...made.error, anchorId: made.error.anchorId ?? id,
+          message: `The pasted ${what} was not kept: ${made.error.message}` });
+      }
+      return made.success;
+    };
+    // The session's runs, to apply only what differs; a bridge that cannot read them gets the bold and italic the page
+    // shows applied as such.
+    let runs: FormattingInspection["runs"] | null = null;
+    try {
+      if (marked.length && bridge.GetFormatting) runs = (JSON.parse(bridge.GetFormatting(this.handle, id)) as FormattingInspection).runs ?? [];
+    } catch { runs = []; /* none read: the formatting is left as the text took it */ }
+    for (const key of ["bold", "italic"] as const) {
+      const spans: { start: number; end: number; on: boolean }[] = [];
+      for (const piece of marked) {
+        for (let at = piece.start - shift; at < piece.end - shift; at++) {
+          const run = runs?.find((r) => at >= r.span.start && at < r.span.start + r.span.length);
+          const current = runs === null ? false : run ? !!run.effective[key] : null;
+          if (current === null || current === piece[key]) continue;
+          const last = spans[spans.length - 1];
+          if (last && last.end === at && last.on === piece[key]) last.end++;
+          else spans.push({ start: at, end: at + 1, on: piece[key] });
+        }
+      }
+      for (const span of spans) {
+        make(bridge.ApplyFormat(this.handle, id, JSON.stringify({ start: span.start, length: span.end - span.start }),
+          JSON.stringify({ [key]: span.on })), key === "bold" ? "bold" : "italic");
+      }
+    }
+    const links: { start: number; end: number; href: string }[] = [];
+    for (const piece of marked) {
+      const last = links[links.length - 1];
+      if (piece.href === null) continue;
+      if (last && last.end === piece.start && last.href === piece.href) last.end = piece.end;
+      else links.push({ start: piece.start, end: piece.end, href: piece.href });
+    }
+    let linked: HyperlinkInfo[] = [];
+    try {
+      if (links.length && bridge.ListHyperlinks) linked = JSON.parse(bridge.ListHyperlinks(this.handle, 63)) as HyperlinkInfo[];
+    } catch { /* none read */ }
+    for (const link of links) {
+      const start = link.start - shift, length = link.end - link.start;
+      const target = pastedLinkTarget(link.href, el.ownerDocument);
+      // Text already in a link keeps that link; a pasted link to somewhere else is reported.
+      const within = linked.find((other) => other.anchorId === id && other.span.start < start + length && start < other.span.start + other.span.length);
+      if (within) {
+        if (target?.target !== within.target) {
+          this.reportEditFailure({ code: "invalid_hyperlink_target", anchorId: id, message: `The pasted link to ${link.href} `
+            + `was not kept: its text is in a link to ${within.target ?? "another place"}` });
+        }
+        continue;
+      }
+      if (!target || !bridge.AddHyperlink) {
+        this.reportEditFailure({ code: "invalid_hyperlink_target", anchorId: id, message: `The pasted link to ${link.href} `
+          + "was not kept: only links to web and mail addresses, and to bookmarks of the document, are" });
+        continue;
+      }
+      make(bridge.AddHyperlink(this.handle, id, start, length, target.kind, target.target), "link");
+    }
+    // A picture takes no offset, so each goes in at its offset in the text, first to last; the session puts a picture after
+    // the pictures already at its offset, so one pasted just before a picture the paragraph holds would land after it.
+    const kept = committedPictures.get(el) ?? [];
+    for (const [picture, at] of added) {
+      const image = insertableImage(picture);
+      const beforeKept = kept.some(([other]) => el.contains(other) && elementOffset(el, other) === at
+        && !!(picture.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const why = !image || !bridge.InsertImage
+        ? "the editor can insert only a picture whose image the clipboard holds itself, as a PNG, JPEG, GIF, BMP, TIFF or WebP image"
+        : beforeKept ? "it would go after the picture beside it, not before" : null;
+      if (why) {
+        picture.remove();
+        this.reportEditFailure({ code: "image_insert_not_supported", anchorId: id, message: `The pasted picture was not kept: ${why}` });
+        continue;
+      }
+      // The size the page shows it at (its style's, its attributes', or its image's own), in points.
+      const style = el.ownerDocument.defaultView!.getComputedStyle(picture);
+      const width = parseFloat(style.width), height = parseFloat(style.height);
+      const size = (picture as HTMLImageElement).complete && width > 0 && height > 0
+        ? { widthPoints: width * 0.75, heightPoints: height * 0.75, preserveAspect: false } : {};
+      if (!make(bridge.InsertImage!(this.handle, id, Math.max(0, at - shift), image!,
+        JSON.stringify({ altText: picture.getAttribute("alt") || null, ...size })), "picture")) picture.remove();
+    }
+    return result;
+  }
+
   /** Commit the text of the block's edit (see `commitTextChange`): `old` and `next` are its committed and current
    *  text, `fields` its recorded field atoms, `alive` those the edit left and `gone` those it took out. */
   private commitText(el: HTMLElement, fullId: string, old: string, next: string,
@@ -4875,9 +5146,7 @@ export class DocxEditor {
     // pages survive. A paragraph showing only a floating picture renders the placeholder space,
     // which the session does not hold: the text goes in at its start, and the picture stays.
     const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
-    if (trimSpaces(old).length === 0 && !liveFields(el).length
-      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
-      && el.dataset.docxSplitParagraph !== "true") {
+    if (this.rewritesFromStart(el, old, fullId)) {
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
       // the paragraph holds a bookmark; an untracked rewrite would discard a shown deletion. The
@@ -5043,14 +5312,18 @@ export class DocxEditor {
    * hold, at offsets measured in the rejected DOM.
    */
   private syncBlock(el: HTMLElement, fullId: string): string | undefined {
-    const result = this.commitOrRestore(el, fullId);
-    if (!result) return fullId;
-    if (!result.success) return undefined;
-    this.dropStaleSignatures(el);
-    const id = result.modified?.[0]?.id ?? fullId;
-    this.keepAddressesTheSessionKept(el, id);
-    markCommitted(el);
-    return id;
+    try {
+      const result = this.commitOrRestore(el, fullId);
+      if (!result) return fullId;
+      if (!result.success) return undefined;
+      this.dropStaleSignatures(el);
+      const id = result.modified?.[0]?.id ?? fullId;
+      this.keepAddressesTheSessionKept(el, id);
+      markCommitted(el);
+      return id;
+    } finally {
+      this.reportFinishedCommit();
+    }
   }
 
   /**
@@ -5063,6 +5336,14 @@ export class DocxEditor {
    * (`flushActiveBlock`): the repaint after an undo does not reach it.
    */
   private settleCodeMarkers(el: HTMLElement): void {
+    try {
+      this.settleCodeMarkersNow(el);
+    } finally {
+      this.reportFinishedCommit();
+    }
+  }
+
+  private settleCodeMarkersNow(el: HTMLElement): void {
     if (this.closed || this.replacing || !el.isConnected || !committedCodeLinks.get(el)?.length) return;
     keepCodeMarkers(el);
     if (this.isBandBlock(el) && !this.options.paginated) return;
@@ -5193,14 +5474,29 @@ export class DocxEditor {
     const outer = this.heldFailures;
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
+    let result: EditResultLite | null = null;
     try {
-      const result = this.commitTextChange(el, fullId);
+      result = this.commitTextChange(el, fullId);
       if (result && !result.success) this.restoreBlock(el, fullId);
       return result;
     } finally {
       this.heldFailures = outer;
-      for (const error of refused) this.reportEditFailure(error);
+      // A commit made with parts of it refused (a paste's link or picture) is reported once the caller has finished it,
+      // its baseline and page updated (`reportFinishedCommit`): a host handler that throws must not leave the baseline
+      // behind the session, or the next commit would make the edit again (issue #1911).
+      if (result?.success) this.refusedInCommit.push(...refused);
+      else for (const error of refused) this.reportEditFailure(error);
     }
+  }
+
+  /** Refusals of parts of a commit that succeeded, waiting for its caller to finish it (see `commitOrRestore`). */
+  private refusedInCommit: EditResultLite["error"][] = [];
+
+  /** Report the refusals `commitOrRestore` kept for a commit its caller has now finished. */
+  private reportFinishedCommit(): void {
+    const refused = this.refusedInCommit;
+    this.refusedInCommit = [];
+    for (const error of refused) this.reportEditFailure(error);
   }
 
   /** Whether the page view moved a floating picture of block `fullId` out of it into the page (see `removePictures`). */
