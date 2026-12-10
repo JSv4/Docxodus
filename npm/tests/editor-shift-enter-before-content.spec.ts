@@ -225,3 +225,124 @@ test('in a right-to-left paragraph, Shift+Enter before a field atom and typing s
   await page.keyboard.type('z');
   expect(await saved(page)).toEqual({ text: '\u05D3\u05D2\u05DC |z⟦⟦blue⟧flag⟧', directionMark: false, failures: 0 });
 });
+
+// The mark that holds the caret on the new line is the editor's, wherever text typed on that line lands beside it: after
+// Home, or after ArrowLeft and ArrowRight back to the line, and in a paragraph that commits whole from its start.
+const besideMarkRows: { name: string; paragraph: string; after?: string; tracked?: boolean; keys: string[]; leftOut: string; expected: string }[] = [
+  { name: 'text typed after Home, in a paragraph whose only text is deleted', paragraph: deleted(1, 'Gone'), tracked: true,
+    keys: ['Shift+Enter', 'type:def', 'Home', 'type:X'], leftOut: '-[Gone]', expected: '|Xdef' },
+  { name: 'text typed after ArrowLeft and ArrowRight, in a paragraph whose only text is deleted', paragraph: deleted(1, 'Gone'), tracked: true,
+    keys: ['Shift+Enter', 'ArrowLeft', 'ArrowRight', 'type:Z'], leftOut: '-[Gone]', expected: '|Z' },
+  { name: 'text typed after Home, in a paragraph holding only a footnote reference', paragraph: '<w:r><w:footnoteReference w:id="1"/></w:r>',
+    keys: ['type:abc', 'Shift+Enter', 'type:def', 'Home', 'type:X'], leftOut: '^fn', expected: 'abc|Xdef' },
+  { name: 'control: text typed after Home, before a field atom', paragraph: pennant + ifField('flag'), after: 'Pennant ',
+    keys: ['Shift+Enter', 'type:def', 'Home', 'type:X'], leftOut: '', expected: 'Pennant |Xdef⟦⟦blue⟧flag⟧' },
+];
+
+for (const row of besideMarkRows) {
+  test(`on the line Shift+Enter starts, ${row.name}, is saved without the mark that holds the caret`, async ({ page }) => {
+    await open(page, `<w:p>${row.paragraph}</w:p>`, row.after ?? '', row.tracked);
+    for (const key of row.keys) await (key.startsWith('type:') ? page.keyboard.type(key.slice(5)) : page.keyboard.press(key));
+    const result = await saved(page);
+    expect({ ...result, text: result.text.replace(row.leftOut, '') }).toEqual({ text: row.expected, directionMark: false, failures: 0 });
+  });
+}
+
+// The mark stays in the page while text is typed beside it, as the browser's own typing and undo record it: a second
+// Shift+Enter after one character is a second break, and the browser's undo takes back what was typed.
+test('after Shift+Enter and one character, a second Shift+Enter is a second line break', async ({ page }) => {
+  await open(page, `<w:p>${pennant + ifField('flag')}</w:p>`, 'Pennant ');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('x');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('y');
+  expect(await saved(page)).toEqual({ text: 'Pennant |x|y⟦⟦blue⟧flag⟧', directionMark: false, failures: 0 });
+});
+
+test('the browser\'s own undo takes back text typed on the line Shift+Enter starts', async ({ page }) => {
+  await open(page, `<w:p>${pennant + ifField('flag')}</w:p>`, 'Pennant ');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('abc');
+  await page.evaluate(() => document.execCommand('undo'));
+  expect(await saved(page)).toEqual({ text: 'Pennant |⟦⟦blue⟧flag⟧', directionMark: false, failures: 0 });
+});
+
+// What a copy of the text typed on the new line puts on the clipboard: the text, without the mark that held the caret.
+for (const [name, paragraph, after, tracked] of [
+  ['before a tracked deletion', keepThis, 'Keep this', true],
+  ['before a field atom', pennant + ifField('flag'), 'Pennant ', false],
+] as const) {
+  test(`a copy of text typed on the line Shift+Enter starts ${name} holds no direction mark`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, `<w:p>${paragraph}</w:p>`, after, tracked);
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('def');
+    await page.keyboard.press('Shift+Home');
+    await page.keyboard.press('Control+c');
+    const copied = await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      const read = async (type: string) => item.types.includes(type) ? (await item.getType(type)).text() : '';
+      return { text: await read('text/plain'), html: await read('text/html') };
+    });
+    expect(copied.text).toBe('def');
+    expect(copied.html).not.toMatch(/[\u200E\u200F]/);
+  });
+}
+
+test('a cut of text typed on the line Shift+Enter starts holds no direction mark, and the line keeps its break', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, `<w:p>${keepThis}</w:p>`, 'Keep this', true);
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('def');
+  await page.keyboard.press('Shift+Home');
+  await page.keyboard.press('Control+x');
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const read = async (type: string) => item.types.includes(type) ? (await item.getType(type)).text() : '';
+    return { text: await read('text/plain'), html: await read('text/html') };
+  });
+  expect(copied.text).toBe('def');
+  expect(copied.html).not.toMatch(/[\u200E\u200F]/);
+  await page.keyboard.type('q');
+  expect(await saved(page)).toEqual({ text: 'Keep this|q-[ tail]', directionMark: false, failures: 0 });
+});
+
+// Text an IME composes on that line in front of the mark (after ArrowLeft and ArrowRight) takes its place too: as the
+// composition ends, and in a commit made while it is under way.
+
+/** Compose `text` at the caret as an IME's last input arrives: in the text node, while the composition is under way;
+ *  then end the composition when `end`. */
+async function composeAtCaret(page: Page, text: string, end: boolean) {
+  await page.evaluate(({ text, end }) => {
+    const block: HTMLElement = (window as any).block;
+    const selection = window.getSelection()!;
+    const node = selection.focusNode as Text, offset = selection.focusOffset;
+    block.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    node.insertData(offset, text);
+    selection.collapse(node, offset + text.length);
+    block.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: text, isComposing: true }));
+    if (end) block.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: text }));
+  }, { text, end });
+}
+
+test('a copy of text an IME composed on the line Shift+Enter starts, in front of the mark, holds no direction mark', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, `<w:p>${keepThis}</w:p>`, 'Keep this', true);
+  for (const key of ['Shift+Enter', 'ArrowLeft', 'ArrowRight']) await page.keyboard.press(key);
+  await composeAtCaret(page, '仮名', true);
+  // The whole line: the composed text, and the mark after it while it is there.
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await page.keyboard.press('Control+c');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('仮名');
+  expect(copied).not.toMatch(/[\u200E\u200F]/);
+});
+
+test('text an IME is still composing in front of the mark as the paragraph is left is saved without the mark', async ({ page }) => {
+  await open(page, `<w:p>${deleted(1, 'Gone')}</w:p>`, '', true);
+  for (const key of ['Shift+Enter', 'ArrowLeft', 'ArrowRight']) await page.keyboard.press(key);
+  await composeAtCaret(page, '仮名', false);
+  const result = await saved(page);
+  expect({ ...result, text: result.text.replace('-[Gone]', '') }).toEqual({ text: '|仮名', directionMark: false, failures: 0 });
+});

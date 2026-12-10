@@ -541,7 +541,8 @@ function escapeLeadingBlockMarkers(md: string): string {
     .join("\n");
 }
 
-function collectInlineSegments(node: Node, out: InlineSeg[]): void {
+function collectInlineSegments(node: Node, out: InlineSeg[],
+  kept = node.nodeType === 1 ? committedElements.get(node as HTMLElement) : undefined): void {
   node.childNodes.forEach((child) => {
     // Skip converter-generated chrome (list markers, note citation markers, note backrefs) —
     // it isn't part of the paragraph's content and must never be committed as text.
@@ -554,24 +555,27 @@ function collectInlineSegments(node: Node, out: InlineSeg[]): void {
     }
     const atom = atomText(child);
     if (atom !== null) {
-      if (atom) out.push(styledSegment(atom, child.parentElement));
+      if (atom) out.push(styledSegment(atom, child.parentElement, kept));
       return;
     }
     if (child.nodeType === 3 /* TEXT_NODE */) {
-      // The direction mark that holds the caret on a line a Shift+Enter starts is the page's, not the paragraph's.
+      // The direction mark that holds the caret on a line a Shift+Enter starts is the page's, not the paragraph's, wherever
+      // text typed on that line put it (#1933).
       const raw = child.textContent ?? "";
-      const text = caretHolders.has(child as Text) ? raw.replace(/^[\u200E\u200F]/, "") : raw;
+      const mark = caretHolders.get(child as Text);
+      const text = mark ? raw.replace(mark, "") : raw;
       if (!text) return;
-      out.push(styledSegment(text, child.parentElement));
+      out.push(styledSegment(text, child.parentElement, kept));
     } else if (child.nodeType === 1 /* ELEMENT_NODE */) {
       const el = child as HTMLElement;
-      collectInlineSegments(el, out);
+      collectInlineSegments(el, out, kept);
     }
   });
 }
 
-/** `text` with the formatting its parent element renders it in. */
-function styledSegment(text: string, parent: HTMLElement | null): InlineSeg {
+/** `text` with the bold, italic and link the page shows it in, inside `parent`; `kept` holds the elements of its block at
+ *  the block's last commit (`markCommitted`), when it has one. */
+function styledSegment(text: string, parent: HTMLElement | null, kept?: WeakSet<Element>): InlineSeg {
   let bold = false;
   let italic = false;
   let href: string | null = null;
@@ -579,13 +583,32 @@ function styledSegment(text: string, parent: HTMLElement | null): InlineSeg {
     const cs = getComputedStyle(parent);
     bold = fontWeightIsBold(cs.fontWeight);
     italic = cs.fontStyle === "italic" || cs.fontStyle === "oblique";
-    // A link to the host page itself (a bookmark of the document, as the browser writes one it copies) or to another
-    // address of its site is not one to write as a web address: the paste step makes the first a link to the bookmark and
-    // reports the second (`commitInsertedMarkup`, #1911).
-    const link = parent.closest("a")?.getAttribute("href") ?? null;
-    href = link !== null && pastedLinkTarget(link, parent.ownerDocument)?.kind === "external" ? link : null;
+    // A link the block held at its last commit is the document's, written as it stands (#1933). One new since (a paste's,
+    // a drop's or a host's insertHTML) is written only to a web or mail address, as the paste step reads it: that step
+    // makes a link to the host page's own address with a fragment (a bookmark of the document, as the browser writes one
+    // it copies) a link to the bookmark, and reports one to another address of its site (`commitInsertedMarkup`, #1911).
+    const link = parent.closest("a");
+    const written = link?.getAttribute("href") ?? null;
+    if (link && written !== null && (!kept || kept.has(link))) href = written;
+    else if (link && written !== null) {
+      const target = pastedLinkTarget(written, parent.ownerDocument);
+      href = target?.kind === "external" ? target.target : null;
+    }
   }
   return { text, bold, italic, href };
+}
+
+/** Whether two link addresses name the same place, as a browser reads them: `a b` and `a%20b` are one. An address no URL
+ *  parses (a bookmark's name) is compared as it is. */
+function sameAddress(one: string | null | undefined, other: string | null | undefined): boolean {
+  const read = (address: string): string => {
+    try {
+      return decodeURI(new URL(address).href);
+    } catch {
+      return address;
+    }
+  };
+  return one != null && other != null && read(one) === read(other);
 }
 
 /**
@@ -644,9 +667,11 @@ export function serializeInlineMarkdown(block: HTMLElement): string {
   // browser's bogus trailing <br> serializes as a hard break — EXCEPT the single space a user
   // types before a page-number field goes in: "Page " + PAGE must not commit as "Page". The
   // engine writes it with xml:space="preserve"; `trimBounds` counts it the same way.
-  const md = trimSpaces(merged.map(segToMarkdown).join(""));
+  const joined = merged.map(segToMarkdown).join("");
+  const md = trimSpaces(joined);
   const content = md.startsWith("\n") ? "  " + md : md;
-  return escapeLeadingBlockMarkers(content + (keepsTrailingSpace(block) ? " " : ""));
+  // (A trailing space inside a link's or emphasis's markup is in the markdown already: only a bare one was trimmed.)
+  return escapeLeadingBlockMarkers(content + (keepsTrailingSpace(block) && /\s$/.test(joined) ? " " : ""));
 }
 
 /**
@@ -963,10 +988,47 @@ function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void
   if (markBesideCaret(block, selection.getRangeAt(0), forward)) stepPastDirectionMarks(block, selection, forward ? "forward" : "backward");
 }
 
-/** The text nodes the editor made to hold the caret on a line before content that holds no place for it, each starting
- *  with the direction mark that does (see `insertLineBreakAtCaret`). Text typed there joins the node; the mark is the
- *  page's, and a commit that serializes the paragraph leaves it out, where a mark the user entered stays. */
-const caretHolders = new WeakSet<Text>();
+/** The text nodes the editor made to hold the caret on a line before content that holds no place for it, each with the
+ *  direction mark that does (see `insertLineBreakAtCaret`). Text typed on that line joins the node, before the mark or
+ *  after it. The mark stays in the page, which the browser's own typing and undo record (#1933); it is the page's, and a
+ *  commit that serializes the paragraph leaves it out wherever it is, as a copy or a cut of it does
+ *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
+const caretHolders = new WeakMap<Text, string>();
+
+/** Whether `range` holds the mark of a caret holder (see `caretHolders`). */
+function holdsCaretHolderMark(range: Range): boolean {
+  return textNodesIn(range).some((node) => {
+    const mark = caretHolders.get(node);
+    if (!mark) return false;
+    const from = node === range.startContainer ? range.startOffset : 0;
+    const to = node === range.endContainer ? range.endOffset : node.data.length;
+    return node.data.slice(from, to).includes(mark);
+  });
+}
+
+/** The text nodes `range` reaches, in document order, as `Range.cloneContents` copies them. */
+function textNodesIn(range: Range): Text[] {
+  const common = range.commonAncestorContainer;
+  if (common.nodeType === 3) return [common as Text];
+  const walker = (common.ownerDocument ?? document).createTreeWalker(common, NodeFilter.SHOW_TEXT,
+    { acceptNode: (node) => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
+  const nodes: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+  return nodes;
+}
+
+/** Take the caret holders' marks out of `clone`, a copy of `range`'s contents (#1933): the page's own, never the text's. */
+function withoutCaretHolderMarks(range: Range, clone: Node): void {
+  const originals = textNodesIn(range);
+  const walker = (clone.ownerDocument ?? document).createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+  const copies: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) copies.push(node as Text);
+  if (copies.length !== originals.length) return;
+  originals.forEach((original, at) => {
+    const mark = caretHolders.get(original);
+    if (mark) copies[at].data = copies[at].data.replace(mark, "");
+  });
+}
 
 /** Where each block's last deletion started, in its text (see `restoreCaretHolder`). */
 const deletionStarts = new WeakMap<HTMLElement, number>();
@@ -1019,7 +1081,7 @@ function restoreCaretHolder(block: HTMLElement, ev: InputEvent): void {
   const rtl = block.ownerDocument.defaultView!.getComputedStyle(node.nodeType === 1 ? node as Element : node.parentElement!).direction === "rtl";
   const mark = rtl ? "\u200F" : "\u200E";
   const holder = block.ownerDocument.createTextNode(mark);
-  caretHolders.add(holder);
+  caretHolders.set(holder, mark);
   if (node.nodeType === 3) (node as Text).splitText(offset).before(holder);
   else node.insertBefore(holder, node.childNodes[offset] ?? null);
   selection.collapse(holder, 1);
@@ -2763,12 +2825,13 @@ export class DocxEditor {
     const range = selection.getRangeAt(0);
     if (!this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
     // The editor writes the clipboard where the browser's own copy would be wrong: a tab is a layout box to it; across
-    // paragraphs it puts a blank line between them; and beside a field it writes the text the page hides (a field's
-    // counted text, a paragraph's committed text) into the HTML's attributes (issue #1886).
+    // paragraphs it puts a blank line between them; beside a field it writes the text the page hides (a field's
+    // counted text, a paragraph's committed text) into the HTML's attributes (issue #1886); and it copies the mark that
+    // holds the caret after a Shift+Enter (#1933).
     const blocks = this.blocksInRange(range);
     if (this.reachesUneditedParagraphs(range)) return;
     if (blocks.length < 2 && !blocks.some((block) => liveFields(block).length > 0)
-      && !range.cloneContents().querySelector("[data-docx-tab]")) return;
+      && !range.cloneContents().querySelector("[data-docx-tab]") && !holdsCaretHolderMark(range)) return;
     const { text, html } = this.clipboardPayload(range, blocks, true);
     ev.clipboardData.setData("text/plain", text);
     ev.clipboardData.setData("text/html", html);
@@ -2801,6 +2864,7 @@ export class DocxEditor {
   private clipboardPayload(range: Range, blocks: HTMLElement[], numbers: boolean): { text: string; html: string } {
     const clone = this.container.ownerDocument.createElement("div");
     clone.append(range.cloneContents());
+    withoutCaretHolderMarks(range, clone);
     // Range.cloneContents keeps selected descendants in document order, including partial
     // ancestors. Read styles and placeholder status from their live counterparts before the
     // clone loses its editing host and the document's class-based stylesheet.
@@ -4452,10 +4516,7 @@ export class DocxEditor {
       return;
     }
 
-    // List items are not redrawn while revisions are hidden: the page already shows what the user typed. With them shown,
-    // the commit's tracked insertions and deletions show only once the item is redrawn (issue #1916). An item that took a
-    // paste is redrawn too, so the page shows what the session kept of it (issue #1911).
-    if (el.querySelector(":scope > [data-list-marker]") && !this.renderTrackedChanges && !pastedInto.delete(el)) {
+    if (this.keepsListItemAsShown(el)) {
       this.keepAddressesTheSessionKept(el, newAnchor);
       markCommitted(el);
       this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
@@ -4714,8 +4775,9 @@ export class DocxEditor {
         return;
       }
       const rtl = extra.parentElement && getComputedStyle(extra.parentElement).direction === "rtl";
-      const holder = block.ownerDocument.createTextNode(rtl ? "\u200F" : "\u200E");
-      caretHolders.add(holder);
+      const mark = rtl ? "\u200F" : "\u200E";
+      const holder = block.ownerDocument.createTextNode(mark);
+      caretHolders.set(holder, mark);
       extra.replaceWith(holder);
       selection?.collapse(holder, 1);
     }
@@ -5091,7 +5153,7 @@ export class DocxEditor {
       // Text already in a link keeps that link; a pasted link to somewhere else is reported.
       const within = linked.find((other) => other.anchorId === id && other.span.start < start + length && start < other.span.start + other.span.length);
       if (within) {
-        if (target?.target !== within.target) {
+        if (!sameAddress(target?.target, within.target)) {
           this.reportEditFailure({ code: "invalid_hyperlink_target", anchorId: id, message: `The pasted link to ${link.href} `
             + `was not kept: its text is in a link to ${within.target ?? "another place"}` });
         }
@@ -5343,6 +5405,15 @@ export class DocxEditor {
     }
   }
 
+  /** Whether a commit leaves list item `el` as the page shows it, not drawn again from the session: while revisions are
+   *  hidden the page already shows what the user typed, and an item drawn alone can be numbered wrong. With them shown,
+   *  the commit's tracked insertions and deletions show only once the item is drawn again (issues #1916, #1933), on blur
+   *  (`commitBlock`) as when a link's code markers settle; an item that took a paste is drawn again too, so the page shows
+   *  what the session kept of it (#1911). False for a block that is no list item. */
+  private keepsListItemAsShown(el: HTMLElement): boolean {
+    return isListBlock(el) && !this.renderTrackedChanges && !pastedInto.delete(el);
+  }
+
   private settleCodeMarkersNow(el: HTMLElement): void {
     if (this.closed || this.replacing || !el.isConnected || !committedCodeLinks.get(el)?.length) return;
     keepCodeMarkers(el);
@@ -5354,8 +5425,7 @@ export class DocxEditor {
     this.dropStaleSignatures(el);
     const ref = result.modified?.[0];
     this.keepAddressesTheSessionKept(el, ref?.id ?? fullId);
-    // A list item is not shown again, as on blur (`commitBlock`): its number needs the whole list.
-    if (isListBlock(el)) {
+    if (this.keepsListItemAsShown(el)) {
       markCommitted(el);
       this.options.onEdit?.({ anchorId: ref?.id ?? fullId, unid: ref?.unid ?? unid });
       return;
@@ -6071,7 +6141,8 @@ export class DocxEditor {
     const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
     if (!range || !this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
     const blocks = this.blocksInRange(range);
-    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0) || this.reachesUneditedParagraphs(range)) return;
+    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0 && !holdsCaretHolderMark(range))
+      || this.reachesUneditedParagraphs(range)) return;
     ev.preventDefault();
     const { text, html } = this.clipboardPayload(range, blocks, false);
     ev.clipboardData.setData("text/html", html);

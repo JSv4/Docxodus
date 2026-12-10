@@ -81,6 +81,27 @@ public class MarkdownPayloadParserTests
     }
 
     [Fact]
+    public void DS025_LinkAddressHoldingBracketsEndsAtTheBracketThatClosesIt()
+    {
+        var r = MarkdownPayloadParser.Parse("See [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) now.");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("Foo", string.Concat(link.Descendants(W.t).Select(t => (string)t)));
+        Assert.Equal("https://en.wikipedia.org/wiki/Foo_(bar)", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("See Foo now.", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS026_LinkAddressWithAnUnpairedBracketEndsAtItsFirstClosingBracket()
+    {
+        var r = MarkdownPayloadParser.Parse("See [Foo](https://example.com/a)b) now.");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("https://example.com/a", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("See Foob) now.", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
     public void DS017_Headings()
     {
         var r = MarkdownPayloadParser.Parse("# H1\n\n## H2\n\n###### H6");

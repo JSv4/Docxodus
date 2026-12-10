@@ -323,7 +323,7 @@ internal static class MarkdownPayloadParser
                 int rb = text.IndexOf(']', i + 1);
                 if (rb > 0 && rb + 1 < text.Length && text[rb + 1] == '(')
                 {
-                    int rp = text.IndexOf(')', rb + 2);
+                    int rp = LinkAddressEnd(text, rb + 2);
                     if (rp > 0)
                     {
                         FlushText();
@@ -393,5 +393,34 @@ internal static class MarkdownPayloadParser
     {
         public EditErrorCode Code { get; }
         public MarkdownPayloadException(EditErrorCode code, string msg) : base(msg) => Code = code;
+    }
+
+    /// <summary>
+    /// Where the address of a link that starts at <paramref name="start"/> ends: at the <c>)</c> that closes it, past
+    /// each pair of brackets the address holds itself, as in <c>https://en.wikipedia.org/wiki/Foo_(bar)</c> (CommonMark
+    /// reads a link's address the same way). An address whose brackets do not pair ends at its first <c>)</c>. -1 when
+    /// no <c>)</c> follows.
+    /// </summary>
+    private static int LinkAddressEnd(string text, int start)
+    {
+        int depth = 0;
+        for (int at = start; at < text.Length; at++)
+        {
+            if (text[at] == '(')
+            {
+                depth++;
+            }
+            else if (text[at] == ')')
+            {
+                if (depth == 0)
+                {
+                    return at;
+                }
+
+                depth--;
+            }
+        }
+
+        return text.IndexOf(')', start);
     }
 }

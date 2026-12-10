@@ -13,7 +13,7 @@ const item = (text: string) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId
 const DOT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 
 /** A package whose body is `body`, then `Other paragraph`, with one numbered list definition (numId 1). */
-function docx(body: string): Uint8Array {
+function docx(body: string, rels = ''): Uint8Array {
   const parts: Record<string, string> = {
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
       + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
@@ -24,7 +24,7 @@ function docx(body: string): Uint8Array {
     '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rDoc" Type="${R_NS}/officeDocument" Target="word/document.xml"/></Relationships>`,
     'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rNum" Type="${R_NS}/numbering" Target="numbering.xml"/>`
       + `<Relationship Id="rStyles" Type="${R_NS}/styles" Target="styles.xml"/>`
-      + `<Relationship Id="rOld" Type="${R_NS}/hyperlink" Target="https://old.example/" TargetMode="External"/></Relationships>`,
+      + `<Relationship Id="rOld" Type="${R_NS}/hyperlink" Target="https://old.example/" TargetMode="External"/>${rels}</Relationships>`,
     'word/styles.xml': `<w:styles xmlns:w="${W_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
     'word/document.xml': `<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:body>${body}<w:p><w:bookmarkStart w:id="0" w:name="_Toc1"/>${run('Other paragraph')}<w:bookmarkEnd w:id="0"/></w:p><w:sectPr/></w:body></w:document>`,
     'word/numbering.xml': `<w:numbering xmlns:w="${W_NS}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>`
@@ -36,7 +36,7 @@ function docx(body: string): Uint8Array {
 
 /** Open `body` (tracked changes shown inline when `tracked`) with the caret just after `after` in the first editable block
  *  that holds it, or at the start of the first editable block when `after` is empty. */
-async function open(page: Page, body: string, after: string, tracked = false, options: { without?: string[]; throwing?: boolean } = {}) {
+async function open(page: Page, body: string, after: string, tracked = false, options: { without?: string[]; throwing?: boolean; rels?: string } = {}) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
   await page.evaluate(({ bytes, after, tracked, options }) => {
@@ -75,7 +75,7 @@ async function open(page: Page, body: string, after: string, tracked = false, op
     }
     window.getSelection()!.removeAllRanges();
     window.getSelection()!.addRange(range);
-  }, { bytes: Array.from(docx(body)), after, tracked, options });
+  }, { bytes: Array.from(docx(body, options.rels)), after, tracked, options });
 }
 
 /** Put `html` (and `text`) on the clipboard and paste it with a real Ctrl+V. */
@@ -250,6 +250,60 @@ test('a paste into an empty paragraph keeps its bold and its link', async ({ pag
   await open(page, '<w:p/>', '');
   await paste(page, '<b>Bold</b> <a href="https://example.com/">link</a>', 'Bold link');
   expect(await saved(page)).toEqual({ text: '**Bold** [link](https://example.com/)', propertyChange: false, failures: [] });
+});
+
+/** The links of the saved first paragraph, each its text and its address, read apart (the text `saved` gives a link to
+ *  `a_(b` followed by `)` the same as a link to `a_(b)`). */
+async function savedLinks(page: Page) {
+  return page.evaluate(() => {
+    const w = window as any;
+    const session = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(session.project().anchorIndex).filter((anchor) => /^(p|li):/.test(anchor))[w.target ?? 0];
+      return session.listHyperlinks().filter((link: any) => link.anchorId === id).map((link: any) => [link.text, link.target]);
+    } finally {
+      session.close();
+    }
+  });
+}
+
+// A pasted link goes into a paragraph that was empty as it does into one that holds text: its address whole, brackets
+// included, and one with a space in it is not reported as another link's.
+test('a link pasted into an empty paragraph keeps the brackets of its address, and nothing is reported', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, '<w:p/>', '');
+  await paste(page, '<a href="https://example.com/a_(b)">site</a>', 'site');
+  expect(await saved(page)).toEqual({ text: '[site](https://example.com/a_(b))', propertyChange: false, failures: [] });
+  expect(await savedLinks(page)).toEqual([['site', 'https://example.com/a_(b)']]);
+});
+
+test('a link with a space in its address pasted into an empty paragraph is kept, and nothing is reported', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, '<w:p/>', '');
+  await paste(page, '<a href="https://example.com/a b">site</a>', 'site');
+  const result = await saved(page);
+  expect({ ...result, text: decodeURI(result.text) }).toEqual({ text: '[site](https://example.com/a b)', propertyChange: false, failures: [] });
+});
+
+// A paragraph whose text is only a link's space commits whole from its start: the link is the document's, and stays.
+test('text typed after a link the document has, showing only a space, keeps the link', async ({ page }) => {
+  await open(page, `<w:p><w:hyperlink w:anchor="_Toc1">${run(' ')}</w:hyperlink></w:p>`, ' ');
+  await page.keyboard.type('xyz');
+  expect(await saved(page)).toEqual({ text: '[ ](#_Toc1)xyz', propertyChange: false, failures: [] });
+});
+
+test('text typed before such a link keeps the link, and no second space', async ({ page }) => {
+  await open(page, `<w:p><w:hyperlink w:anchor="_Toc1">${run(' ')}</w:hyperlink></w:p>`, '');
+  await page.keyboard.type('xyz');
+  expect(await saved(page)).toEqual({ text: 'xyz[ ](#_Toc1)', propertyChange: false, failures: [] });
+});
+
+test('such a link to an address with brackets keeps its whole address, and nothing of it becomes text', async ({ page }) => {
+  const rels = `<Relationship Id="rBrackets" Type="${R_NS}/hyperlink" Target="Docs(2).docx" TargetMode="External"/>`;
+  await open(page, `<w:p><w:hyperlink r:id="rBrackets">${run(' ')}</w:hyperlink></w:p>`, ' ', false, { rels });
+  await page.keyboard.type('xyz');
+  expect(await saved(page)).toEqual({ text: '[ ](Docs(2).docx)xyz', propertyChange: false, failures: [] });
+  expect(await savedLinks(page)).toEqual([[' ', 'Docs(2).docx']]);
 });
 
 // Under tracking the paste is the author's insertion, and its bold is recorded as their formatting change, as Bold applied
@@ -521,3 +575,4 @@ test('control: text typed just after a tab, at the start of a bold run, is saved
   expect(await page.evaluate(() => window.getComputedStyle(window.getSelection()!.anchorNode!.parentElement!).fontWeight)).toBe('700');
   expect(await saved(page)).toEqual({ text: 'Plainx**bold**', propertyChange: false, failures: [] });
 });
+
