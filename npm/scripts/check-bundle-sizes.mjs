@@ -233,6 +233,8 @@ const budgetsKiB = {
   // deletion that empties its line), the arrow keys, Backspace and Delete beside it, and a lone break in a paragraph that
   // was empty (#1912, #1914) add 866/848/863 gzip bytes over main 206c73bf: 173.799/173.799/152.630 KiB. Raised the same
   // way.
+  // A list item redrawn after an edit while tracked changes are shown (#1916) adds 3/3/3 gzip bytes over that:
+  // 173.802/173.802/152.633 KiB, which all three still fit.
   'embed.bundle.js': 173.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
@@ -267,6 +269,7 @@ const budgetsKiB = {
   // The editor's field follow-ups (#1898, above), and their review rounds.
   // A link built from a merged address edited in place (#1899, above).
   // Shift+Enter before content that holds no caret (#1912, #1914, above).
+  // A list item redrawn with its tracked changes (#1916, above).
   'embed.iife.js': 173.9,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
@@ -288,6 +291,7 @@ const budgetsKiB = {
   // The editor's field follow-ups (#1898), and their review rounds: see the embed budget.
   // A link built from a merged address edited in place (#1899): see the embed budget.
   // Shift+Enter before content that holds no caret (#1912, #1914): see the embed budget.
+  // A list item redrawn with its tracked changes (#1916): see the embed budget.
   'editor.bundle.js': 152.7,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
