@@ -237,8 +237,8 @@ const budgetsKiB = {
   // 173.802/173.802/152.633 KiB, which all three still fit.
   // A paste's bold, italic, links and pictures given to the session when the paragraph commits, and the pictures it
   // cannot insert taken out as it lands, and the refusals of a commit reported once it is finished (#1911), add
-  // 1993/2020/2047 gzip bytes over that: 175.748/175.774/154.632 KiB. Raised the same way.
-  'embed.bundle.js': 175.8,
+  // 1996/2023/2050 gzip bytes over that: 175.751/175.777/154.635 KiB. Raised the same way.
+  'embed.bundle.js': 175.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).

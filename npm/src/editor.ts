@@ -4899,8 +4899,9 @@ export class DocxEditor {
       fullId = result?.modified?.[0]?.id ?? fullId;
       result = this.commitInsertedMarkup(el, fullId, shift, marked, added) ?? result;
       made = !!result?.success;
-      // A paste of nothing but a picture the session refused leaves nothing to save: the page is shown again without it.
-      return result ?? (added.length ? { success: false } : null);
+      // A paste of which the session took nothing, a picture or a link over the same text refused, leaves nothing to save:
+      // the page is shown again without it, and the refusal is reported once.
+      return result ?? (added.length || refused.length ? { success: false } : null);
     } finally {
       this.heldFailures = outer;
       if (tx !== undefined) {

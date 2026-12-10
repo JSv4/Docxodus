@@ -214,6 +214,20 @@ test('a paste whose link is not kept is made once, even when the host\'s failure
   expect(await saved(page)).toEqual({ text: 'Lead Xtail', propertyChange: false, failures: ['invalid_hyperlink_target'] });
 });
 
+test('a link the editor does not keep, pasted over the same text, leaves the page and is reported once', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, `<w:p>${run('Lead here tail')}</w:p>`, 'Lead ');
+  await page.keyboard.down('Shift');
+  for (let k = 0; k < 'here'.length; k++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.up('Shift');
+  await paste(page, '<a href="/relative/page">here</a>', 'here');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await page.evaluate(() => (window as any).block().querySelectorAll('a[href]').length)).toBe(0);
+  // Into the paragraph and out again: nothing left to commit or report.
+  await page.evaluate(() => (window as any).block().focus());
+  expect(await saved(page)).toEqual({ text: 'Lead here tail', propertyChange: false, failures: ['invalid_hyperlink_target'] });
+});
+
 test('a host bridge that cannot read formatting still gets the pasted bold', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, `<w:p>${run('Lead tail')}</w:p>`, 'Lead ', false, { without: ['GetFormatting'] });
