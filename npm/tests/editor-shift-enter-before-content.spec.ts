@@ -289,6 +289,50 @@ for (const [name, paragraph, after, tracked] of [
   });
 }
 
+// A copy reaching across the line break Shift+Enter made, pasted into another paragraph, keeps the break there.
+for (const [name, paragraph, after, tracked, expected] of [
+  ['before a tracked deletion', keepThis, 'Keep this', true, 'Other paragraphKeep this|def'],
+  ['before a field atom', pennant + ifField('flag'), 'Pennant ', false, 'Other paragraphPennant |def'],
+] as const) {
+  test(`a copy across the line break Shift+Enter makes ${name}, pasted, keeps the break`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, `<w:p>${paragraph}</w:p>`, after, tracked);
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('def');
+    await page.evaluate(() => {
+      const selection = window.getSelection()!;
+      const caret = selection.getRangeAt(0);
+      selection.setBaseAndExtent((window as any).block, 0, caret.endContainer, caret.endOffset);
+    });
+    await page.keyboard.press('Control+c');
+    await page.evaluate(() => {
+      const other = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+        .find((block) => (block.textContent ?? '').includes('Other paragraph'))!;
+      other.focus();
+      const walker = document.createTreeWalker(other, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = (node.textContent ?? '').indexOf('Other paragraph');
+        if (at >= 0) window.getSelection()!.collapse(node, at + 'Other paragraph'.length);
+      }
+    });
+    await page.keyboard.press('Control+v');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(await page.evaluate(() => {
+      const w = window as any;
+      const session = w.Docxodus.openTypedSession(w.editor.save());
+      try {
+        const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+        const id = Object.keys(session.project().anchorIndex).find((anchor: string) => session.raw.getXml(anchor).includes('Other paragraph'))!;
+        const doc = new DOMParser().parseFromString(session.raw.getXml(id), 'application/xml');
+        return Array.from(doc.getElementsByTagNameNS(W, '*'))
+          .map((el) => el.localName === 't' ? el.textContent : el.localName === 'br' ? '|' : '').join('');
+      } finally {
+        session.close();
+      }
+    })).toBe(expected);
+  });
+}
+
 test('a cut of text typed on the line Shift+Enter starts holds no direction mark, and the line keeps its break', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, `<w:p>${keepThis}</w:p>`, 'Keep this', true);

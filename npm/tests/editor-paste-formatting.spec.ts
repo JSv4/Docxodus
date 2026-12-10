@@ -298,6 +298,14 @@ test('text typed before such a link keeps the link, and no second space', async 
   expect(await saved(page)).toEqual({ text: 'xyz[ ](#_Toc1)', propertyChange: false, failures: [] });
 });
 
+test('a bracket typed after such a link to an address with an unpaired bracket stays text', async ({ page }) => {
+  const rels = `<Relationship Id="rOpen" Type="${R_NS}/hyperlink" Target="https://x.example/p(q" TargetMode="External"/>`;
+  await open(page, `<w:p><w:hyperlink r:id="rOpen">${run(' ')}</w:hyperlink></w:p>`, ' ', false, { rels });
+  await page.keyboard.type('b) x');
+  expect(await saved(page)).toEqual({ text: '[ ](https://x.example/p(q)b) x', propertyChange: false, failures: [] });
+  expect(await savedLinks(page)).toEqual([[' ', 'https://x.example/p(q']]);
+});
+
 test('such a link to an address with brackets keeps its whole address, and nothing of it becomes text', async ({ page }) => {
   const rels = `<Relationship Id="rBrackets" Type="${R_NS}/hyperlink" Target="Docs(2).docx" TargetMode="External"/>`;
   await open(page, `<w:p><w:hyperlink r:id="rBrackets">${run(' ')}</w:hyperlink></w:p>`, ' ', false, { rels });

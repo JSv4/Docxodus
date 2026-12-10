@@ -102,6 +102,28 @@ public class MarkdownPayloadParserTests
     }
 
     [Fact]
+    public void DS027_LinkAddressWithAnUnpairedOpeningBracketEndsAtItsFirstClosingBracket()
+    {
+        // Past its first ')', an address holds no space: the ')' after the words is the text's.
+        var r = MarkdownPayloadParser.Parse("[a](https://x.example/p(q) see note b) here");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("https://x.example/p(q", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("a see note b) here", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS028_EscapedBracketAfterALinkIsTheText()
+    {
+        // As the projection writes a link to an address with an unpaired '(' and a ')' in the text after it.
+        var r = MarkdownPayloadParser.Parse(@"Lead [Unb](https://x.example/p(q)b\) here");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("https://x.example/p(q", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("Lead Unbb) here", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
     public void DS017_Headings()
     {
         var r = MarkdownPayloadParser.Parse("# H1\n\n## H2\n\n###### H6");

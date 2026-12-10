@@ -626,6 +626,9 @@ function segToMarkdown(seg: InlineSeg): string {
   // line break) instead of a literal newline in w:t.
   if (seg.text === "\n") return "  \n";
   let md = escapeInlineMarkdown(seg.text).replace(/[ \t]*\n/g, "  \n");
+  // A bracket of text outside a link is escaped: after a link, the markdown subset reads one as the link's address when it
+  // could close a bracket the address left open (#1933). (Text in a link is its own: the subset takes it as written.)
+  if (!seg.href) md = md.replace(/[()]/g, "\\$&");
   if (/\S/.test(seg.text)) {
     // Don't wrap pure whitespace — `** **` is not valid emphasis.
     if (seg.bold && seg.italic) md = `***${md}***`;
@@ -992,7 +995,7 @@ function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void
  *  direction mark that does (see `insertLineBreakAtCaret`). Text typed on that line joins the node, before the mark or
  *  after it. The mark stays in the page, which the browser's own typing and undo record (#1933); it is the page's, and a
  *  commit that serializes the paragraph leaves it out wherever it is, as a copy or a cut of it does
- *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
+ *  (`clipboardTextOf`), where a mark the user entered stays. */
 const caretHolders = new WeakMap<Text, string>();
 
 /** Whether `range` holds the mark of a caret holder (see `caretHolders`). */
@@ -1017,16 +1020,27 @@ function textNodesIn(range: Range): Text[] {
   return nodes;
 }
 
-/** Take the caret holders' marks out of `clone`, a copy of `range`'s contents (#1933): the page's own, never the text's. */
-function withoutCaretHolderMarks(range: Range, clone: Node): void {
+/** The text of `clone`, a copy of `range`'s contents, as the page shows it (#1933): without the caret holders' marks (the
+ *  page's own, never the text's), and with each line break the page keeps as a newline (a Shift+Enter in text whose white
+ *  space is kept) a `<br>`, as a paste reads one; a newline in a copied span is read as a space. */
+function clipboardTextOf(range: Range, clone: Node): void {
   const originals = textNodesIn(range);
   const walker = (clone.ownerDocument ?? document).createTreeWalker(clone, NodeFilter.SHOW_TEXT);
   const copies: Text[] = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) copies.push(node as Text);
   if (copies.length !== originals.length) return;
   originals.forEach((original, at) => {
+    const copy = copies[at];
     const mark = caretHolders.get(original);
-    if (mark) copies[at].data = copies[at].data.replace(mark, "");
+    if (mark) copy.data = copy.data.replace(mark, "");
+    const view = original.ownerDocument.defaultView;
+    const kept = original.parentElement && view ? view.getComputedStyle(original.parentElement).whiteSpace : "normal";
+    if (!copy.data.includes("\n") || !/^(pre|pre-wrap|pre-line|break-spaces)$/.test(kept)) return;
+    const lines = copy.data.split("\n");
+    copy.replaceWith(...lines.flatMap((line, index) => [
+      ...(index ? [copy.ownerDocument.createElement("br")] : []),
+      ...(line ? [copy.ownerDocument.createTextNode(line)] : []),
+    ]));
   });
 }
 
@@ -2864,7 +2878,7 @@ export class DocxEditor {
   private clipboardPayload(range: Range, blocks: HTMLElement[], numbers: boolean): { text: string; html: string } {
     const clone = this.container.ownerDocument.createElement("div");
     clone.append(range.cloneContents());
-    withoutCaretHolderMarks(range, clone);
+    clipboardTextOf(range, clone);
     // Range.cloneContents keeps selected descendants in document order, including partial
     // ancestors. Read styles and placeholder status from their live counterparts before the
     // clone loses its editing host and the document's class-based stylesheet.

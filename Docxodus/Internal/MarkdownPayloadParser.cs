@@ -396,21 +396,30 @@ internal static class MarkdownPayloadParser
     }
 
     /// <summary>
-    /// Where the address of a link that starts at <paramref name="start"/> ends: at the <c>)</c> that closes it, past
-    /// each pair of brackets the address holds itself, as in <c>https://en.wikipedia.org/wiki/Foo_(bar)</c> (CommonMark
-    /// reads a link's address the same way). An address whose brackets do not pair ends at its first <c>)</c>. -1 when
-    /// no <c>)</c> follows.
+    /// Where the address of a link that starts at <paramref name="start"/> ends: at the first <c>)</c> that closes no
+    /// <c>(</c> of the address, so an address keeps each pair of brackets it holds, as in
+    /// <c>https://en.wikipedia.org/wiki/Foo_(bar)</c> (CommonMark reads a link's address the same way). Past its first
+    /// <c>)</c>, the address holds no space and no backslash-escaped character: when one comes before the address is
+    /// closed, the address ends at that first <c>)</c>, as one whose brackets do not pair does, and the text after it is
+    /// the paragraph's (the projection escapes a <c>)</c> of the text). -1 when no <c>)</c> follows.
     /// </summary>
     private static int LinkAddressEnd(string text, int start)
     {
+        int first = -1;
         int depth = 0;
         for (int at = start; at < text.Length; at++)
         {
-            if (text[at] == '(')
+            char c = text[at];
+            if (first >= 0 && (char.IsWhiteSpace(c) || c == '\\'))
+            {
+                break;
+            }
+
+            if (c == '(')
             {
                 depth++;
             }
-            else if (text[at] == ')')
+            else if (c == ')')
             {
                 if (depth == 0)
                 {
@@ -418,9 +427,13 @@ internal static class MarkdownPayloadParser
                 }
 
                 depth--;
+                if (first < 0)
+                {
+                    first = at;
+                }
             }
         }
 
-        return text.IndexOf(')', start);
+        return first >= 0 ? first : text.IndexOf(')', start);
     }
 }
