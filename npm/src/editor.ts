@@ -513,9 +513,11 @@ function fontWeightIsBold(w: string): boolean {
   return !Number.isNaN(n) && n >= 600;
 }
 
-function escapeInlineMarkdown(text: string): string {
-  // Escape the markdown the projector subset is sensitive to; keep it minimal.
-  return text.replace(/([\\`*_[\]])/g, "\\$1");
+function escapeInlineMarkdown(text: string, outsideLink = false): string {
+  // Escape the markdown the projector subset is sensitive to; keep it minimal. Outside a link, its brackets too: after a
+  // link, the subset reads one as the link's address when it could close a bracket the address left open (#1933). Text in
+  // a link is its own: the subset takes it as written.
+  return text.replace(outsideLink ? /([\\`*_[\]()])/g : /([\\`*_[\]])/g, "\\$1");
 }
 
 /**
@@ -625,10 +627,7 @@ function segToMarkdown(seg: InlineSeg): string {
   // DocxSession markdown parser turns into a real w:br (Word's intra-paragraph
   // line break) instead of a literal newline in w:t.
   if (seg.text === "\n") return "  \n";
-  let md = escapeInlineMarkdown(seg.text).replace(/[ \t]*\n/g, "  \n");
-  // A bracket of text outside a link is escaped: after a link, the markdown subset reads one as the link's address when it
-  // could close a bracket the address left open (#1933). (Text in a link is its own: the subset takes it as written.)
-  if (!seg.href) md = md.replace(/[()]/g, "\\$&");
+  let md = escapeInlineMarkdown(seg.text, !seg.href).replace(/[ \t]*\n/g, "  \n");
   if (/\S/.test(seg.text)) {
     // Don't wrap pure whitespace — `** **` is not valid emphasis.
     if (seg.bold && seg.italic) md = `***${md}***`;

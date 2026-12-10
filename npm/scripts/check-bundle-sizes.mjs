@@ -239,8 +239,8 @@ const budgetsKiB = {
   // cannot insert taken out as it lands, and the refusals of a commit reported once it is finished (#1911), add
   // 2009/2052/2075 gzip bytes over that: 175.764/175.806/154.659 KiB. Raised the same way.
   // The caret-holding mark left out of a copy or a cut, list items redrawn as a link's code markers settle, and a
-  // paragraph rewritten from empty writing the document's links as they stand (#1933) add 328/314/306 gzip bytes over
-  // that: 176.084/176.112/154.958 KiB. Raised the same way.
+  // paragraph rewritten from empty writing the document's links as they stand (#1933) add 330/316/309 gzip bytes over
+  // that: 176.086/176.114/154.961 KiB. Raised the same way.
   'embed.bundle.js': 176.2,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.

@@ -124,6 +124,28 @@ public class MarkdownPayloadParserTests
     }
 
     [Fact]
+    public void DS029_LinkAddressDoesNotTakeTheNextLink()
+    {
+        // As the projection writes two links, to addresses with an unpaired '(' and an unpaired ')'.
+        var r = MarkdownPayloadParser.Parse("[A](https://example.com/a(b) [B](https://example.com/c)d)");
+        Assert.True(r.Success);
+        var links = r.Blocks[0].RunElements.Where(e => e.Name == W.hyperlink).ToList();
+        Assert.Equal(["https://example.com/a(b", "https://example.com/c"], links.Select(l => (string?)l.Attribute(MarkdownPayloadParser.HrefAttr)));
+        Assert.Equal("A Bd)", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS030_LinkAddressDoesNotTakeEmphasisAfterIt()
+    {
+        var r = MarkdownPayloadParser.Parse("[A](https://example.com/a(b) **bold)** end");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("https://example.com/a(b", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        var bold = r.Blocks[0].RunElements.Single(run => run.Element(W.rPr)?.Element(W.b) is not null);
+        Assert.Equal("bold)", string.Concat(bold.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
     public void DS017_Headings()
     {
         var r = MarkdownPayloadParser.Parse("# H1\n\n## H2\n\n###### H6");
