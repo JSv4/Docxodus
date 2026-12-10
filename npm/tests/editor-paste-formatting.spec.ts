@@ -277,6 +277,14 @@ test('a link pasted into an empty paragraph keeps the brackets of its address, a
   expect(await savedLinks(page)).toEqual([['site', 'https://example.com/a_(b)']]);
 });
 
+test('a link whose text holds a bracket, an underscore or a backslash pasted into an empty paragraph keeps its text', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, '<w:p/>', '');
+  await paste(page, '<a href="https://example.com/">a]b_c\\d</a>', 'a]b_c\\d');
+  expect(await saved(page)).toEqual({ text: '[a]b_c\\d](https://example.com/)', propertyChange: false, failures: [] });
+  expect(await savedLinks(page)).toEqual([['a]b_c\\d', 'https://example.com/']]);
+});
+
 test('a link with a space in its address pasted into an empty paragraph is kept, and nothing is reported', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page, '<w:p/>', '');

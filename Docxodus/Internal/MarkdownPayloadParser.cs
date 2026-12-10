@@ -320,14 +320,14 @@ internal static class MarkdownPayloadParser
                             "DocxSession.InsertFootnote(anchor, offset, markdown) / InsertEndnote(...).");
                     }
                 }
-                int rb = text.IndexOf(']', i + 1);
+                int rb = LinkTextEnd(text, i + 1);
                 if (rb > 0 && rb + 1 < text.Length && text[rb + 1] == '(')
                 {
                     int rp = LinkAddressEnd(text, rb + 2);
                     if (rp > 0)
                     {
                         FlushText();
-                        var linkText = text.Substring(i + 1, rb - i - 1);
+                        var linkText = Unescaped(text.Substring(i + 1, rb - i - 1));
                         var url = text.Substring(rb + 2, rp - rb - 2);
                         var hyperlink = new XElement(W.hyperlink,
                             new XAttribute(HrefAttr, url),
@@ -405,6 +405,44 @@ internal static class MarkdownPayloadParser
     /// projection and the editor escape the brackets of text, so a <c>)</c> after a link to an address with an unpaired
     /// <c>(</c> stays text, and no address takes the link or the emphasis after it. -1 when no <c>)</c> follows.
     /// </summary>
+    /// <summary>
+    /// Where the text of a link that starts at <paramref name="start"/> ends: at its first <c>]</c> that no backslash
+    /// escapes, as the editor and the projection escape one in a link's text (#1933). -1 when none follows.
+    /// </summary>
+    private static int LinkTextEnd(string text, int start)
+    {
+        for (int at = start; at < text.Length; at++)
+        {
+            if (text[at] == '\\')
+            {
+                at++;
+            }
+            else if (text[at] == ']')
+            {
+                return at;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary><paramref name="text"/> with each backslash escape read as the character it escapes, as in other text.</summary>
+    private static string Unescaped(string text)
+    {
+        if (!text.Contains('\\'))
+        {
+            return text;
+        }
+
+        var sb = new StringBuilder(text.Length);
+        for (int at = 0; at < text.Length; at++)
+        {
+            sb.Append(text[at] == '\\' && at + 1 < text.Length ? text[++at] : text[at]);
+        }
+
+        return sb.ToString();
+    }
+
     private const string AddressMarkupStops = "\\[]*`~{<\n";
 
     private static int LinkAddressEnd(string text, int start)

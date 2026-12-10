@@ -146,6 +146,18 @@ public class MarkdownPayloadParserTests
     }
 
     [Fact]
+    public void DS031_LinkTextHoldsEscapedCharactersAsText()
+    {
+        // As the editor and the projection write a link whose text holds ']', '_' or a backslash.
+        var r = MarkdownPayloadParser.Parse(@"See [a\]b\_c\\d](https://example.com/) now.");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal(@"a]b_c\d", string.Concat(link.Descendants(W.t).Select(t => (string)t)));
+        Assert.Equal("https://example.com/", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal(@"See a]b_c\d now.", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
     public void DS017_Headings()
     {
         var r = MarkdownPayloadParser.Parse("# H1\n\n## H2\n\n###### H6");
