@@ -319,6 +319,10 @@ public class DocxSessionFieldEdgeTests
             Char("begin") + Code(" PAGE ") + Char("separate")
                 + "<w:r><w:t>3</w:t><w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> now</w:t></w:r>",
             "3".Length, null, "Gate 3X now wide", "PAGE", "3", null },
+        { "after a PAGE field whose end shares a run with its result past a page-break mark, stepping out of the field",
+            Char("begin") + Code(" PAGE ") + Char("separate") + "<w:r><w:t>3</w:t><w:lastRenderedPageBreak/>"
+                + "<w:fldChar w:fldCharType=\"end\"/><w:t xml:space=\"preserve\"> now</w:t></w:r>",
+            "3".Length, null, "Gate 3X now wide", "PAGE", "3", null },
         { "the display text bold after a merged address",
             MergedLink("<w:r><w:rPr><w:b/></w:rPr><w:t>Dock</w:t></w:r>"), "#harbor".Length, null, "Gate #harborXDock wide",
             "HYPERLINK", "XDock", "b" },
@@ -663,6 +667,7 @@ public class DocxSessionFieldEdgeTests
 
         var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", session.Save())).DocumentByteArray);
         Assert.Equal("Gate New#harbor#pier wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal("Gate New", TextBeforeTheFirstField(body));
         Assert.Equal("New", string.Concat(body.Descendants(W.t).Where(t => t.Parent!.Element(W.rPr)?.Element(W.b) is not null)
             .Select(t => t.Value)));
         Assert.Equal(4, body.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
@@ -686,6 +691,7 @@ public class DocxSessionFieldEdgeTests
         var saved = session.Save();
         var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray);
         Assert.Equal("Gate New#harbor#pier wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
+        Assert.Equal("Gate New", TextBeforeTheFirstField(body));
         Assert.Equal(4, body.Descendants(W.fldChar).Count(c => (string?)c.Attribute(W.fldCharType) == "begin"));
         if (tracked)
             Assert.Equal("Gate #harborDock and #pierPier wide", string.Concat(
@@ -708,13 +714,19 @@ public class DocxSessionFieldEdgeTests
 
         var saved = session.Save();
         var body = Body(RevisionAccepter.AcceptRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray);
-        var begin = body.Descendants(W.fldChar).First(c => (string?)c.Attribute(W.fldCharType) == "begin");
-        Assert.Equal("Gate X", string.Concat(body.Descendants(W.t).Where(t => t.IsBefore(begin)).Select(t => t.Value)));
+        Assert.Equal("Gate X", TextBeforeTheFirstField(body));
         Assert.Equal("Gate X#harborck wide", string.Concat(body.Descendants(W.t).Select(t => t.Value)));
         Assert.Equal("ck", ShownResult(body, "HYPERLINK"));
         if (tracked)
             Assert.Equal("Gate 1#harborDock wide", string.Concat(
                 Body(RevisionProcessor.RejectRevisions(new WmlDocument("edited.docx", saved)).DocumentByteArray).Descendants(W.t).Select(t => t.Value)));
+    }
+
+    /// <summary>The text before the first field's begin character: a replacement put before a field is not in its code.</summary>
+    private static string TextBeforeTheFirstField(XElement body)
+    {
+        var begin = body.Descendants(W.fldChar).First(c => (string?)c.Attribute(W.fldCharType) == "begin");
+        return string.Concat(body.Descendants(W.t).Where(t => t.IsBefore(begin)).Select(t => t.Value));
     }
 
     /// <summary>A link in the result of a field begun in an earlier paragraph, as a table of contents' entry, is in that

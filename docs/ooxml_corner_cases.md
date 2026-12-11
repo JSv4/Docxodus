@@ -10319,10 +10319,21 @@ Known limits:
   next edit, puts back at the link's start, in their order, the markers of a link that still shows text; across
   paragraphs, the parts of the selection beside the markers are replaced and the markers kept, unless it starts at
   the display text's start and so holds all the link shows. Deleting all of the display text removes the link's
-  field whole. Text typed at the very start of the display text, or between two markers, goes into the link, after
+  field whole, unless it holds a note citation: then the session keeps the address, and a list item, which is not
+  shown again after a commit, gets the markers back where the paragraph as the session renders it has them. The
+  text alone cannot place them: with `#harbor` typed right before a link to `#harbor`, either place reads
+  `#harbor#harbor`, and a marker put before the typed text sent the next edit of that text into the field's code.
+  Nor can the markers alone: before a link to the same address that still shows text, the render's first marker reads
+  as that link's, so of a marker the page shows and a link's dropped ones that could each come next, the one first in
+  the paragraph as last committed does. Text typed at the very start of the display text, or between two markers, goes into the link, after
   the markers, where Chromium types before an ordinary link's start. Backspace, Delete and Enter beside the markers
   act past them, so Enter at the display text's start splits before the link; as for any HYPERLINK field, Enter
-  inside the display text is refused, since the split would cut the field. Chromium composed an IME's first text
+  inside the display text is refused, since the split would cut the field. They do not act past a note citation that a
+  link before still shows: Backspace or Delete beside it does nothing, as beside a note's number, where Chromium's own
+  deletion of a citation between two links' markers took the second link and the rest of the paragraph. (Taking the
+  citation's box from the page alone hid a citation the saved document keeps, and the editor, which numbers the page's
+  citations by the session's notes in order, then gave the citations after it the notes before theirs.)
+  A hidden comment marker they do act past. Chromium composed an IME's first text
   twice right after an empty non-editable element with text before it, so the editor gives each empty field box an
   empty child element, after which it composes once. Still: from just before the link one ArrowRight passes the
   markers without moving the caret visibly, and Shift+ArrowLeft at the display text's start selects nothing.

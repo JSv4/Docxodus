@@ -228,7 +228,18 @@ const budgetsKiB = {
   // markers kept together and apart from another link's across a citation, markers settled as a composition ends, a
   // cancelled composition's cut link joined again) adds 330/337/341: 172.745/172.775/151.590 KiB. Raised the same way.
   // Its fifth (a page-break mark before a field's end in a shared run, the addresses an edit took put back exactly
-  // however alike they are) adds 213/200/202: 172.953/172.971/151.787 KiB. Raised the same way.
+  // however alike they are) adds 213/200/202: 172.953/172.971/151.787 KiB. Raised the same way. Its follow-up (the
+  // addresses put back by reading the session's render of the block, Enter not stepping over a citation, a link with no
+  // target owning its markers, a cancelled composition's selection put back, Backspace or Delete beside a note citation
+  // doing nothing, a note paragraph the page splits read only up to the next page, an item the page cannot give the
+  // addresses back to shown again from the session) measures 173.338/173.329/152.109 KiB: each is set to the next 0.1
+  // KiB that leaves 0.05 KiB to spare. Its next review round (a header's or footer's paragraph found again in its band, the
+  // part of a paragraph the page view splits where the page ends marked by the paginator as split, a stopped replacement
+  // across paragraphs keeping its edit and naming its paragraph, Backspace and Delete beside a note citation not acting
+  // past it, nor stepping over a shown deletion past it) adds 215/214/207 gzip bytes: 173.548/173.538/152.312 KiB. Raised
+  // the same way; pagination still fits. Reading the links of a block the page no longer holds as the block's, and a
+  // format across blocks finding a block again by its anchor, bring them to 173.568/173.559/152.332 KiB, so embed and
+  // IIFE, left 0.032 and 0.041 KiB, go up.
   // Shift+Enter before content that holds no caret saving one break, a direction mark holding the caret (put back after a
   // deletion that empties its line), the arrow keys, Backspace and Delete beside it, and a lone break in a paragraph that
   // was empty (#1912, #1914) add 866/848/863 gzip bytes over main 206c73bf: 173.799/173.799/152.630 KiB. Raised the same
@@ -242,7 +253,9 @@ const budgetsKiB = {
   // paragraph that looks empty but holds a link of the document's committed beside the link, and a no-break space read
   // as itself where text follows it (#1933) add 399/384/377 gzip bytes over that: 176.153/176.181/155.027 KiB. Raised
   // the same way.
-  'embed.bundle.js': 176.3,
+  // The #1915 follow-up (#1923, above), merged with these, adds 637/638/601 gzip bytes over that: 176.775/176.804/155.614
+  // KiB. Raised the same way; pagination still fits.
+  'embed.bundle.js': 176.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -278,7 +291,8 @@ const budgetsKiB = {
   // Shift+Enter before content that holds no caret (#1912, #1914, above).
   // A list item redrawn with its tracked changes (#1916, above).
   // A paste's formatting, links and pictures kept (#1911, above).
-  'embed.iife.js': 176.3,
+  // Link addresses put back from the session's render, and the keys stopped at a note citation (#1915 follow-up, above).
+  'embed.iife.js': 176.9,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -301,7 +315,8 @@ const budgetsKiB = {
   // Shift+Enter before content that holds no caret (#1912, #1914): see the embed budget.
   // A list item redrawn with its tracked changes (#1916): see the embed budget.
   // A paste's formatting, links and pictures kept (#1911): see the embed budget.
-  'editor.bundle.js': 155.1,
+  // Link addresses put back from the session's render, and the keys stopped at a note citation (#1915 follow-up): see the embed budget.
+  'editor.bundle.js': 155.7,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
