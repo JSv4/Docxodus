@@ -513,9 +513,11 @@ function fontWeightIsBold(w: string): boolean {
   return !Number.isNaN(n) && n >= 600;
 }
 
-function escapeInlineMarkdown(text: string): string {
-  // Escape the markdown the projector subset is sensitive to; keep it minimal.
-  return text.replace(/([\\`*_[\]])/g, "\\$1");
+function escapeInlineMarkdown(text: string, outsideLink = false): string {
+  // Escape the markdown the projector subset is sensitive to; keep it minimal. Outside a link, its brackets too: after a
+  // link, the subset reads one as the link's address when it could close a bracket the address left open (#1933). Text in
+  // a link is its own: the subset takes it as written.
+  return text.replace(outsideLink ? /([\\`*_[\]()])/g : /([\\`*_[\]])/g, "\\$1");
 }
 
 /**
@@ -558,7 +560,11 @@ function collectInlineSegments(node: Node, out: InlineSeg[]): void {
       return;
     }
     if (child.nodeType === 3 /* TEXT_NODE */) {
-      const text = child.textContent ?? "";
+      // The direction mark that holds the caret on a line a Shift+Enter starts is the page's, not the paragraph's, wherever
+      // text typed on that line put it (#1933).
+      const raw = child.textContent ?? "";
+      const mark = caretHolders.get(child as Text);
+      const text = mark ? raw.replace(mark, "") : raw;
       if (!text) return;
       out.push(styledSegment(text, child.parentElement));
     } else if (child.nodeType === 1 /* ELEMENT_NODE */) {
@@ -568,7 +574,7 @@ function collectInlineSegments(node: Node, out: InlineSeg[]): void {
   });
 }
 
-/** `text` with the formatting its parent element renders it in. */
+/** `text` with the bold, italic and link the page shows it in, inside `parent`. */
 function styledSegment(text: string, parent: HTMLElement | null): InlineSeg {
   let bold = false;
   let italic = false;
@@ -577,10 +583,29 @@ function styledSegment(text: string, parent: HTMLElement | null): InlineSeg {
     const cs = getComputedStyle(parent);
     bold = fontWeightIsBold(cs.fontWeight);
     italic = cs.fontStyle === "italic" || cs.fontStyle === "oblique";
-    const a = parent.closest("a");
-    href = a ? a.getAttribute("href") : null;
+    // Only a paragraph that holds no link of the document's is serialized (`rewritesFromStart`, #1933): a link here is a
+    // paste's, a drop's or a host's insertHTML. It is written only to a web or mail address, as the paste step reads it:
+    // that step makes a link to the host page's own address with a fragment (a bookmark of the document, as the browser
+    // writes one it copies) a link to the bookmark, and reports one to another address of its site
+    // (`commitInsertedMarkup`, #1911).
+    const written = parent.closest("a")?.getAttribute("href") ?? null;
+    const target = written === null ? null : pastedLinkTarget(written, parent.ownerDocument);
+    href = target?.kind === "external" ? target.target : null;
   }
   return { text, bold, italic, href };
+}
+
+/** Whether two link addresses name the same place, as a browser reads them: `a b` and `a%20b` are one. An address no URL
+ *  parses (a bookmark's name) is compared as it is. */
+function sameAddress(one: string | null | undefined, other: string | null | undefined): boolean {
+  const read = (address: string): string => {
+    try {
+      return decodeURI(new URL(address).href);
+    } catch {
+      return address;
+    }
+  };
+  return one != null && other != null && read(one) === read(other);
 }
 
 /**
@@ -597,7 +622,7 @@ function segToMarkdown(seg: InlineSeg): string {
   // DocxSession markdown parser turns into a real w:br (Word's intra-paragraph
   // line break) instead of a literal newline in w:t.
   if (seg.text === "\n") return "  \n";
-  let md = escapeInlineMarkdown(seg.text).replace(/[ \t]*\n/g, "  \n");
+  let md = escapeInlineMarkdown(seg.text, !seg.href).replace(/[ \t]*\n/g, "  \n");
   if (/\S/.test(seg.text)) {
     // Don't wrap pure whitespace — `** **` is not valid emphasis.
     if (seg.bold && seg.italic) md = `***${md}***`;
@@ -889,6 +914,181 @@ function deleteLiveCharacterBeyond(block: HTMLElement, inputType: string): void 
   block.dispatchEvent(new InputEvent("input", { inputType, bubbles: true, composed: true }));
 }
 
+/** Whether the character of `block` just after (`forward`) or just before the collapsed `caret` is a direction mark. */
+function markBesideCaret(block: HTMLElement, caret: Range, forward: boolean): boolean {
+  const side = block.ownerDocument.createRange();
+  side.selectNodeContents(block);
+  if (forward) side.setStart(caret.startContainer, caret.startOffset);
+  else side.setEnd(caret.startContainer, caret.startOffset);
+  const text = side.toString();
+  return BIDI_MARK_RE.test(forward ? text.slice(0, 1) : text.slice(-1));
+}
+
+/** Move the collapsed caret of `selection` past the direction marks next to it in `direction` (see `modify`), up to the
+ *  first step that would cross anything else, or leave `block`. Whether it moved. */
+function stepPastDirectionMarks(block: HTMLElement, selection: Selection, direction: "forward" | "backward" | "left" | "right"):
+  boolean {
+  const crossed = block.ownerDocument.createRange();
+  let moved = false;
+  for (let steps = 0; steps < 8; steps++) {
+    const before = selection.getRangeAt(0).cloneRange();
+    selection.modify("move", direction, "character");
+    const after = selection.rangeCount ? selection.getRangeAt(0) : null;
+    const order = after && block.contains(after.startContainer) ? before.compareBoundaryPoints(Range.START_TO_START, after) : 0;
+    if (order !== 0) {
+      crossed.setStart(order < 0 ? before.startContainer : after!.startContainer, order < 0 ? before.startOffset : after!.startOffset);
+      crossed.setEnd(order < 0 ? after!.startContainer : before.startContainer, order < 0 ? after!.startOffset : before.startOffset);
+    }
+    if (order === 0 || stripBidi(crossed.toString()) || crossed.cloneContents().querySelector(STEP_BLOCKER_SELECTOR)) {
+      selection.removeAllRanges();
+      selection.addRange(before);
+      return moved;
+    }
+    moved = true;
+  }
+  return moved;
+}
+
+/** An arrow key moves the caret as the browser moves it, but past the direction marks it crosses on the way: they show as
+ *  nothing (the converter writes them, and one holds the caret on the line a Shift+Enter starts before a field atom or a
+ *  shown deletion), so with a mark next in the key's direction, the editor steps past the marks and then once more. A step
+ *  that would leave the block is the browser's. */
+function moveAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing
+    || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  const start = selection.getRangeAt(0).cloneRange();
+  const host = start.startContainer.nodeType === 1 ? start.startContainer as Element : start.startContainer.parentElement;
+  const rtl = !!host && block.ownerDocument.defaultView!.getComputedStyle(host).direction === "rtl";
+  const direction = ev.key === "ArrowRight" ? "right" : "left";
+  if (!markBesideCaret(block, start, (ev.key === "ArrowRight") !== rtl) || !stepPastDirectionMarks(block, selection, direction)) return;
+  selection.modify("move", direction, "character");
+  const after = selection.rangeCount ? selection.getRangeAt(0) : null;
+  if (after && block.contains(after.startContainer)) {
+    ev.preventDefault();
+    return;
+  }
+  selection.removeAllRanges();
+  selection.addRange(start);
+}
+
+/** Backspace and Delete act on what lies beyond the direction marks next to the caret (see `moveAcrossDirectionMarks`):
+ *  the caret steps past them first, and the key then takes the character, break or field there as it would without them. */
+function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing
+    || (ev.key !== "Backspace" && ev.key !== "Delete")) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  const forward = ev.key === "Delete";
+  if (markBesideCaret(block, selection.getRangeAt(0), forward)) stepPastDirectionMarks(block, selection, forward ? "forward" : "backward");
+}
+
+/** The text nodes the editor made to hold the caret on a line before content that holds no place for it, each with the
+ *  direction mark that does (see `insertLineBreakAtCaret`). Text typed on that line joins the node, before the mark or
+ *  after it. The mark stays in the page, which the browser's own typing and undo record (#1933); it is the page's, and a
+ *  commit that serializes the paragraph leaves it out wherever it is, as a copy or a cut of it does
+ *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
+const caretHolders = new WeakMap<Text, string>();
+
+/** Whether `el` holds a link it held at its last commit (`markCommitted`): one of the document's, not a paste's. */
+function holdsDocumentLink(el: HTMLElement): boolean {
+  const kept = committedElements.get(el);
+  return !!kept && Array.from(el.querySelectorAll("a[href]")).some((link) => kept.has(link));
+}
+
+/** Whether `range` holds the mark of a caret holder (see `caretHolders`). */
+function holdsCaretHolderMark(range: Range): boolean {
+  return textNodesIn(range).some((node) => {
+    const mark = caretHolders.get(node);
+    if (!mark) return false;
+    const from = node === range.startContainer ? range.startOffset : 0;
+    const to = node === range.endContainer ? range.endOffset : node.data.length;
+    return node.data.slice(from, to).includes(mark);
+  });
+}
+
+/** The text nodes `range` reaches, in document order, as `Range.cloneContents` copies them. */
+function textNodesIn(range: Range): Text[] {
+  const common = range.commonAncestorContainer;
+  if (common.nodeType === 3) return [common as Text];
+  const walker = (common.ownerDocument ?? document).createTreeWalker(common, NodeFilter.SHOW_TEXT,
+    { acceptNode: (node) => range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
+  const nodes: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+  return nodes;
+}
+
+/** Take the caret holders' marks out of `clone`, a copy of `range`'s contents (#1933): the page's own, never the text's. */
+function withoutCaretHolderMarks(range: Range, clone: Node): void {
+  const originals = textNodesIn(range);
+  const walker = (clone.ownerDocument ?? document).createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+  const copies: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) copies.push(node as Text);
+  if (copies.length !== originals.length) return;
+  originals.forEach((original, at) => {
+    const mark = caretHolders.get(original);
+    if (mark) copies[at].data = copies[at].data.replace(mark, "");
+  });
+}
+
+/** Where each block's last deletion started, in its text (see `restoreCaretHolder`). */
+const deletionStarts = new WeakMap<HTMLElement, number>();
+
+/** Note where a deletion in `block` starts, before the browser makes it; not one another handler made instead. */
+function noteDeletionStart(block: HTMLElement, ev: InputEvent): void {
+  const target = !ev.defaultPrevented && ev.inputType.startsWith("delete") && typeof ev.getTargetRanges === "function"
+    ? ev.getTargetRanges()[0] : undefined;
+  if (target && block.contains(target.startContainer)) deletionStarts.set(block, contentOffsetOf(block, target.startContainer, target.startOffset));
+  else deletionStarts.delete(block);
+}
+
+/** A deletion that leaves a line break right before content that holds no place for the caret (a field atom, a shown
+ *  deletion, a note or comment mark) took the direction mark that held the caret there, or the text that did: the browser
+ *  then puts the caret at the end of the line before, and text typed next lands before the break (issues #1912, #1914).
+ *  A direction mark holds the caret after the break again, as Shift+Enter leaves it. */
+function restoreCaretHolder(block: HTMLElement, ev: InputEvent): void {
+  const start = deletionStarts.get(block);
+  deletionStarts.delete(block);
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (start === undefined || !ev.inputType.startsWith("delete") || !selection?.isCollapsed || !selection.rangeCount) return;
+  if (blockContentText(block)[start - 1] !== "\n") return;
+  const { node, offset } = contentPositionIn(block, start);
+  if (node.nodeType === 3) {
+    // A mark still after the break holds the caret: it goes after it.
+    const data = (node as Text).data;
+    let past = offset;
+    while (past < data.length && BIDI_MARK_RE.test(data[past])) past++;
+    if (past > offset) {
+      selection.collapse(node, past);
+      return;
+    }
+  }
+  const tail = block.ownerDocument.createRange();
+  tail.selectNodeContents(block);
+  tail.setStart(node, offset);
+  // What follows the break: nothing editable before an island.
+  const next = (() => {
+    const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ALL);
+    for (let n: Node | null = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!tail.intersectsNode(n) || n.contains(node)) continue;
+      if (n.nodeType === 3 && !stripBidi((n as Text).data.slice(n === tail.startContainer ? tail.startOffset : 0))) continue;
+      return n;
+    }
+    return null;
+  })();
+  const island = next?.nodeType === 1 ? next as Element : next?.parentElement ?? null;
+  if (!island?.closest('[contenteditable="false"]') || !block.contains(island)) return;
+  if (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset))) return;
+  const rtl = block.ownerDocument.defaultView!.getComputedStyle(node.nodeType === 1 ? node as Element : node.parentElement!).direction === "rtl";
+  const mark = rtl ? "\u200F" : "\u200E";
+  const holder = block.ownerDocument.createTextNode(mark);
+  caretHolders.set(holder, mark);
+  if (node.nodeType === 3) (node as Text).splitText(offset).before(holder);
+  else node.insertBefore(holder, node.childNodes[offset] ?? null);
+  selection.collapse(holder, 1);
+}
+
 /** Let the browser choose visual direction (including bidi), then cross a tab's empty layout
  *  wrapper if that step did not advance in the document's content text. */
 function moveAcrossTab(block: HTMLElement, ev: KeyboardEvent): void {
@@ -954,9 +1154,15 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
     "[data-docx-tab], br, [data-page-break], [data-column-break]",
   )).find((box) => !isInMarker(box) && box.parentNode && atomText(box) === text
     && contentOffsetOf(block, box.parentNode, Array.prototype.indexOf.call(box.parentNode.childNodes, box)) === at);
-  if (!atom) return;
+  // With pre-wrap, Chromium writes a typed line break as an LF in the text. A direction mark beside it (one holds the
+  // caret on the line a Shift+Enter starts before a field atom or a shown deletion) would take the key and leave the
+  // break.
+  const { node: lf, offset: past } = contentPositionIn(block, at + 1);
+  const inText = !atom && text === "\n" && lf.nodeType === 3 && !isInMarker(lf) && lf.textContent?.[past - 1] === "\n";
+  if (!atom && !inText) return;
   ev.preventDefault();
-  atom.remove();
+  if (atom) atom.remove();
+  else (lf as Text).deleteData(past - 1, 1);
   placeCaretAtOffset(block, at);
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
 }
@@ -1632,12 +1838,122 @@ function removedPictures(el: HTMLElement, committed: [Element, number][]): [Elem
   });
 }
 
+/** The elements a block held at its last commit (`markCommitted`). An element since is the browser's: a paste's, a drop's or
+ *  a host's `insertHTML` markup, or a copy the browser made of one it held. */
+const committedElements = new WeakMap<HTMLElement, WeakSet<Element>>();
+
+/** A stretch of a block's text that an element new since its last commit holds (see `insertedMarkup`): where it is in
+ *  the block's text, as [start, end), and the bold, italic and link the page shows it in. */
+interface InsertedText { start: number; end: number; bold: boolean; italic: boolean; href: string | null }
+
+/** The text within [from, to) of `el`'s text that sits in an element new since the block's last commit, with the
+ *  formatting the page shows it in (issue #1911). A link counts only when it is new too: text typed into a link the
+ *  document has is the session's to place. */
+function insertedMarkup(el: HTMLElement, from: number, to: number): InsertedText[] {
+  const kept = committedElements.get(el);
+  const view = el.ownerDocument.defaultView;
+  const out: InsertedText[] = [];
+  if (!kept || !view || from >= to) return out;
+  const isNew = (node: Element | null): boolean => {
+    for (let at = node; at && at !== el; at = at.parentElement) if (!kept.has(at)) return true;
+    return false;
+  };
+  let at = 0;
+  const walk = (node: Node): void => {
+    if (at >= to) return;
+    const atom = atomText(node);
+    if (atom !== null && !isInMarker(node)) {
+      at += stripBidi(atom).length;
+      return;
+    }
+    if (node.nodeType === 3 /* TEXT_NODE */) {
+      if (isInMarker(node)) return;
+      const start = at;
+      at += stripBidi(typedText(node)).length;
+      const parent = node.parentElement;
+      if (at <= from || !parent || !isNew(parent)) return;
+      const style = view.getComputedStyle(parent);
+      const link = parent.closest("a[href]");
+      out.push({
+        start: Math.max(start, from), end: Math.min(at, to), bold: fontWeightIsBold(style.fontWeight),
+        italic: style.fontStyle === "italic" || style.fontStyle === "oblique",
+        href: link && el.contains(link) && !kept.has(link) ? link.getAttribute("href") : null,
+      });
+      return;
+    }
+    node.childNodes.forEach(walk);
+  };
+  walk(el);
+  return out;
+}
+
+/** Where the text inserted between `old` and `next` is in `next`, as [from, to): where the two differ, widened over the
+ *  text the insertion repeats (a word pasted beside the same word could be either), and never inside a character written
+ *  as two UTF-16 units, so an edit made from it cannot split one. */
+function insertedRange(old: string, next: string): [number, number] {
+  let head = 0;
+  while (head < old.length && head < next.length && old[head] === next[head]) head++;
+  let tail = 0;
+  while (tail < old.length && tail < next.length && old[old.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
+  const grown = Math.max(0, next.length - old.length);
+  let from = Math.max(0, Math.min(head, next.length - tail - grown));
+  let to = Math.min(next.length, Math.max(next.length - tail, head + grown));
+  const splits = (at: number) => at > 0 && at < next.length && /[\uD800-\uDBFF]/.test(next[at - 1]) && /[\uDC00-\uDFFF]/.test(next[at]);
+  if (splits(from)) from--;
+  if (splits(to)) to++;
+  return [from, to];
+}
+
+/** Blocks whose last commit took markup a paste, a drop or a host's `insertHTML` put there (see `commitTextChange`). */
+const pastedInto = new WeakSet<HTMLElement>();
+
+/** The base64 image of a picture the session can insert (a `data:` PNG, JPEG, GIF, BMP, TIFF or WebP image), else null. */
+function insertableImage(picture: Element): string | null {
+  const image = /^data:image\/(?:png|jpe?g|gif|bmp|tiff?|webp)(?:;[^,;]*)*;base64,([\w+/=\s]+)$/i.exec(picture.getAttribute("src") ?? "");
+  return image ? image[1].replace(/\s/g, "") : null;
+}
+
+/** What a pasted link points at, as the session can take it: a web or mail address, or a bookmark of the document. The
+ *  browser resolves every address against the page the editor runs in (its base address, else its own), so a link to a
+ *  bookmark it copies, or a relative address, arrives as that page's address: one with a fragment is a link to the bookmark
+ *  the fragment names, and any other address of that page's site is the host's, not one the clipboard gave. Null for
+ *  anything else. */
+function pastedLinkTarget(href: string, page: Document): { kind: "external" | "internal"; target: string } | null {
+  try {
+    const pages = [page.baseURI, page.location?.href ?? page.baseURI].map((address) => new URL(address));
+    const url = new URL(href.trim(), pages[0]);
+    const bare = (address: URL) => address.href.slice(0, address.href.length - address.hash.length);
+    if (url.hash.length > 1 && pages.some((address) => bare(address) === bare(url))) {
+      return { kind: "internal", target: decodeURIComponent(url.hash.slice(1)) };
+    }
+    if (pages.some((address) => address.origin !== "null" && address.origin === url.origin)) return null;
+    return /^(https?|mailto):$/.test(url.protocol) ? { kind: "external", target: href.trim() } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The pictures of `el` that are new since its last commit (`committed`, as `markCommitted` recorded them), with where
+ *  each stands in its text: what a paste, a drop or a host's `insertHTML` put there. A copy the browser made of a recorded
+ *  picture that is gone is that picture (see `removedPictures`). */
+function addedPictures(el: HTMLElement, committed: [Element, number][]): [Element, number][] {
+  const recorded = committed.map(([picture]) => picture);
+  const gone = recorded.filter((picture) => !el.contains(picture));
+  return livePictures(el).filter((picture) => {
+    if (recorded.includes(picture)) return false;
+    const copy = gone.findIndex((other) => other.isEqualNode(picture));
+    if (copy >= 0) gone.splice(copy, 1);
+    return copy < 0;
+  }).map((picture) => [picture, elementOffset(el, picture)]);
+}
+
 /** A block's committed text (`markCommitted`), off the DOM, where a copy the browser makes would carry the hidden code
  *  text in it (issue #1898). */
 const committedTexts = new WeakMap<HTMLElement, string>();
 
 /** Record `el`'s text as committed, with where each field atom's counted text and each picture lies in it. */
 function markCommitted(el: HTMLElement): void {
+  committedElements.set(el, new WeakSet(Array.from(el.querySelectorAll("*"))));
   committedTexts.set(el, blockContentText(el));
   const fields = liveFields(el);
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
@@ -2550,12 +2866,13 @@ export class DocxEditor {
     const range = selection.getRangeAt(0);
     if (!this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
     // The editor writes the clipboard where the browser's own copy would be wrong: a tab is a layout box to it; across
-    // paragraphs it puts a blank line between them; and beside a field it writes the text the page hides (a field's
-    // counted text, a paragraph's committed text) into the HTML's attributes (issue #1886).
+    // paragraphs it puts a blank line between them; beside a field it writes the text the page hides (a field's
+    // counted text, a paragraph's committed text) into the HTML's attributes (issue #1886); and it copies the mark that
+    // holds the caret after a Shift+Enter (#1933).
     const blocks = this.blocksInRange(range);
     if (this.reachesUneditedParagraphs(range)) return;
     if (blocks.length < 2 && !blocks.some((block) => liveFields(block).length > 0)
-      && !range.cloneContents().querySelector("[data-docx-tab]")) return;
+      && !range.cloneContents().querySelector("[data-docx-tab]") && !holdsCaretHolderMark(range)) return;
     const { text, html } = this.clipboardPayload(range, blocks, true);
     ev.clipboardData.setData("text/plain", text);
     ev.clipboardData.setData("text/html", html);
@@ -2588,6 +2905,7 @@ export class DocxEditor {
   private clipboardPayload(range: Range, blocks: HTMLElement[], numbers: boolean): { text: string; html: string } {
     const clone = this.container.ownerDocument.createElement("div");
     clone.append(range.cloneContents());
+    withoutCaretHolderMarks(range, clone);
     // Range.cloneContents keeps selected descendants in document order, including partial
     // ancestors. Read styles and placeholder status from their live counterparts before the
     // clone loses its editing host and the document's class-based stylesheet.
@@ -2599,6 +2917,9 @@ export class DocxEditor {
     };
     const common = range.commonAncestorContainer;
     inlineTextStyle(clone, common.nodeType === 1 ? common as Element : common.parentElement!);
+    // A copy within one block is text of one paragraph, and a paste puts it in the paragraph it lands in. Under a block,
+    // the paste reads its line breaks (a Shift+Enter's newline, a <br>) as spaces (#1933).
+    if (blocks.length < 2) clone.style.display = "inline";
     eachClonedElement(range, clone, (copy, original) => {
       if (isPlaceholderBreak(original)) { copy.remove(); return; }
       const display = inlineTextStyle(copy, original).display;
@@ -4145,8 +4466,10 @@ export class DocxEditor {
     });
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
     el.addEventListener("input", (ev) => {
+      this.dropPicturesFromElsewhere(el, ev as InputEvent);
       noteEnteredNbsp(el, ev);
       keepPlaceholderBreakLast(el, ev);
+      restoreCaretHolder(el, ev as InputEvent);
       noteTypedSpace(el, ev);
       // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
       if (!(ev as InputEvent).isComposing) queueMicrotask(() => this.settleCodeMarkers(el));
@@ -4158,6 +4481,7 @@ export class DocxEditor {
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
       deleteAdjacentFieldAtom(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
+      noteDeletionStart(el, ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
     el.addEventListener("dragstart", keepAtomsFromDrag);
@@ -4211,6 +4535,14 @@ export class DocxEditor {
 
   /** Commit a block edit on blur: diff → run-preserving session op → re-render only this block. */
   private commitBlock(el: HTMLElement, focusTarget: EventTarget | null): void {
+    try {
+      this.commitBlockNow(el, focusTarget);
+    } finally {
+      this.reportFinishedCommit();
+    }
+  }
+
+  private commitBlockNow(el: HTMLElement, focusTarget: EventTarget | null): void {
     if (this.closed || this.replacing) return;
     const unid = el.getAttribute("data-anchor");
     if (!unid) return;
@@ -4228,11 +4560,7 @@ export class DocxEditor {
       return;
     }
 
-    // List items: do NOT re-render on a text commit. Re-rendering replaces the node *during* the
-    // blur, cancelling the browser's in-flight focus transfer when the user clicks straight to
-    // another bullet; numbering also needs whole-document context a single-block render lacks. The
-    // DOM already shows what the user typed with the correct marker — sync the baseline only.
-    if (el.querySelector(":scope > [data-list-marker]")) {
+    if (this.keepsListItemAsShown(el)) {
       if (this.keepAddressesTheSessionKept(el, newAnchor)) {
         markCommitted(el);
         this.options.onEdit?.({ anchorId: newAnchor, unid: newUnid });
@@ -4240,7 +4568,7 @@ export class DocxEditor {
       return;
     }
 
-    // Plain block: re-render ONLY this block from the live session for canonical HTML. Swapping the
+    // Re-render ONLY this block from the live session for canonical HTML. Swapping the
     // just-blurred node here is safe (verified — focus stays on the newly-clicked block).
     const html = this.renderBlockHtml(newAnchor);
     if (html.charCodeAt(0) !== 0x7b /* not an error object */) {
@@ -4275,6 +4603,8 @@ export class DocxEditor {
   private onKeydown(el: HTMLElement, ev: KeyboardEvent): void {
     if (this.closed) return;
     if (this.crossBlockKey(el, ev)) return;
+    moveAcrossDirectionMarks(el, ev);
+    deleteAcrossDirectionMarks(el, ev);
     moveAcrossTab(el, ev);
     // Common formatting / history shortcuts.
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
@@ -4470,24 +4800,35 @@ export class DocxEditor {
       if (range) tail.setStart(range.endContainer, range.endOffset);
       const showsNothingAfter = !stripBidi(tail.toString()).trim();
       document.execCommand("insertLineBreak");
-      // On a line that then shows nothing, as at the paragraph's end, Chromium inserts a second break to hold the caret: a
-      // BR, or with pre-wrap a literal LF. That break is the caret's placeholder, which the paragraph's end holds, so a
-      // terminal LF becomes a BR. Before fields that show nothing it was counted as another line break (issue #1898), so
-      // it goes. Before content that takes no text but shows, as a tracked deletion, the caret still needs it there.
-      if (end + hidden !== before || blockContentText(block).length !== before - (end - start) + 2) return;
+      // Where the new line would hold no place for the caret, Chromium inserts a second break to hold it: a BR, or with
+      // pre-wrap a literal LF. At the paragraph's end that break is the caret's placeholder, which the paragraph's end
+      // holds, so a terminal LF becomes a BR. Before fields that show nothing it was counted as another line break (issue
+      // #1898), so it goes. Before content that shows but takes no caret, as a field atom or a tracked deletion, it was
+      // counted too (issues #1912, #1914): a direction mark holds the caret there instead, a character the page shows as
+      // nothing and every offset and commit leaves out, as it leaves out the marks the converter writes.
+      if (blockContentText(block).length !== before - (end - start) + 2) return;
       const added = Array.from(block.querySelectorAll("br")).filter((br) => !breaks.has(br) && !br.hasAttribute("data-docx-break"));
       let extra: ChildNode = added[1];
       if (added.length !== 2) {
         const { node, offset } = contentPositionIn(block, start + 2);
         if (node.nodeType !== 3 || node.textContent?.[offset - 1] !== "\n") return;
-        extra = (node as Text).splitText(offset - 1);
-        extra.replaceWith(extra = block.ownerDocument.createElement("br"));
+        extra = (node as Text).splitText(offset - 1).splitText(1).previousSibling!;
       }
-      if (showsNothingAfter && !isPlaceholderBreak(extra as HTMLElement)) {
-        extra.remove();
-        if (!Array.from(block.querySelectorAll("br")).some(isPlaceholderBreak)) block.append(block.ownerDocument.createElement("br"));
+      if (showsNothingAfter && end + hidden === before) {
+        if (extra.nodeType === 3) extra.replaceWith(extra = block.ownerDocument.createElement("br"));
+        if (!isPlaceholderBreak(extra as HTMLElement)) {
+          extra.remove();
+          if (!Array.from(block.querySelectorAll("br")).some(isPlaceholderBreak)) block.append(block.ownerDocument.createElement("br"));
+        }
+        placeCaretAtOffset(block, start + 1);
+        return;
       }
-      placeCaretAtOffset(block, start + 1);
+      const rtl = extra.parentElement && getComputedStyle(extra.parentElement).direction === "rtl";
+      const mark = rtl ? "\u200F" : "\u200E";
+      const holder = block.ownerDocument.createTextNode(mark);
+      caretHolders.set(holder, mark);
+      extra.replaceWith(holder);
+      selection?.collapse(holder, 1);
     }
   }
 
@@ -4626,21 +4967,39 @@ export class DocxEditor {
     // offset space is unchanged. Both sides are normalized the same way, so an untouched
     // placeholder (the NBSP an empty paragraph renders as) never reads as an edit \u2014 a blur that
     // committed "" over a paragraph another op just filled would wipe that op's work.
-    const old = stripBidi(committedTexts.get(el) ?? "").replace(/\u00a0$/, " ");
+    const committed = stripBidi(committedTexts.get(el) ?? "");
+    const old = committed.replace(/\u00a0$/, " ");
     keepCodeMarkers(el);
-    const next = blockContentText(el).replace(/\u00a0$/, " ");
+    let next = blockContentText(el).replace(/\u00a0$/, " ");
+    // The no-break space `old` ended in is the same character where `next` still has it with text typed after it, as at
+    // the end of a link whose text it is: read apart, the edit would start at it and take it, and the text typed after
+    // it would join its run (#1933).
+    const last = committed.length - 1;
+    if (committed.endsWith("\u00a0") && next.length > committed.length && next[last] === "\u00a0") {
+      next = `${next.slice(0, last)} ${next.slice(last + 1)}`;
+    }
     // (A field atom typed over with its own counted text leaves the text as it was, but the field goes.)
     const fields = committedFields.get(el) ?? [];
     const alive = survivingFields(el, fields, old, next);
     const gone = fields.filter(([field]) => !alive.has(field));
     const pictures = removedPictures(el, committedPictures.get(el) ?? []);
-    if (old === next && !gone.length && !pictures.length) return null;
+    // What a paste, a drop or a host's insertHTML put in beyond its text: pictures, and formatting and links on the text
+    // it inserted (issue #1911).
+    const added = addedPictures(el, committedPictures.get(el) ?? []);
+    // (Text pasted over the same text, as bold `Bold` over a plain `Bold`, leaves the text as it was: the range is the
+    // whole block, and only its markup the session does not have counts.)
+    const marked = insertedMarkup(el, ...insertedRange(old, next));
+    if (old === next && !gone.length && !pictures.length && !added.length && !marked.length) return null;
     if (this.refusesText(el)) return { success: false };
-    if (!pictures.length) return this.commitText(el, fullId, old, next, fields, alive, gone);
+    if (!pictures.length && !added.length && !marked.length) return this.commitText(el, fullId, old, next, fields, alive, gone);
+    // A list item is not redrawn after a commit while revisions are hidden; one that took a paste is, so the page shows
+    // what the session kept of it.
+    if (added.length || marked.length) pastedInto.add(el);
 
     // The pictures the edit took out go first, in one undo step with its text: they take no offset, so the text's
     // offsets still hold after them. A refusal is reported once the step is rolled back, so the host never sees the
-    // pictures removed before it.
+    // pictures removed before it. What the text alone does not carry of a paste follows it, in the same step; a part of
+    // it the session refuses is reported, and the text stays.
     const bridge = this.exports.DocxSessionBridge;
     const tx = undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
     const outer = this.heldFailures;
@@ -4648,12 +5007,23 @@ export class DocxEditor {
     this.heldFailures = refused;
     let made = false;
     try {
-      let result = this.removePictures(el, fullId, pictures);
-      if (!result?.success) return result ?? { success: false };
-      fullId = result.modified?.[0]?.id ?? fullId;
+      // A paragraph that was empty takes its text from its start: the session's text is the page's without the
+      // placeholder space before it.
+      const shift = this.rewritesFromStart(el, old, fullId) ? (next.match(LEADING_SPACES)?.[0].length ?? 0) : 0;
+      let result: EditResultLite | null = null;
+      if (pictures.length) {
+        result = this.removePictures(el, fullId, pictures);
+        if (!result?.success) return result ?? { success: false };
+        fullId = result.modified?.[0]?.id ?? fullId;
+      }
       result = this.commitText(el, fullId, old, next, fields, alive, gone) ?? result;
+      if (result && !result.success) return result;
+      fullId = result?.modified?.[0]?.id ?? fullId;
+      result = this.commitInsertedMarkup(el, fullId, shift, marked, added) ?? result;
       made = !!result?.success;
-      return result;
+      // A paste of which the session took nothing, a picture or a link over the same text refused, leaves nothing to save:
+      // the page is shown again without it, and the refusal is reported once.
+      return result ?? (added.length || refused.length ? { success: false } : null);
     } finally {
       this.heldFailures = outer;
       if (tx !== undefined) {
@@ -4752,6 +5122,136 @@ export class DocxEditor {
     return result;
   }
 
+  /** The pictures a paste or drop put in a block that the session cannot insert (one whose image is elsewhere, a web,
+   *  `file:` or `blob:` address, or not a PNG, JPEG, GIF, BMP, TIFF or WebP image the clipboard holds itself) are taken out
+   *  as the paste lands, before the page shows them, and reported (issue #1911); the rest of the paste stays. They showed
+   *  until the paragraph committed, then went without a word. The others are inserted when it commits
+   *  (`commitInsertedMarkup`). */
+  private dropPicturesFromElsewhere(el: HTMLElement, ev: InputEvent): void {
+    if (ev.inputType !== "insertFromPaste" && ev.inputType !== "insertFromDrop") return;
+    const away = addedPictures(el, committedPictures.get(el) ?? []).filter(([picture]) => insertableImage(picture) === null);
+    if (!away.length) return;
+    for (const [picture] of away) picture.remove();
+    this.reportEditFailure({ code: "image_insert_not_supported", anchorId: this.anchorIdOf(el) ?? undefined,
+      message: `${away.length} pasted picture${away.length > 1 ? "s were" : " was"} not kept: the editor can insert only a picture `
+        + "whose image the clipboard holds itself, as a PNG, JPEG, GIF, BMP, TIFF or WebP image" });
+  }
+
+  /** Whether the text of an edit of block `el` (session block `fullId`), whose committed text is `old`, goes in from the
+   *  paragraph's start rather than as spans of its text: see `commitText`. */
+  private rewritesFromStart(el: HTMLElement, old: string, fullId: string): boolean {
+    const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
+    return trimSpaces(old).length === 0 && !liveFields(el).length
+      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
+      && el.dataset.docxSplitParagraph !== "true"
+      // A link the document has, whose text is only white space, is the session's: the text goes in beside it, and the
+      // link stays as it is, its address never read back from the page (#1933).
+      && !holdsDocumentLink(el);
+  }
+
+  /**
+   * Give the session what a paste, a drop or a host's `insertHTML` brought beyond its text, once that text is committed to
+   * block `fullId` (issue #1911): the bold and italic the page shows on the inserted text where the session's runs differ
+   * (the text took the formatting beside it, as typed text does), its links (see `pastedLinkTarget`), and its pictures, each
+   * inserted where it stands at the size the page shows it. `marked` and `added` are in the page's text of block `el`,
+   * whose offset `shift` is the session's offset 0. The text stays whatever the session refuses of the rest, which is
+   * reported; a picture it refuses leaves the page too. The last edit made, or null when none was.
+   */
+  private commitInsertedMarkup(el: HTMLElement, fullId: string, shift: number, marked: InsertedText[],
+    added: [Element, number][]): EditResultLite | null {
+    const bridge = this.exports.DocxSessionBridge;
+    let result: EditResultLite | null = null;
+    let id = fullId;
+    const make = (json: string, what: string): boolean => {
+      const made = this.parseEdit(json, { expectRejection: true });
+      if (made.success) {
+        result = made;
+        id = made.modified?.[0]?.id ?? id;
+      } else {
+        this.reportEditFailure(made.error && { ...made.error, anchorId: made.error.anchorId ?? id,
+          message: `The pasted ${what} was not kept: ${made.error.message}` });
+      }
+      return made.success;
+    };
+    // The session's runs, to apply only what differs; a bridge that cannot read them gets the bold and italic the page
+    // shows applied as such.
+    let runs: FormattingInspection["runs"] | null = null;
+    try {
+      if (marked.length && bridge.GetFormatting) runs = (JSON.parse(bridge.GetFormatting(this.handle, id)) as FormattingInspection).runs ?? [];
+    } catch { runs = []; /* none read: the formatting is left as the text took it */ }
+    for (const key of ["bold", "italic"] as const) {
+      const spans: { start: number; end: number; on: boolean }[] = [];
+      for (const piece of marked) {
+        for (let at = piece.start - shift; at < piece.end - shift; at++) {
+          const run = runs?.find((r) => at >= r.span.start && at < r.span.start + r.span.length);
+          const current = runs === null ? false : run ? !!run.effective[key] : null;
+          if (current === null || current === piece[key]) continue;
+          const last = spans[spans.length - 1];
+          if (last && last.end === at && last.on === piece[key]) last.end++;
+          else spans.push({ start: at, end: at + 1, on: piece[key] });
+        }
+      }
+      for (const span of spans) {
+        make(bridge.ApplyFormat(this.handle, id, JSON.stringify({ start: span.start, length: span.end - span.start }),
+          JSON.stringify({ [key]: span.on })), key === "bold" ? "bold" : "italic");
+      }
+    }
+    const links: { start: number; end: number; href: string }[] = [];
+    for (const piece of marked) {
+      const last = links[links.length - 1];
+      if (piece.href === null) continue;
+      if (last && last.end === piece.start && last.href === piece.href) last.end = piece.end;
+      else links.push({ start: piece.start, end: piece.end, href: piece.href });
+    }
+    let linked: HyperlinkInfo[] = [];
+    try {
+      if (links.length && bridge.ListHyperlinks) linked = JSON.parse(bridge.ListHyperlinks(this.handle, 63)) as HyperlinkInfo[];
+    } catch { /* none read */ }
+    for (const link of links) {
+      const start = link.start - shift, length = link.end - link.start;
+      const target = pastedLinkTarget(link.href, el.ownerDocument);
+      // Text already in a link keeps that link; a pasted link to somewhere else is reported.
+      const within = linked.find((other) => other.anchorId === id && other.span.start < start + length && start < other.span.start + other.span.length);
+      if (within) {
+        if (!sameAddress(target?.target, within.target)) {
+          this.reportEditFailure({ code: "invalid_hyperlink_target", anchorId: id, message: `The pasted link to ${link.href} `
+            + `was not kept: its text is in a link to ${within.target ?? "another place"}` });
+        }
+        continue;
+      }
+      if (!target || !bridge.AddHyperlink) {
+        this.reportEditFailure({ code: "invalid_hyperlink_target", anchorId: id, message: `The pasted link to ${link.href} `
+          + "was not kept: only links to web and mail addresses, and to bookmarks of the document, are" });
+        continue;
+      }
+      make(bridge.AddHyperlink(this.handle, id, start, length, target.kind, target.target), "link");
+    }
+    // A picture takes no offset, so each goes in at its offset in the text, first to last; the session puts a picture after
+    // the pictures already at its offset, so one pasted just before a picture the paragraph holds would land after it.
+    const kept = committedPictures.get(el) ?? [];
+    for (const [picture, at] of added) {
+      const image = insertableImage(picture);
+      const beforeKept = kept.some(([other]) => el.contains(other) && elementOffset(el, other) === at
+        && !!(picture.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const why = !image || !bridge.InsertImage
+        ? "the editor can insert only a picture whose image the clipboard holds itself, as a PNG, JPEG, GIF, BMP, TIFF or WebP image"
+        : beforeKept ? "it would go after the picture beside it, not before" : null;
+      if (why) {
+        picture.remove();
+        this.reportEditFailure({ code: "image_insert_not_supported", anchorId: id, message: `The pasted picture was not kept: ${why}` });
+        continue;
+      }
+      // The size the page shows it at (its style's, its attributes', or its image's own), in points.
+      const style = el.ownerDocument.defaultView!.getComputedStyle(picture);
+      const width = parseFloat(style.width), height = parseFloat(style.height);
+      const size = (picture as HTMLImageElement).complete && width > 0 && height > 0
+        ? { widthPoints: width * 0.75, heightPoints: height * 0.75, preserveAspect: false } : {};
+      if (!make(bridge.InsertImage!(this.handle, id, Math.max(0, at - shift), image!,
+        JSON.stringify({ altText: picture.getAttribute("alt") || null, ...size })), "picture")) picture.remove();
+    }
+    return result;
+  }
+
   /** Commit the text of the block's edit (see `commitTextChange`): `old` and `next` are its committed and current
    *  text, `fields` its recorded field atoms, `alive` those the edit left and `gone` those it took out. */
   private commitText(el: HTMLElement, fullId: string, old: string, next: string,
@@ -4768,9 +5268,7 @@ export class DocxEditor {
     // pages survive. A paragraph showing only a floating picture renders the placeholder space,
     // which the session does not hold: the text goes in at its start, and the picture stays.
     const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
-    if (trimSpaces(old).length === 0 && !liveFields(el).length
-      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
-      && el.dataset.docxSplitParagraph !== "true") {
+    if (this.rewritesFromStart(el, old, fullId)) {
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
       // the paragraph holds a bookmark; an untracked rewrite would discard a shown deletion. The
@@ -4784,7 +5282,9 @@ export class DocxEditor {
       const typedText = typed.replace(TRAILING_SPACES, "");
       const side = deletedTextSideOf(el, next.indexOf(typedText), typedText.length);
       const besideShownDeletion = side !== undefined && holdsOnlyPlainText(el);
-      if (!pictured && !besideShownDeletion && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
+      // Line breaks alone go in as a span insertion too: as markdown, a paragraph's only break is lost.
+      const breaksOnly = /^\n+$/.test(typedText);
+      if (!pictured && !besideShownDeletion && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
         const whole = this.parseEdit(
           this.exports.DocxSessionBridge.ReplaceText(this.handle, fullId, serializeInlineMarkdown(el)),
           { expectRejection: true },
@@ -4932,22 +5432,28 @@ export class DocxEditor {
    * undefined when the engine rejected the text, or the page could not be given back the addresses the session kept
    * (`keepAddressesTheSessionKept`). The block is then shown again from the session, and the
    * caller must stop: the operation it was about to run would act on text the document does not
-   * hold, at offsets measured in the rejected DOM. The host hears of a block shown again, unless not `announce`, as from
-   * a command in a transaction, which keeps the flush as it stops and tells the host once the transaction is over.
+   * hold, at offsets measured in the rejected DOM. The host hears of a block shown again, unless the caller collects it in
+   * `shownAgain`, as a command in a transaction does: it keeps the flush as it stops and tells the host once the
+   * transaction is over. A refused block is not collected, so the command can tell the two apart.
    */
-  private syncBlock(el: HTMLElement, fullId: string, announce = true): string | undefined {
-    const result = this.commitOrRestore(el, fullId);
-    if (!result) return fullId;
-    if (!result.success) return undefined;
-    this.dropStaleSignatures(el);
-    const ref = result.modified?.[0];
-    const id = ref?.id ?? fullId;
-    if (!this.keepAddressesTheSessionKept(el, id)) {
-      this.showAgain(el, ref, true, caretOffsetIn(el), announce);
-      return undefined;
+  private syncBlock(el: HTMLElement, fullId: string, shownAgain?: HTMLElement[]): string | undefined {
+    try {
+      const result = this.commitOrRestore(el, fullId);
+      if (!result) return fullId;
+      if (!result.success) return undefined;
+      this.dropStaleSignatures(el);
+      const ref = result.modified?.[0];
+      const id = ref?.id ?? fullId;
+      if (!this.keepAddressesTheSessionKept(el, id)) {
+        shownAgain?.push(el);
+        this.showAgain(el, ref, true, caretOffsetIn(el), !shownAgain);
+        return undefined;
+      }
+      markCommitted(el);
+      return id;
+    } finally {
+      this.reportFinishedCommit();
     }
-    markCommitted(el);
-    return id;
   }
 
   /**
@@ -4960,6 +5466,23 @@ export class DocxEditor {
    * (`flushActiveBlock`): the repaint after an undo does not reach it.
    */
   private settleCodeMarkers(el: HTMLElement): void {
+    try {
+      this.settleCodeMarkersNow(el);
+    } finally {
+      this.reportFinishedCommit();
+    }
+  }
+
+  /** Whether a commit leaves list item `el` as the page shows it, not drawn again from the session: while revisions are
+   *  hidden the page already shows what the user typed, and an item drawn alone can be numbered wrong. With them shown,
+   *  the commit's tracked insertions and deletions show only once the item is drawn again (issues #1916, #1933), on blur
+   *  (`commitBlock`) as when a link's code markers settle; an item that took a paste is drawn again too, so the page shows
+   *  what the session kept of it (#1911). False for a block that is no list item. */
+  private keepsListItemAsShown(el: HTMLElement): boolean {
+    return isListBlock(el) && !this.renderTrackedChanges && !pastedInto.delete(el);
+  }
+
+  private settleCodeMarkersNow(el: HTMLElement): void {
     if (this.closed || this.replacing || !el.isConnected || !committedCodeLinks.get(el)?.length) return;
     keepCodeMarkers(el);
     if (this.isBandBlock(el) && !this.options.paginated) return;
@@ -4969,8 +5492,9 @@ export class DocxEditor {
     if (!unid || !fullId || !result?.success) return;
     this.dropStaleSignatures(el);
     const ref = result.modified?.[0];
-    // A list item given the addresses back is not shown again, as on blur (`commitBlock`): its number needs the whole list.
-    if (this.keepAddressesTheSessionKept(el, ref?.id ?? fullId) && isListBlock(el)) {
+    // A list item the page keeps as shown, given the addresses back, is not drawn again, as on blur (`commitBlock`).
+    const kept = this.keepAddressesTheSessionKept(el, ref?.id ?? fullId);
+    if (this.keepsListItemAsShown(el) && kept) {
       markCommitted(el);
       this.options.onEdit?.({ anchorId: ref?.id ?? fullId, unid: ref?.unid ?? unid });
       return;
@@ -5098,14 +5622,29 @@ export class DocxEditor {
     const outer = this.heldFailures;
     const refused: EditResultLite["error"][] = [];
     this.heldFailures = refused;
+    let result: EditResultLite | null = null;
     try {
-      const result = this.commitTextChange(el, fullId);
+      result = this.commitTextChange(el, fullId);
       if (result && !result.success) this.restoreBlock(el, fullId);
       return result;
     } finally {
       this.heldFailures = outer;
-      for (const error of refused) this.reportEditFailure(error);
+      // A commit made with parts of it refused (a paste's link or picture) is reported once the caller has finished it,
+      // its baseline and page updated (`reportFinishedCommit`): a host handler that throws must not leave the baseline
+      // behind the session, or the next commit would make the edit again (issue #1911).
+      if (result?.success) this.refusedInCommit.push(...refused);
+      else for (const error of refused) this.reportEditFailure(error);
     }
+  }
+
+  /** Refusals of parts of a commit that succeeded, waiting for its caller to finish it (see `commitOrRestore`). */
+  private refusedInCommit: EditResultLite["error"][] = [];
+
+  /** Report the refusals `commitOrRestore` kept for a commit its caller has now finished. */
+  private reportFinishedCommit(): void {
+    const refused = this.refusedInCommit;
+    this.refusedInCommit = [];
+    for (const error of refused) this.reportEditFailure(error);
   }
 
   /** Whether the page view moved a floating picture of block `fullId` out of it into the page (see `removePictures`). */
@@ -5549,11 +6088,16 @@ export class DocxEditor {
     this.heldFailures = refused;
     try {
       // (typing not yet committed in any of them goes in first, so the spans match the session)
-      const ids = targets.map((t) => (t.fullId ? this.syncBlock(t.block, t.fullId, false) : undefined));
+      const shownAgain: HTMLElement[] = [];
+      const ids = targets.map((t) => (t.fullId ? this.syncBlock(t.block, t.fullId, shownAgain) : undefined));
       // Where the engine accepted the typing but the page could not be given back what the session kept, the typing
-      // stays: only the replacement stops, the block shown again from the session, and the host hears of that block.
+      // stays: only the replacement stops, the block shown again from the session, and the host hears of that block. A
+      // block whose typing the engine refused rolls it all back. A refusal of part of a commit the engine made, as of a
+      // paste's link, is no refusal of the typing: it is reported at the end either way.
       if (ids.some((id) => !id)) {
-        if (!refused.length) stopped = targets.findIndex((t, k) => t.fullId && !ids[k]);
+        if (targets.every((t, k) => !t.fullId || ids[k] || shownAgain.includes(t.block))) {
+          stopped = targets.findIndex((t, k) => t.fullId && !ids[k]);
+        }
         throw new Error("a block could not be committed");
       }
       const step = (json: string) => {
@@ -5689,12 +6233,15 @@ export class DocxEditor {
     const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
     if (!range || !this.container.contains(range.startContainer) || !this.container.contains(range.endContainer)) return;
     const blocks = this.blocksInRange(range);
-    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0) || this.reachesUneditedParagraphs(range)) return;
+    if (!blocks.length || (blocks.length < 2 && liveFields(blocks[0]).length === 0 && !holdsCaretHolderMark(range))
+      || this.reachesUneditedParagraphs(range)) return;
     ev.preventDefault();
     const { text, html } = this.clipboardPayload(range, blocks, false);
     ev.clipboardData.setData("text/html", html);
     ev.clipboardData.setData("text/plain", text);
     const spanning = this.crossBlockSelection();
+    // The deletion fires no `beforeinput`, so where it starts is noted here (see `restoreCaretHolder`).
+    if (blocks.length === 1) deletionStarts.set(blocks[0], contentOffsetOf(blocks[0], range.startContainer, range.startOffset));
     if (spanning && this.crossBlockEditable(spanning)) this.replaceCrossBlockSelection("");
     else if (blocks.length === 1 && takeSelectionHoldingFields(blocks[0])) {
       blocks[0].dispatchEvent(new InputEvent("input", { inputType: "deleteByCut", bubbles: true, composed: true }));

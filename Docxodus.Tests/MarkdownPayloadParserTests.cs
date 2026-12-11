@@ -81,6 +81,93 @@ public class MarkdownPayloadParserTests
     }
 
     [Fact]
+    public void DS025_LinkAddressHoldingBracketsEndsAtTheBracketThatClosesIt()
+    {
+        var r = MarkdownPayloadParser.Parse("See [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) now.");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("Foo", string.Concat(link.Descendants(W.t).Select(t => (string)t)));
+        Assert.Equal("https://en.wikipedia.org/wiki/Foo_(bar)", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("See Foo now.", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS026_LinkAddressWithAnUnpairedBracketEndsAtItsFirstClosingBracket()
+    {
+        var r = MarkdownPayloadParser.Parse("See [Foo](https://example.com/a)b) now.");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("https://example.com/a", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("See Foob) now.", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS027_LinkAddressHoldingSpacesAndBracketsIsKeptWhole()
+    {
+        // As the projection and the editor write a file: link whose address the document holds with %20 escapes.
+        var r = MarkdownPayloadParser.Parse("[f](file:///C:/My Docs (2)/My File.docx) x");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("file:///C:/My Docs (2)/My File.docx", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("f x", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS028_EscapedBracketAfterALinkIsTheText()
+    {
+        // As the projection writes a link to an address with an unpaired '(' and a ')' in the text after it.
+        var r = MarkdownPayloadParser.Parse(@"Lead [Unb](https://x.example/p(q)b\) here");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("https://x.example/p(q", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal("Lead Unbb) here", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS029_LinkAddressDoesNotTakeTheNextLink()
+    {
+        // As the projection writes two links, to addresses with an unpaired '(' and an unpaired ')'.
+        var r = MarkdownPayloadParser.Parse("[A](https://example.com/a(b) [B](https://example.com/c)d)");
+        Assert.True(r.Success);
+        var links = r.Blocks[0].RunElements.Where(e => e.Name == W.hyperlink).ToList();
+        Assert.Equal(["https://example.com/a(b", "https://example.com/c"], links.Select(l => (string?)l.Attribute(MarkdownPayloadParser.HrefAttr)));
+        Assert.Equal("A Bd)", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS030_LinkAddressDoesNotTakeEmphasisAfterIt()
+    {
+        var r = MarkdownPayloadParser.Parse("[A](https://example.com/a(b) **bold)** end");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal("https://example.com/a(b", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        var bold = r.Blocks[0].RunElements.Single(run => run.Element(W.rPr)?.Element(W.b) is not null);
+        Assert.Equal("bold)", string.Concat(bold.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS031_LinkTextHoldsEscapedCharactersAsText()
+    {
+        // As the editor and the projection write a link whose text holds ']', '_' or a backslash.
+        var r = MarkdownPayloadParser.Parse(@"See [a\]b\_c\\d](https://example.com/) now.");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal(@"a]b_c\d", string.Concat(link.Descendants(W.t).Select(t => (string)t)));
+        Assert.Equal("https://example.com/", (string?)link.Attribute(MarkdownPayloadParser.HrefAttr));
+        Assert.Equal(@"See a]b_c\d now.", string.Concat(r.Blocks[0].RunElements.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
+    public void DS032_LinkTextKeepsABackslashBeforeALetter()
+    {
+        // Only a backslash before punctuation escapes it (as CommonMark reads one): a path in a link's text keeps its own.
+        var r = MarkdownPayloadParser.Parse(@"[C:\docs](file:///C:/docs)");
+        Assert.True(r.Success);
+        var link = r.Blocks[0].RunElements.Single(e => e.Name == W.hyperlink);
+        Assert.Equal(@"C:\docs", string.Concat(link.Descendants(W.t).Select(t => (string)t)));
+    }
+
+    [Fact]
     public void DS017_Headings()
     {
         var r = MarkdownPayloadParser.Parse("# H1\n\n## H2\n\n###### H6");
