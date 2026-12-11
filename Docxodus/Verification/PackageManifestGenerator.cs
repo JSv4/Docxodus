@@ -207,10 +207,13 @@ public static class PackageManifestGenerator
 
             long length;
             long compressedLength;
+            ArraySegment<byte>? storedPayload = null;
             try
             {
                 length = archiveEntry.Length;
                 compressedLength = archiveEntry.CompressedLength;
+                if (centralMetadata is not null && index < centralMetadata.Count)
+                    storedPayload = StoredPayload(packageBytes, centralMetadata[index], compressedLength);
             }
             catch (InvalidDataException)
             {
@@ -276,6 +279,7 @@ public static class PackageManifestGenerator
                 ExpectedCrc32 = centralMetadata is not null && index < centralMetadata.Count
                     ? centralMetadata[index].Crc32
                     : null,
+                StoredPayload = storedPayload,
                 RatioExceeded = ratioExceeded,
                 EntryLimitExceeded = entryLimitExceeded,
             });
@@ -515,7 +519,7 @@ public static class PackageManifestGenerator
         try
         {
             var bytes = ReadAllBounded(
-                selected.ArchiveEntry,
+                selected,
                 options.MaxXmlPartBytes,
                 options.MaxEntryUncompressedBytes,
                 ExpansionCeiling(selected.CompressedSize, options.MaxCompressionRatio),
@@ -590,7 +594,7 @@ public static class PackageManifestGenerator
                 return true;
             }
 
-            using var input = work.ArchiveEntry.Open();
+            using var input = OpenPayload(work);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using var xml = captureXml ? new MemoryStream((int)Math.Min(work.Size, int.MaxValue)) : null;
             var buffer = new byte[81920];
@@ -1744,9 +1748,14 @@ public static class PackageManifestGenerator
                 || (ulong)(position + 46) > centralEnd
                 || ReadUInt32(bytes, position) != centralSignature)
                 return null;
+            var localHeaderOffset = ReadUInt32(bytes, position + 42);
             metadata.Add(new ZipCentralEntryMetadata(
                 IsEncrypted: (ReadUInt16(bytes, position + 8) & 1) != 0,
-                Crc32: ReadUInt32(bytes, position + 16)));
+                Crc32: ReadUInt32(bytes, position + 16),
+                Method: ReadUInt16(bytes, position + 10),
+                // A saturated offset is in the ZIP64 extra field, which is not read here: such an
+                // entry is opened through the runtime (see StoredPayload).
+                LocalHeaderOffset: localHeaderOffset == uint.MaxValue ? null : localHeaderOffset));
             var nameLength = ReadUInt16(bytes, position + 28);
             var extraLength = ReadUInt16(bytes, position + 30);
             var commentLength = ReadUInt16(bytes, position + 32);
@@ -1758,6 +1767,35 @@ public static class PackageManifestGenerator
         }
         return metadata;
     }
+
+    // A stored (method 0) entry's payload is its compressed bytes, which follow its local header's
+    // name and extra field. Null for any other method, or when the local header is not where the
+    // central directory says or the payload would run past the end of the package.
+    private static ArraySegment<byte>? StoredPayload(
+        byte[] bytes,
+        ZipCentralEntryMetadata metadata,
+        long compressedLength)
+    {
+        const uint localHeaderSignature = 0x04034b50;
+        if (metadata.Method != 0 || metadata.LocalHeaderOffset is not { } header
+            || header > bytes.Length - 30L
+            || ReadUInt32(bytes, (int)header) != localHeaderSignature)
+            return null;
+        var data = header + 30L + ReadUInt16(bytes, (int)header + 26)
+            + ReadUInt16(bytes, (int)header + 28);
+        if (compressedLength < 0 || data + compressedLength > bytes.Length)
+            return null;
+        return new ArraySegment<byte>(bytes, (int)data, (int)compressedLength);
+    }
+
+    // Since .NET 10.0.16, ZipArchiveEntry.Open() stops a stored entry at the size the central
+    // directory declares, as it already stopped a deflated one. A stored entry is read from the
+    // package bytes instead, so one that under-declares its size still meets the actual-size
+    // limits, and its manifest does not change from one runtime patch to the next (issue #1932).
+    private static Stream OpenPayload(EntryWork work) =>
+        work.StoredPayload is { } payload
+            ? new MemoryStream(payload.Array!, payload.Offset, payload.Count, writable: false)
+            : work.ArchiveEntry.Open();
 
     private static void ValidateCrc32(
         EntryWork work,
@@ -1787,14 +1825,14 @@ public static class PackageManifestGenerator
             : 0;
 
     private static byte[] ReadAllBounded(
-        ZipArchiveEntry entry,
+        EntryWork entry,
         long xmlMaximum,
         long entryMaximum,
         long expansionMaximum,
         ActualReadBudget readBudget)
     {
-        using var input = entry.Open();
-        using var output = new MemoryStream((int)Math.Min(entry.Length, int.MaxValue));
+        using var input = OpenPayload(entry);
+        using var output = new MemoryStream((int)Math.Min(entry.Size, int.MaxValue));
         var buffer = new byte[81920];
         long total = 0;
         int read;
@@ -2674,6 +2712,7 @@ public static class PackageManifestGenerator
         required public long CompressedSize { get; init; }
         public bool? IsEncrypted { get; init; }
         public uint? ExpectedCrc32 { get; init; }
+        public ArraySegment<byte>? StoredPayload { get; init; }
         required public bool RatioExceeded { get; init; }
         public bool XmlLimitReported { get; set; }
         public bool XmlUnparsable { get; set; }
@@ -2690,7 +2729,8 @@ public static class PackageManifestGenerator
         public bool ReadBlocked { get; set; }
     }
 
-    private readonly record struct ZipCentralEntryMetadata(bool IsEncrypted, uint Crc32);
+    private readonly record struct ZipCentralEntryMetadata(
+        bool IsEncrypted, uint Crc32, ushort Method, uint? LocalHeaderOffset);
 
     private sealed class ActualReadBudget
     {

@@ -269,7 +269,12 @@ collapse. Overrides and relationship targets are already logical IRIs and theref
 the physical ZIP decoding step. Part-name equivalence folds ASCII case only; Unicode IRI
 characters retain their code-point identity. Both declared and actual decompressed bytes are
 bounded: every entry has an absolute `MaxEntryUncompressedBytes` ceiling, a saturating
-`compressedSize × MaxCompressionRatio` ceiling, and all reads share the package budget. ZIP
+`compressedSize × MaxCompressionRatio` ceiling, and all reads share the package budget. A stored
+(uncompressed) entry is read from the package bytes, its compressed size long, rather than through
+`ZipArchiveEntry.Open()`, which since .NET 10.0.16 stops at the declared size. An entry that
+under-declares its size therefore meets the actual-size limits on every runtime, and its manifest
+does not depend on the runtime patch. A compressed entry is read through the runtime, which stops it
+at the declared size. ZIP
 traversal/absolute/backslash paths, count/size/ratio breaches, CRC mismatches, DTDs, encrypted
 entries, unreadable payloads, malformed MIME types, duplicate/conflicting metadata, and
 relationship faults are returned in
