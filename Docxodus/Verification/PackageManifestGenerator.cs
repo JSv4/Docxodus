@@ -207,13 +207,14 @@ public static class PackageManifestGenerator
 
             long length;
             long compressedLength;
-            ArraySegment<byte>? storedPayload = null;
+            var storedPayload = default(ArraySegment<byte>);
             try
             {
                 length = archiveEntry.Length;
                 compressedLength = archiveEntry.CompressedLength;
                 if (centralMetadata is not null && index < centralMetadata.Count)
-                    storedPayload = StoredPayload(packageBytes, centralMetadata[index], compressedLength);
+                    storedPayload = StoredPayload(
+                        packageBytes, centralMetadata[index].StoredLocalHeader, compressedLength);
             }
             catch (InvalidDataException)
             {
@@ -1752,10 +1753,10 @@ public static class PackageManifestGenerator
             metadata.Add(new ZipCentralEntryMetadata(
                 IsEncrypted: (ReadUInt16(bytes, position + 8) & 1) != 0,
                 Crc32: ReadUInt32(bytes, position + 16),
-                Method: ReadUInt16(bytes, position + 10),
-                // A saturated offset is in the ZIP64 extra field, which is not read here: such an
-                // entry is opened through the runtime (see StoredPayload).
-                LocalHeaderOffset: localHeaderOffset == uint.MaxValue ? null : localHeaderOffset));
+                // -1 for an entry that is not stored (method 0), and for one whose offset is in the
+                // ZIP64 extra field, which is not read here: either is opened through the runtime.
+                StoredLocalHeader: ReadUInt16(bytes, position + 10) == 0
+                    && localHeaderOffset != uint.MaxValue ? localHeaderOffset : -1));
             var nameLength = ReadUInt16(bytes, position + 28);
             var extraLength = ReadUInt16(bytes, position + 30);
             var commentLength = ReadUInt16(bytes, position + 32);
@@ -1769,22 +1770,18 @@ public static class PackageManifestGenerator
     }
 
     // A stored (method 0) entry's payload is its compressed bytes, which follow its local header's
-    // name and extra field. Null for any other method, or when the local header is not where the
-    // central directory says or the payload would run past the end of the package.
-    private static ArraySegment<byte>? StoredPayload(
-        byte[] bytes,
-        ZipCentralEntryMetadata metadata,
-        long compressedLength)
+    // name and extra field. Empty (no array) when there is no stored local header, when it is not
+    // where the central directory says, or when the payload would run past the end of the package.
+    private static ArraySegment<byte> StoredPayload(byte[] bytes, long header, long compressedLength)
     {
         const uint localHeaderSignature = 0x04034b50;
-        if (metadata.Method != 0 || metadata.LocalHeaderOffset is not { } header
-            || header > bytes.Length - 30L
+        if (header < 0 || header > bytes.Length - 30L
             || ReadUInt32(bytes, (int)header) != localHeaderSignature)
-            return null;
+            return default;
         var data = header + 30L + ReadUInt16(bytes, (int)header + 26)
             + ReadUInt16(bytes, (int)header + 28);
         if (compressedLength < 0 || data + compressedLength > bytes.Length)
-            return null;
+            return default;
         return new ArraySegment<byte>(bytes, (int)data, (int)compressedLength);
     }
 
@@ -1793,8 +1790,9 @@ public static class PackageManifestGenerator
     // package bytes instead, so one that under-declares its size still meets the actual-size
     // limits, and its manifest does not change from one runtime patch to the next (issue #1932).
     private static Stream OpenPayload(EntryWork work) =>
-        work.StoredPayload is { } payload
-            ? new MemoryStream(payload.Array!, payload.Offset, payload.Count, writable: false)
+        work.StoredPayload.Array is { } package
+            ? new MemoryStream(
+                package, work.StoredPayload.Offset, work.StoredPayload.Count, writable: false)
             : work.ArchiveEntry.Open();
 
     private static void ValidateCrc32(
@@ -2712,7 +2710,7 @@ public static class PackageManifestGenerator
         required public long CompressedSize { get; init; }
         public bool? IsEncrypted { get; init; }
         public uint? ExpectedCrc32 { get; init; }
-        public ArraySegment<byte>? StoredPayload { get; init; }
+        public ArraySegment<byte> StoredPayload { get; init; }
         required public bool RatioExceeded { get; init; }
         public bool XmlLimitReported { get; set; }
         public bool XmlUnparsable { get; set; }
@@ -2730,7 +2728,7 @@ public static class PackageManifestGenerator
     }
 
     private readonly record struct ZipCentralEntryMetadata(
-        bool IsEncrypted, uint Crc32, ushort Method, uint? LocalHeaderOffset);
+        bool IsEncrypted, uint Crc32, long StoredLocalHeader);
 
     private sealed class ActualReadBudget
     {
