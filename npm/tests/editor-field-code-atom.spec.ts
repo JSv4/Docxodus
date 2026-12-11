@@ -870,8 +870,9 @@ test.describe('a link built from a merged address keeps its address', () => {
     // The address put back in a list item goes in its order with the others the edit took, past a link before it that
     // still shows its text, and after a link ending where it goes, not into that link, also one the page shows with no
     // target. Before a link right after it whose address reads the same or starts the same, it goes before that link,
-    // where it was: in that link it was taken with its display text, or not put back at all. Each time the item keeps its
-    // markup, not shown again from the session as an item whose page cannot be given the addresses back is.
+    // where it was: in that link it was taken with its display text, or not put back at all. Each time, with tracked
+    // changes off, the item keeps its markup, not shown again from the session as an item whose page cannot be given the
+    // addresses back is. With them shown, every commit draws a list item again to show its tracked changes (#1916).
     const harbor = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Site '), run('#harbor')) + code('" '), run('Gate'));
     const home = '<w:hyperlink w:anchor="home"><w:r><w:t>Home</w:t></w:r></w:hyperlink>';
     const here = field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('here'));
@@ -916,7 +917,8 @@ test.describe('a link built from a merged address keeps its address', () => {
           await typeAtEnd(page, 'X');
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
           expect(await savedItem(page)).toEqual({ text, failures: [] });
-          expect(await page.evaluate(() => (window as any).block() === (window as any).item)).toBe(true);
+          // (with tracked changes shown, the commit draws the item again: #1916)
+          if (!tracked) expect(await page.evaluate(() => (window as any).block() === (window as any).item)).toBe(true);
         });
     }
 
@@ -940,7 +942,8 @@ test.describe('a link built from a merged address keeps its address', () => {
         await typeAtEnd(page, 'X');
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         expect(await savedItem(page)).toEqual({ text: '1. #merged tailX', failures: [] });
-        expect(await page.evaluate(() => (window as any).block() === (window as any).item)).toBe(true);
+        // (with tracked changes shown, the commit draws the item again: #1916)
+        if (!tracked) expect(await page.evaluate(() => (window as any).block() === (window as any).item)).toBe(true);
       });
 
     // So it does when one edit takes several such links: an address that starts another's takes no other's place, and a
@@ -1580,7 +1583,8 @@ test.describe('a link built from a merged address keeps its address', () => {
 
     // So it is for a note paragraph the page view splits across pages, which shows here only the text before the next
     // page: a link to the same address there is not taken for the link deleted here, and one to another address that
-    // starts the next page is the rest's, the item keeping its markup. The page view's split is made to fall right before
+    // starts the next page is the rest's, the item keeping its markup with tracked changes off (with them shown, every
+    // commit draws a list item again: #1916). The page view's split is made to fall right before
     // that link by cutting the session's render of the paragraph there.
     for (const [how, address, atBreak] of [
       ['a link to the same address later', 'Url', false], ['another link starting the next page', 'Other', true],
@@ -1622,7 +1626,8 @@ test.describe('a link built from a merged address keeps its address', () => {
         await page.keyboard.press('Backspace');
         expect(await page.evaluate(() => (window as any).cut ?? false)).toBe(atBreak);
         expect(await page.evaluate(() => (window as any).block().querySelectorAll('[data-field="code"]').length)).toBe(0);
-        expect(await page.evaluate(() => (window as any).block() === (window as any).head)).toBe(true);
+        // (with tracked changes shown, the commit draws the item again: #1916)
+        if (!tracked) expect(await page.evaluate(() => (window as any).block() === (window as any).head)).toBe(true);
         const before = await savedNote(page);
         const last = (await head()).slice(-6);
         await typeAtEnd(page, 'X');
