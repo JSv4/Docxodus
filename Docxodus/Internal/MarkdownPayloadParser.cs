@@ -320,14 +320,14 @@ internal static class MarkdownPayloadParser
                             "DocxSession.InsertFootnote(anchor, offset, markdown) / InsertEndnote(...).");
                     }
                 }
-                int rb = text.IndexOf(']', i + 1);
+                int rb = LinkTextEnd(text, i + 1);
                 if (rb > 0 && rb + 1 < text.Length && text[rb + 1] == '(')
                 {
-                    int rp = text.IndexOf(')', rb + 2);
+                    int rp = LinkAddressEnd(text, rb + 2);
                     if (rp > 0)
                     {
                         FlushText();
-                        var linkText = text.Substring(i + 1, rb - i - 1);
+                        var linkText = Unescaped(text.Substring(i + 1, rb - i - 1));
                         var url = text.Substring(rb + 2, rp - rb - 2);
                         var hyperlink = new XElement(W.hyperlink,
                             new XAttribute(HrefAttr, url),
@@ -393,5 +393,96 @@ internal static class MarkdownPayloadParser
     {
         public EditErrorCode Code { get; }
         public MarkdownPayloadException(EditErrorCode code, string msg) : base(msg) => Code = code;
+    }
+
+    /// <summary>
+    /// Where the text of a link that starts at <paramref name="start"/> ends: at its first <c>]</c> that no backslash
+    /// escapes, as the editor and the projection escape one in a link's text (#1933). -1 when none follows.
+    /// </summary>
+    private static int LinkTextEnd(string text, int start)
+    {
+        for (int at = start; at < text.Length; at++)
+        {
+            if (text[at] == '\\')
+            {
+                at++;
+            }
+            else if (text[at] == ']')
+            {
+                return at;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> with each backslash escape read as the character it escapes: a backslash before ASCII
+    /// punctuation, as CommonMark reads one, so a path's own backslash before a letter (<c>C:\docs</c>) stays.
+    /// </summary>
+    private static string Unescaped(string text)
+    {
+        if (!text.Contains('\\'))
+        {
+            return text;
+        }
+
+        var sb = new StringBuilder(text.Length);
+        for (int at = 0; at < text.Length; at++)
+        {
+            bool escape = text[at] == '\\' && at + 1 < text.Length && AsciiPunctuation.Contains(text[at + 1]);
+            sb.Append(escape ? text[++at] : text[at]);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>The characters a backslash escapes in CommonMark: ASCII punctuation.</summary>
+    private const string AsciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+
+    private const string AddressMarkupStops = "\\[]*`~{<\n";
+
+    /// <summary>
+    /// Where the address of a link that starts at <paramref name="start"/> ends: at the first <c>)</c> that closes no
+    /// <c>(</c> of the address, so an address keeps each pair of brackets it holds, as in
+    /// <c>https://en.wikipedia.org/wiki/Foo_(bar)</c> (CommonMark reads a link's address the same way). Past its first
+    /// <c>)</c>, the address holds none of the subset's markup: no backslash-escaped character, no <c>[</c> or <c>]</c>
+    /// (another link), no <c>*</c>, <c>`</c>, <c>~</c>, <c>{</c> or <c>&lt;</c>, and no line break. When one comes before
+    /// the address is closed, the address ends at that first <c>)</c>, and what follows is the paragraph's. The
+    /// projection and the editor escape the brackets of text, so a <c>)</c> after a link to an address with an unpaired
+    /// <c>(</c> stays text, and no address takes the link or the emphasis after it. -1 when no <c>)</c> follows.
+    /// </summary>
+    private static int LinkAddressEnd(string text, int start)
+    {
+        int first = -1;
+        int depth = 0;
+        for (int at = start; at < text.Length; at++)
+        {
+            char c = text[at];
+            if (first >= 0 && AddressMarkupStops.Contains(c))
+            {
+                break;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                if (depth == 0)
+                {
+                    return at;
+                }
+
+                depth--;
+                if (first < 0)
+                {
+                    first = at;
+                }
+            }
+        }
+
+        return first >= 0 ? first : text.IndexOf(')', start);
     }
 }

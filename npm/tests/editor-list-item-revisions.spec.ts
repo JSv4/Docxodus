@@ -32,13 +32,13 @@ const heading = (text: string, level = 1) => `<w:p><w:pPr><w:pStyle w:val="Headi
 
 /** A numbered list continued past a nested item and a plain paragraph (`Third item` is "2."), a bulleted item holding a
  *  picture, the numbered list continued in a table cell ("3."), headings numbered through their styles ("1.", "2."), and
- *  a last plain paragraph. */
-function docx(): Uint8Array {
+ *  a last plain paragraph; then `extra`. */
+function docx(extra = ''): Uint8Array {
   const body = item('First item') + item('Nested item', 1, 1) + paragraph('Middle paragraph') + item('Third item')
     + item('Bullet item', 2).replace('</w:p>', `${picture}</w:p>`)
     + '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'
     + `<w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${item('Cell item')}</w:tc></w:tr></w:tbl>`
-    + heading('Alpha heading') + paragraph('Under alpha') + heading('Beta heading') + paragraph('Last paragraph');
+    + heading('Alpha heading') + paragraph('Under alpha') + heading('Beta heading') + paragraph('Last paragraph') + extra;
   const numbering = `<w:numbering xmlns:w="${W_NS}">`
     + `<w:abstractNum w:abstractNumId="0">${level(0, 'decimal', '%1.')}${level(1, 'lowerLetter', '%2)')}</w:abstractNum>`
     + `<w:abstractNum w:abstractNumId="1">${level(0, 'bullet', '•')}</w:abstractNum>`
@@ -70,8 +70,8 @@ function docx(): Uint8Array {
     { name: 'word/media/img.png', data: Buffer.from(PICTURE) }]);
 }
 
-/** Open the document, tracked changes shown inline when `tracked`, edits by `Reviewer`. */
-async function open(page: Page, tracked: boolean) {
+/** Open the document (with `extra` at its end), tracked changes shown inline when `tracked`, edits by `Reviewer`. */
+async function open(page: Page, tracked: boolean, extra = '') {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
   await page.evaluate(({ bytes, tracked }) => {
@@ -85,7 +85,7 @@ async function open(page: Page, tracked: boolean) {
     });
     w.block = (text: string) => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
       .find((block) => (block.textContent ?? '').includes(text));
-  }, { bytes: Array.from(docx()), tracked });
+  }, { bytes: Array.from(docx(extra)), tracked });
 }
 
 /** Click (a real mouse click) just after the last character of `text`, or `at` characters into it. */
@@ -230,3 +230,53 @@ test('control: without tracked changes, a list item edit is saved and the item i
   expect(await shown(page, 'Third it')).toEqual({ number: '2.', text: 'Third it', deleted: '', inserted: '' });
   expect(await saved(page, 'Third it')).toBe('Third it');
 });
+
+// { HYPERLINK "{ MERGEFIELD Url }" } showing Visit, in a numbered item: an edit that takes the link's text is committed at
+// once, as the browser makes it (the link's code markers go back where the session keeps its address), not on blur.
+const fieldChar = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const code = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+const field = (instruction: string, result: string) => fieldChar('begin') + instruction + fieldChar('separate') + result + fieldChar('end');
+const mergedLinkItem = item('Lead ').replace('</w:p>',
+  field(code(' HYPERLINK "') + field(code(' MERGEFIELD Url '), run('#merged')) + code('" '), run('Visit')) + run(' tail') + '</w:p>');
+
+test('a tracked deletion of a merge-built link\'s text in a list item shows as the edit commits, and after', async ({ page }) => {
+  await open(page, true, mergedLinkItem);
+  const number = (await shown(page, 'Lead')).number;
+  expect(number).toMatch(/^\d+\.$/);
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block('Lead');
+    block.focus();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = (node.textContent ?? '').indexOf('Visit');
+      if (at < 0) continue;
+      window.getSelection()!.setBaseAndExtent(node, at, node, at + 'Visit'.length);
+      return;
+    }
+  });
+  await page.keyboard.press('Backspace');
+  await expect.poll(() => shown(page, 'Lead').then((item) => item.deleted)).toBe('Visit');
+  // The item drawn again keeps the caret: typing goes on where the link's text was.
+  await page.keyboard.type('Q');
+  expect(await focusedText(page)).toContain('Lead ');
+  await clickIn(page, 'Last paragraph', 4);
+  expect(await shown(page, 'Lead')).toMatchObject({ number, deleted: 'Visit', inserted: 'Q' });
+  // Saved: Q inserted, and the whole link deleted, its merged address with its text.
+  expect(await page.evaluate(() => {
+    const w = window as any;
+    const session = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const id = Object.keys(session.project().anchorIndex).find((anchor: string) => session.raw.getXml(anchor).includes('Lead'))!;
+      const doc = new DOMParser().parseFromString(session.raw.getXml(id), 'application/xml');
+      const texts = (inside: string, name: string) => Array.from(doc.getElementsByTagNameNS(W, inside))
+        .flatMap((change) => Array.from(change.getElementsByTagNameNS(W, name), (t) => t.textContent)).join('');
+      const inInsertion = (t: Element) => { for (let at = t.parentElement; at; at = at.parentElement) if (at.localName === 'ins') return true; return false; };
+      return { kept: Array.from(doc.getElementsByTagNameNS(W, 't')).filter((t) => !inInsertion(t)).map((t) => t.textContent).join(''),
+        inserted: texts('ins', 't'), deleted: texts('del', 'delText') };
+    } finally {
+      session.close();
+    }
+  })).toEqual({ kept: 'Lead  tail', inserted: 'Q', deleted: '#mergedVisit' });
+});
+
