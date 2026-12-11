@@ -1095,6 +1095,58 @@ test.describe('a link built from a merged address keeps its address', () => {
       });
     }
 
+    // A refusal of part of a commit the engine made, as of a paste's link (#1911), is no refusal of the typing: the
+    // replacement still stops there and keeps the edit, and the host hears of the refusal once, after the stop. A flush
+    // the engine refuses, of the next paragraph's typing, still rolls the whole replacement back.
+    for (const refusing of ['part', 'flush'] as const) {
+      test(`a selection across paragraphs typed over ${refusing === 'part' ? 'stops and keeps the edit when its flush had a part refused'
+        : "rolls back when the next paragraph's flush is refused"}${suffix}`, async ({ page }) => {
+        await open(page, harbor, tracked, 'apart', ['Lead #harborGa'.length], undefined, { after: [`<w:p>${run('Next')}</w:p>`] });
+        await page.evaluate((refusing) => {
+          const w = window as any, block: HTMLElement = w.block(), editor = w.editor;
+          const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if ((n as Text).parentElement!.closest('a[href]:not([data-field])') && ['Ga', 'te'].includes((n as Text).data)) (n as Text).data = '';
+          }
+          const renderInto = editor.renderInto;
+          editor.renderInto = (id: string) => {
+            editor.renderInto = renderInto;
+            w.stubbed = true;
+            const rendered = renderInto.call(editor, id) as HTMLElement;
+            rendered.querySelector('[data-field="code"]')!.setAttribute('data-field-cached', '#elsewhere');
+            return rendered;
+          };
+          const commit = editor.commitTextChange;
+          editor.commitTextChange = function (this: any, el: HTMLElement, fullId: string) {
+            const error = { code: 'refused', message: 'The engine refused it.' };
+            if (refusing === 'flush' && el.textContent!.includes('Next')) {
+              w.refused = true;
+              this.reportEditFailure(error);
+              return { success: false, error };
+            }
+            const result = commit.call(this, el, fullId);
+            if (refusing === 'part' && result?.success && !w.refused) {
+              w.refused = true;
+              this.reportEditFailure(error);
+            }
+            return result;
+          };
+          block.focus();
+          const first = (b: HTMLElement) => document.createTreeWalker(b, NodeFilter.SHOW_TEXT).nextNode()!;
+          window.getSelection()!.setBaseAndExtent(first(block), 1, first(w.blocks()[1]), 2);
+        }, refusing);
+        await page.keyboard.press('X');
+        expect(await page.evaluate(() => [(window as any).stubbed, (window as any).refused])).toEqual([true, true]);
+        expect(await page.evaluate(() => {
+          const w = window as any;
+          return w.edits.map((edit: { anchorId: string }) => edit.anchorId === w.editor.anchorIdOf(w.block()));
+        })).toEqual(refusing === 'part' ? [true] : []);
+        expect((await savedParagraphs(page)).map(({ text }) => text.trim()))
+          .toEqual([refusing === 'part' ? 'Lead #harbor tail' : 'Lead #harborGate tail', 'Next']);
+        expect(await page.evaluate(() => (window as any).failures.map((f: { code?: string }) => f.code))).toEqual(['refused']);
+      });
+    }
+
     // Where the session gives no render of the paragraph that stopped alone, it is shown again with the rest of the page.
     // The next paragraph, which the page then holds in a new element, keeps its own link's address: a replacement stops
     // at the paragraph before it, and a format, which each paragraph takes in turn, still reaches it, on the page too.
