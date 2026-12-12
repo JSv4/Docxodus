@@ -1002,6 +1002,28 @@ public class PackageManifestTests
             inspection.Manifest.Entries.Single(entry => entry.Uri == document.Uri).RawBytesDigest);
     }
 
+    [Theory]
+    [InlineData(20u, 1u << 20)] // compressed size: the payload would run past the package's end
+    [InlineData(42u, 1u)] // local header offset: no local header there
+    public void PM045_StoredEntryWithNoLocatablePayload_IsReportedOnThatEntry(
+        uint centralField,
+        uint value)
+    {
+        var entries = MinimalEntries().ToList();
+        entries.Add(("word/data/payload.bin", Enumerable.Repeat((byte)0x5a, 64).ToArray()));
+        var package = RewriteCentralField(
+            BuildZip(entries, CompressionLevel.NoCompression, DefaultTimestamp),
+            "word/data/payload.bin", centralField, value);
+
+        var manifest = PackageManifestGenerator.Generate(package);
+
+        Assert.DoesNotContain(manifest.Findings, finding => finding.Code == "malformed_package");
+        Assert.Contains(manifest.Findings, finding =>
+            finding.Severity == VerificationFindingSeverity.Error
+            && finding.Location?.EntryUri == "/word/data/payload.bin");
+        Assert.Null(manifest.OrderedOpcContentDigest);
+    }
+
     private static readonly DateTimeOffset DefaultTimestamp =
         new(2024, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -1241,6 +1263,27 @@ public class PackageManifestTests
             position += 46 + nameLength + extraLength + commentLength;
         }
         return copy;
+    }
+
+    private static byte[] RewriteCentralField(byte[] bytes, string name, uint field, uint value)
+    {
+        var copy = bytes.ToArray();
+        var end = FindSignature(copy, 0x06054b50);
+        var position = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(
+            copy.AsSpan(end + 16, 4)));
+        while (BinaryPrimitives.ReadUInt32LittleEndian(copy.AsSpan(position, 4)) == 0x02014b50)
+        {
+            var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(copy.AsSpan(position + 28, 2));
+            if (Encoding.UTF8.GetString(copy, position + 46, nameLength) == name)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(copy.AsSpan(position + (int)field, 4), value);
+                return copy;
+            }
+            position += 46 + nameLength
+                + BinaryPrimitives.ReadUInt16LittleEndian(copy.AsSpan(position + 30, 2))
+                + BinaryPrimitives.ReadUInt16LittleEndian(copy.AsSpan(position + 32, 2));
+        }
+        throw new InvalidOperationException($"No central-directory record for {name}.");
     }
 
     private static int FindSignature(byte[] bytes, uint signature)
