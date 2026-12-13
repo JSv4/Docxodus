@@ -2594,7 +2594,6 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
   return range;
 }
 
-/** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
 /** How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it. A picture takes no
  *  place in the text, so that offset alone does not tell which side of one the caret is on. */
 function picturesBefore(block: HTMLElement, caret: Range): number {
@@ -2611,6 +2610,7 @@ function placeCaretPast(block: HTMLElement, at: number, pictures = 0): void {
     Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + 1);
 }
 
+/** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
 function selectRange(el: HTMLElement, start: number, length: number): void {
   const sel = typeof window !== "undefined" ? window.getSelection() : null;
   if (!sel || !el.isConnected) return;
