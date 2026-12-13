@@ -686,6 +686,14 @@ function keepsTrailingSpace(block: HTMLElement): boolean {
   return /\u00a0$/.test(text) && block.dataset.typedTrailingSpace === "1";
 }
 
+/** `text` without the copies of `unit` it ends with. A scan, not a regular expression: one anchored only at the end tries
+ *  again from every start, which takes long on text holding many copies. */
+function trimTrailing(text: string, unit: string): string {
+  let end = text.length;
+  while (end >= unit.length && text.startsWith(unit, end - unit.length)) end -= unit.length;
+  return text.slice(0, end);
+}
+
 /** Record whether the last input left a typed space at the end of the block \u2014 see
  *  {@link keepsTrailingSpace}. */
 function noteTypedSpace(block: HTMLElement, event: Event): void {
@@ -5440,11 +5448,11 @@ export class DocxEditor {
       const breaksOnly = /^\n+$/.test(typedText);
       if (!pictured && !besideShownDeletion && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
         // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step.
-        const breaks = typedText.match(/\n+$/)?.[0] ?? "";
+        const breaks = typedText.slice(trimTrailing(typedText, "\n").length);
         const bridge = this.exports.DocxSessionBridge;
         const tx = breaks && undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
         let whole = this.parseEdit(
-          bridge.ReplaceText(this.handle, fullId, serializeInlineMarkdown(el).replace(/(?: {2}\n)+$/, "")),
+          bridge.ReplaceText(this.handle, fullId, trimTrailing(serializeInlineMarkdown(el), "  \n")),
           { expectRejection: true },
         );
         const held = whole.success && breaks ? this.sessionTextOf(whole.modified?.[0]?.id ?? fullId) : null;
