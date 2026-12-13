@@ -260,7 +260,7 @@ const budgetsKiB = {
   // The caret kept after a format with a collapsed caret, on its side of a picture and after the spaces a paragraph
   // ends with (#1927), adds 195/179/187 gzip bytes over that: 177.254/177.267/156.077 KiB. Raised the same way.
   // Tab before content that holds no caret, the breaks at the end of an empty paragraph's text, ArrowUp/ArrowDown between
-  // paragraphs and a click on a list item's number (#1928) add 697/719/720 gzip bytes over that: 177.935/177.969/156.780
+  // paragraphs and a click on a list item's number (#1928) add 702/724/726 gzip bytes over that: 177.939/177.974/156.786
   // KiB. Raised the same way.
   'embed.bundle.js': 178.0,
   // Floating-picture height measurement brings this bundle just above 138 KiB.

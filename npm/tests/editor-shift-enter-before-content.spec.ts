@@ -592,6 +592,40 @@ test('control: ArrowDown at the end of a paragraph ending in text after a field 
   expect(await savedTexts(page)).toEqual(['Pennant ⟦⟦blue⟧flag⟧ ahead', 'Other paragraphz']);
 });
 
+// In page view, a paragraph split across pages goes on in a fragment of its own on the next page, which is no block:
+// ArrowDown at the end of its first part, or ArrowUp into it from the paragraph after it, leaves the step to the browser
+// rather than skip that fragment (a review of the fix). Control: an ordinary paragraph is still left.
+const splitAcrossPages = `<w:p>${run('Alpha')}<w:r><w:br w:type="page"/></w:r>${run('Omega')}</w:p>`;
+test('in page view, ArrowDown at the end of the first part of a split paragraph does not skip its second part', async ({ page }) => {
+  await open(page, splitAcrossPages, 'Alpha', false, true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[1]).toBe('Other paragraph');
+});
+
+test('in page view, ArrowUp at the start of the paragraph after a split one does not skip the split one\'s second part', async ({ page }) => {
+  await open(page, splitAcrossPages, 'Alpha', false, true);
+  await page.evaluate(() => {
+    const block = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .find((candidate) => (candidate.textContent ?? '').includes('Other paragraph'))!;
+    block.focus();
+    window.getSelection()!.collapse(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode(), 0);
+  });
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[0].split('|')[0]).toBe('Alpha');
+});
+
+test('control: in page view, ArrowDown at the end of an ordinary paragraph moves into the next paragraph', async ({ page }) => {
+  await open(page, `<w:p>${run('Alpha Omega')}</w:p>`, 'Alpha Omega', false, true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  const [first, second] = await savedTexts(page);
+  expect(first).toBe('Alpha Omega');
+  expect(second.replace('z', '')).toBe('Other paragraph');
+  expect(second).toContain('z');
+});
+
 // Bold that an empty paragraph's mark gives the text typed into it stays on it, and the break at its end is kept too.
 test('typing and Shift+Enter in an empty paragraph whose mark is bold save the bold text and its line break', async ({ page }) => {
   await open(page, '<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr></w:p>', '');

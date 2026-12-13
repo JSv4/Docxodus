@@ -6215,7 +6215,9 @@ export class DocxEditor {
     let at = story.indexOf(el) + (down ? 1 : -1);
     while (story[at] && scope(story[at]) !== scope(el)) at += down ? 1 : -1;
     const target = story[at];
-    if (!target || target.closest("table")) return false;
+    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block (`spansPages`):
+    // at that edge the browser's own step stands, rather than one that skips the fragment.
+    if (!target || target.closest("table") || this.spansPages(down ? el : target)) return false;
     ev.preventDefault();
     // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there.
     const from = { node: sel.focusNode, offset: sel.focusOffset };
