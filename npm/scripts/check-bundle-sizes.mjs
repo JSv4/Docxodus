@@ -260,7 +260,7 @@ const budgetsKiB = {
   // The caret kept after a format with a collapsed caret, on its side of a picture and after the spaces a paragraph
   // ends with (#1927), adds 195/179/187 gzip bytes over that: 177.254/177.267/156.077 KiB. Raised the same way.
   // Tab before content that holds no caret, the breaks at the end of an empty paragraph's text, ArrowUp/ArrowDown between
-  // paragraphs and a click on a list item's number (#1928) add 641/662/651 gzip bytes over that: 177.880/177.913/156.713
+  // paragraphs and a click on a list item's number (#1928) add 685/704/692 gzip bytes over that: 177.923/177.954/156.753
   // KiB. Raised the same way.
   'embed.bundle.js': 178.0,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
@@ -302,7 +302,7 @@ const budgetsKiB = {
   // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926, above).
   // The caret after a format (#1927, above).
   // The typing and caret follow-ups (#1928, above).
-  'embed.iife.js': 178.0,
+  'embed.iife.js': 178.1,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -329,7 +329,7 @@ const budgetsKiB = {
   // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926): see the embed budget.
   // The caret after a format (#1927): see the embed budget.
   // The typing and caret follow-ups (#1928): see the embed budget.
-  'editor.bundle.js': 156.8,
+  'editor.bundle.js': 156.9,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

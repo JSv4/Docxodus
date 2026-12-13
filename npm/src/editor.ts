@@ -2526,10 +2526,22 @@ function caretOnEdgeLine(block: HTMLElement, down: boolean): boolean {
   if (text.endsWith("\n") && caret === text.length) return down;
   if (down && text.endsWith("\n")) return false;
   const at = down ? (caret > 0 && text[caret - 1] !== "\n" ? caret - 1 : caret) : Math.min(caret, text.length - 1);
-  const box = (offset: number) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? null;
+  const box = (offset: number) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, down);
   const [mine, edge] = [box(at), box(down ? text.length - 1 : 0)];
   if (!mine || !edge) return false;
   return Math.min(mine.bottom, edge.bottom) - Math.max(mine.top, edge.top) > Math.min(mine.height, edge.height) / 2;
+}
+
+/** The box of the field shown as one atom whose counted text holds content `offset` of `block`, on the line its text
+ *  ends on (`last`) or starts on. The range helpers map every offset inside such a field to one of its edges, so the
+ *  one-character range at its last character has no box of its own. */
+function fieldBox(block: HTMLElement, offset: number, last: boolean): DOMRect | null {
+  const field = liveFields(block).find((candidate) => {
+    const at = elementOffset(block, candidate);
+    return offset >= at && offset < at + stripBidi(fieldText(candidate)).length;
+  });
+  const boxes = field?.getClientRects();
+  return boxes?.length ? boxes[last ? boxes.length - 1 : 0] : null;
 }
 
 /** True when carets at `a` and `b` sit on the same line (their boxes overlap vertically). */

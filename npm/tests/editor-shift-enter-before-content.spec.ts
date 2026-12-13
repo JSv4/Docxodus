@@ -546,6 +546,52 @@ for (const [after, expected] of [['', 'abc|'], ['def', 'abc|def']]) {
   });
 }
 
+// A space typed on the line after that break does not save the break twice (a review of the fix).
+test('typing, Shift+Enter and a space in an empty paragraph save one line break', async ({ page }) => {
+  await open(page, '<w:p/>', '');
+  await page.keyboard.type('abc');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type(' ');
+  const { text, failures } = await saved(page);
+  expect(text.startsWith('abc|')).toBe(true);
+  expect(text.split('|').length - 1).toBe(1);
+  expect(failures).toBe(0);
+});
+
+// ArrowDown at the end of a paragraph that ends with a field shown as one atom moves into the next paragraph too: the
+// line is read from the field's box, as the last character, inside it, has none of its own (a review of the fix).
+// Controls: ArrowUp at the start of one that starts with it, and a paragraph that ends in text.
+test('ArrowDown at the end of a paragraph ending in a field atom moves into the next paragraph', async ({ page }) => {
+  await open(page, `<w:p>${pennant}${ifField('flag')}</w:p>`, 'Pennant ');
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  const [first, second] = await savedTexts(page);
+  expect(first).toBe('Pennant ⟦⟦blue⟧flag⟧');
+  expect(second.replace('z', '')).toBe('Other paragraph');
+  expect(second).toContain('z');
+});
+
+test('control: ArrowUp at the start of a paragraph starting with a field atom moves into the paragraph above', async ({ page }) => {
+  await open(page, `<w:p>${run('Above it all')}</w:p><w:p>${ifField('flag')}${run(' after')}</w:p>`, 'Above it all');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('z');
+  const [first, second] = await savedTexts(page);
+  expect(first.replace('z', '')).toBe('Above it all');
+  expect(first).toContain('z');
+  expect(second).toBe('⟦⟦blue⟧flag⟧ after');
+});
+
+test('control: ArrowDown at the end of a paragraph ending in text after a field atom moves into the next paragraph', async ({ page }) => {
+  await open(page, `<w:p>${pennant}${ifField('flag')}${run(' ahead')}</w:p>`, 'Pennant ');
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect(await savedTexts(page)).toEqual(['Pennant ⟦⟦blue⟧flag⟧ ahead', 'Other paragraphz']);
+});
+
 // Bold that an empty paragraph's mark gives the text typed into it stays on it, and the break at its end is kept too.
 test('typing and Shift+Enter in an empty paragraph whose mark is bold save the bold text and its line break', async ({ page }) => {
   await open(page, '<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr></w:p>', '');
