@@ -5884,13 +5884,16 @@ export class DocxEditor {
 
   /** Whether `block` is the first part of a paragraph the page view splits across pages whose later part holds text: the
    *  session holds more of the paragraph's text than the block showed when it was last drawn or committed (text typed
-   *  since is not the session's yet), or cannot say. A paragraph holding only a page break is split too, with nothing
-   *  after it, and one whose picture the page placed outside it is not split. */
+   *  since is not the session's yet), or cannot say. A field counts what it shows there, not all the text it counts,
+   *  as one whose result runs over the break shows the rest on the next page. A paragraph holding only a page break is
+   *  split too, with nothing after it, and one whose picture the page placed outside it is not split. */
   private continuesOnNextPage(block: HTMLElement): boolean {
     if (block.dataset.docxSplitParagraph !== "true") return false;
     const id = this.anchorIdOf(block);
     const held = id ? this.sessionTextOf(id) : null;
-    return held === null || held.trim().length > (committedTexts.get(block) ?? blockContentText(block)).trim().length;
+    const unshown = liveFields(block).reduce((sum, field) => sum + Math.max(0, stripBidi(fieldText(field)).length - stripBidi(field.textContent ?? "").length), 0);
+    return held === null
+      || held.trim().length > (committedTexts.get(block) ?? blockContentText(block)).trim().length - unshown;
   }
 
   /** A block the page laid out beyond itself (see `spansPages`) is remounted, not replaced alone. */

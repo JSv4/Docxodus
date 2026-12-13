@@ -266,8 +266,8 @@ const budgetsKiB = {
   // 177.991/178.008/156.829 KiB. IIFE and the editor still hold with 0.05 KiB to spare; this gate is raised the same
   // way.
   // A review of the late changes to #1927 and #1928 (a leading picture's side after a format, the caret's line in a
-  // field over two lines, only split paragraphs with text kept from ArrowUp/Down) adds 129/102/126 gzip bytes over that:
-  // 178.117/178.107/156.952 KiB. Raised the same way.
+  // field over two lines, only split paragraphs with text kept from ArrowUp/Down) adds 154/123/152 gzip bytes over that:
+  // 178.142/178.128/156.978 KiB. Raised the same way.
   'embed.bundle.js': 178.2,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.

@@ -668,6 +668,25 @@ test('in page view, ArrowUp at the start of the paragraph after a page-break par
   expect(texts.slice(0, 2).join('')).toContain('z');
 });
 
+// A field shown as one atom whose result runs over the page break counts all of its text in the first part, though the
+// rest shows on the next page: the second part is not skipped either (a review of the follow-up).
+test('in page view, ArrowDown at the end of the first part of a split paragraph whose field runs over the break does not skip its second part', async ({ page }) => {
+  await open(page, `<w:p>${run('Lead ')}${fldChar('begin')}${code(' IF ')}${fldChar('begin')}${code(' MERGEFIELD Pennant ')}`
+    + `${fldChar('separate')}${run('blue')}${fldChar('end')}${code(' = "none" "" "flag" ')}${fldChar('separate')}${run('Alpha')}`
+    + `<w:r><w:br w:type="page"/></w:r>${run('Omega')}${fldChar('end')}</w:p>`, 'Lead ', false, true);
+  await page.evaluate(() => {
+    const block = document.activeElement as HTMLElement;
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[1]).toBe('Other paragraph');
+});
+
 // Text typed at the end of a split paragraph's first part, not yet committed, does not hide its second part.
 test('in page view, ArrowDown after typing at the end of the first part of a split paragraph does not skip its second part', async ({ page }) => {
   await open(page, `<w:p>${run('Alpha')}<w:r><w:br w:type="page"/></w:r>${run('Om')}</w:p>`, 'Alpha', false, true);
