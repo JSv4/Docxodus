@@ -17,8 +17,9 @@ const ifField = (shown: string) => fldChar('begin') + code(' IF ') + fldChar('be
 /** `{ MERGEFIELD Pennant }` showing `shown`: a field whose result is ordinary text, no atom. */
 const mergeField = (shown: string) => fldChar('begin') + code(' MERGEFIELD Pennant ') + fldChar('separate') + run(shown) + fldChar('end');
 
-/** A package whose body is `paragraph` then `Other paragraph`, with one footnote (id 1) and one comment (id 5). */
-function docx(paragraph: string): Uint8Array {
+/** A package whose body is `paragraph` then `Other paragraph`, with one footnote (id 1) and one comment (id 5); and, when
+ *  `header` is given, a header of three paragraphs whose middle one is an item of a numbered list holding `header`. */
+function docx(paragraph: string, header = ''): Uint8Array {
   const type = (part: string, kind: string) =>
     `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>`;
   const rel = (id: string, kind: string, target: string) => `<Relationship Id="${id}" Type="${R_NS}/${kind}" Target="${target}"/>`;
@@ -26,12 +27,15 @@ function docx(paragraph: string): Uint8Array {
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
       + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
       + '<Default Extension="xml" ContentType="application/xml"/>'
-      + type('document', 'document.main') + type('footnotes', 'footnotes') + type('comments', 'comments') + '</Types>',
+      + type('document', 'document.main') + type('footnotes', 'footnotes') + type('comments', 'comments')
+      + (header ? type('header1', 'header') + type('numbering', 'numbering') : '') + '</Types>',
     '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rDoc', 'officeDocument', 'word/document.xml')}</Relationships>`,
     'word/_rels/document.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-      + rel('rNotes', 'footnotes', 'footnotes.xml') + rel('rComments', 'comments', 'comments.xml') + '</Relationships>',
+      + rel('rNotes', 'footnotes', 'footnotes.xml') + rel('rComments', 'comments', 'comments.xml')
+      + (header ? rel('rHeader', 'header', 'header1.xml') + rel('rNumbering', 'numbering', 'numbering.xml') : '') + '</Relationships>',
     'word/document.xml': `<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:body>${paragraph}`
-      + `<w:p>${run('Other paragraph')}</w:p><w:sectPr/></w:body></w:document>`,
+      + `<w:p>${run('Other paragraph')}</w:p>${header ? '<w:sectPr><w:headerReference w:type="default" r:id="rHeader"/></w:sectPr>' : '<w:sectPr/>'}`
+      + '</w:body></w:document>',
     'word/footnotes.xml': `<w:footnotes xmlns:w="${W_NS}">`
       + '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
       + '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
@@ -39,24 +43,35 @@ function docx(paragraph: string): Uint8Array {
     'word/comments.xml': `<w:comments xmlns:w="${W_NS}"><w:comment w:id="5" w:author="Ann" w:date="2026-01-01T00:00:00Z">`
       + `<w:p>${run('A remark')}</w:p></w:comment></w:comments>`,
   };
+  if (header) {
+    parts['word/header1.xml'] = `<w:hdr xmlns:w="${W_NS}"><w:p>${run('First header line')}</w:p>`
+      + `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${header}</w:p>`
+      + `<w:p>${run('Last header line')}</w:p></w:hdr>`;
+    parts['word/numbering.xml'] = `<w:numbering xmlns:w="${W_NS}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">`
+      + '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>'
+      + '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>';
+  }
   return storedZip(Object.entries(parts).map(([name, value]) => ({ name, data: xml(value) })));
 }
 
 /** Open `paragraph` in the editor (tracked changes shown inline when `tracked`) with the caret just after `after`, or at
- *  the paragraph's start when `after` is empty. */
-async function open(page: Page, paragraph: string, after: string, tracked = false, paginated = false) {
+ *  the paragraph's start when `after` is empty. With `header` (see `docx`), the header is shown for editing and the caret
+ *  goes into its paragraph holding `after`. */
+async function open(page: Page, paragraph: string, after: string, tracked = false, paginated = false, header = '') {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  await page.evaluate(({ bytes, after, tracked, paginated }) => {
+  await page.evaluate(({ bytes, after, tracked, paginated, header }) => {
     const w = window as any;
     const container = document.createElement('div');
     document.body.appendChild(container);
     w.failures = [];
     w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus, {
-      ...(tracked ? { trackedChanges: 1 } : {}), ...(paginated ? { paginated: true } : {}),
+      ...(tracked ? { trackedChanges: 1 } : {}), ...(paginated ? { paginated: true } : {}), ...(header ? { headerFooter: true } : {}),
       onEditFailed: (failure: unknown) => w.failures.push(failure),
     });
-    const block = container.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]')!;
+    const block = header
+      ? Array.from(container.querySelectorAll<HTMLElement>('[data-hf-anchor]')).find((el) => (el.textContent ?? '').includes(after))!
+      : container.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]')!;
     w.block = block;
     block.focus();
     const range = document.createRange();
@@ -72,7 +87,7 @@ async function open(page: Page, paragraph: string, after: string, tracked = fals
     }
     window.getSelection()!.removeAllRanges();
     window.getSelection()!.addRange(range);
-  }, { bytes: Array.from(docx(paragraph)), after, tracked, paginated });
+  }, { bytes: Array.from(docx(paragraph, header)), after, tracked, paginated, header: !!header });
 }
 
 /** Blur, then read the saved first paragraph: its text with `|` for each w:br, `⟦ ⟧` around each field (its code left
@@ -397,4 +412,100 @@ test('text an IME is still composing in front of the mark as the paragraph is le
   await composeAtCaret(page, '仮名', false);
   const result = await saved(page);
   expect({ ...result, text: result.text.replace('-[Gone]', '') }).toEqual({ text: '|仮名', directionMark: false, failures: 0 });
+});
+
+/** Blur, then read each saved paragraph's text of `story` (`body`, or `hdr1` for the header) as `saved` reads the first's,
+ *  with `→` for each w:tab, flagged when its XML holds a direction mark. */
+async function savedTexts(page: Page, story = 'body') {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  return page.evaluate((story) => {
+    const w = window as any;
+    const session = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      return Object.keys(session.project().anchorIndex).filter((anchor) => new RegExp(`^(p|li):${story}:`).test(anchor)).map((id) => {
+        const raw: string = session.raw.getXml(id);
+        const text = Array.from(new DOMParser().parseFromString(raw, 'application/xml').getElementsByTagNameNS(W, '*'))
+          .map((el) => {
+            const type = el.getAttributeNS(W, 'fldCharType');
+            return el.localName === 't' ? el.textContent
+              : el.localName === 'delText' ? `-[${el.textContent}]`
+              : el.localName === 'tab' && el.parentElement?.localName === 'r' ? '→'
+              : el.localName === 'br' ? '|'
+              : el.localName === 'fldChar' ? (type === 'begin' ? '⟦' : type === 'end' ? '⟧' : '') : '';
+          }).join('');
+        return /[‎‏]/.test(raw) ? `${text} (direction mark)` : text;
+      });
+    } finally {
+      session.close();
+    }
+  }, story);
+}
+
+// Issue #1926: Enter just before a tracked deletion shown inline starts a paragraph whose text starts with the deletion.
+// Word puts the caret before the deletion, and so does the editor: text typed next is saved before the deleted text. The
+// caret went to the end of a paragraph showing nothing else, and after the deletion in one with text after it; a link
+// that starts with the deletion is looked into. Controls: before text that is not deleted, in a link or not.
+const link = (content: string) => `<w:hyperlink w:anchor="Target">${content}</w:hyperlink>`;
+const enterRows = [
+  { name: 'before a tracked deletion at the end', paragraph: keepThis, second: 'z-[ tail]' },
+  { name: 'before a tracked deletion with text after it', paragraph: run('Keep this') + deleted(1, ' old') + run(' rest'), second: 'z-[ old] rest' },
+  { name: 'before a link that starts with a tracked deletion', paragraph: run('Keep this') + link(deleted(1, ' old') + run(' rest')), second: 'z-[ old] rest' },
+  { name: 'control: before text that is not deleted', paragraph: run('Keep this tail'), second: 'z tail' },
+  { name: 'control: before a link that starts with text', paragraph: run('Keep this') + link(run(' rest')), second: 'z rest' },
+];
+for (const row of enterRows) {
+  for (const paginated of [false, true]) {
+    test(`${paginated ? 'in page view, ' : ''}Enter ${row.name}, then typing, saves the text at the new paragraph's start`, async ({ page }) => {
+      await open(page, `<w:p>${row.paragraph}</w:p>`, 'Keep this', true, paginated);
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('z');
+      expect(await savedTexts(page)).toEqual(['Keep this', row.second, 'Other paragraph']);
+      expect(await page.evaluate(() => (window as any).failures.length)).toBe(0);
+    });
+  }
+}
+
+// In a header's list item too. Enter there draws the whole header again, as a list's numbers may move on, and that put
+// the caret at the end of the header's last paragraph, before a deletion or not: it goes to the new item's start. Control:
+// in a header paragraph that is no list item, which is not drawn again.
+const headerRows = [
+  { name: 'list item just before a tracked deletion', after: 'Keep this', item: run('Keep this') + deleted(1, ' old') + run(' rest'),
+    expected: ['First header line', 'Keep this', 'z-[ old] rest', 'Last header line'] },
+  { name: 'list item before text that is not deleted', after: 'Keep this', item: run('Keep this tail'),
+    expected: ['First header line', 'Keep this', 'z tail', 'Last header line'] },
+  { name: 'paragraph that is no list item (control)', after: 'First', item: run('Keep this tail'),
+    expected: ['First', 'z header line', 'Keep this tail', 'Last header line'] },
+];
+for (const row of headerRows) {
+  test(`Enter in a header's ${row.name}, then typing, saves the text at the new paragraph's start`, async ({ page }) => {
+    await open(page, `<w:p>${run('Body text')}</w:p>`, row.after, true, false, row.item);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('z');
+    expect(await savedTexts(page, 'hdr1')).toEqual(row.expected);
+    expect(await page.evaluate(() => (window as any).failures.length)).toBe(0);
+  });
+}
+
+// Controls: the session moves the deletion into the new paragraph whichever side of it the caret was on, so after Enter
+// just after the deletion (at the start of the text after it, or at the paragraph's end after End) text typed next stays
+// after the deleted text.
+test('Enter just after a tracked deletion with text after it, then typing, saves the text after the deleted text', async ({ page }) => {
+  await open(page, `<w:p>${run('Keep this')}${deleted(1, ' old')}${run('Rest')}</w:p>`, '', true);
+  await page.evaluate(() => {
+    const walker = document.createTreeWalker((window as any).block, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode())
+      if ((node.textContent ?? '').startsWith('Rest')) return window.getSelection()!.collapse(node, 0);
+  });
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('z');
+  expect(await savedTexts(page)).toEqual(['Keep this', '-[ old]zRest', 'Other paragraph']);
+});
+
+test('End and Enter on a paragraph ending in a tracked deletion, then typing, save the text after the deleted text', async ({ page }) => {
+  await open(page, `<w:p>${keepThis}</w:p>`, 'Keep', true);
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('z');
+  expect(await savedTexts(page)).toEqual(['Keep this', '-[ tail]z', 'Other paragraph']);
 });

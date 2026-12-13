@@ -231,6 +231,31 @@ test('control: without tracked changes, a list item edit is saved and the item i
   expect(await saved(page, 'Third it')).toBe('Third it');
 });
 
+// Issue #1926: as in a paragraph, Enter in a list item just before a tracked deletion puts the caret before the deletion in
+// the new item, so text typed next is saved before the deleted text.
+test('Enter in a list item just before a tracked deletion, then typing, saves the text before the deleted text', async ({ page }) => {
+  await open(page, true, item('Keep this').replace('</w:p>', '<w:del w:id="91" w:author="Counsel A" w:date="2026-05-01T09:00:00Z">'
+    + '<w:r><w:delText xml:space="preserve"> tail</w:delText></w:r></w:del></w:p>'));
+  await clickIn(page, 'Keep this');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('z');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // (`saved` reads an insertion followed by a deletion as one insertion, so the order is read from the item's XML.)
+  const xml = await page.evaluate(() => {
+    const w = window as any;
+    const session = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(session.project().anchorIndex).map((id) => session.raw.getXml(id) as string)
+        .find((item) => item.includes('> tail</w:delText>')) ?? '';
+    } finally {
+      session.close();
+    }
+  });
+  expect(xml).toMatch(/<w:ins\b[^>]*>\s*<w:r\b[^>]*>\s*<w:t\b[^>]*>z<\/w:t>[\s\S]*<w:delText\b[^>]*> tail<\/w:delText>/);
+  expect(xml).not.toMatch(/[\u200e\u200f]/);
+  expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+});
+
 // { HYPERLINK "{ MERGEFIELD Url }" } showing Visit, in a numbered item: an edit that takes the link's text is committed at
 // once, as the browser makes it (the link's code markers go back where the session keeps its address), not on blur.
 const fieldChar = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;

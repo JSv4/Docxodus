@@ -1064,22 +1064,35 @@ function restoreCaretHolder(block: HTMLElement, ev: InputEvent): void {
       return;
     }
   }
+  holdCaretBeforeIsland(block, selection, node, offset);
+}
+
+/** The first node of `block` after (`node`, `offset`), past text that holds nothing but direction marks, or null. A link
+ *  is looked into: what comes next is what it starts with, such as a tracked deletion (issue #1926). */
+function nodeAfter(block: HTMLElement, node: Node, offset: number): Node | null {
   const tail = block.ownerDocument.createRange();
   tail.selectNodeContents(block);
   tail.setStart(node, offset);
-  // What follows the break: nothing editable before an island.
-  const next = (() => {
-    const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ALL);
-    for (let n: Node | null = walker.nextNode(); n; n = walker.nextNode()) {
-      if (!tail.intersectsNode(n) || n.contains(node)) continue;
-      if (n.nodeType === 3 && !stripBidi((n as Text).data.slice(n === tail.startContainer ? tail.startOffset : 0))) continue;
-      return n;
-    }
-    return null;
-  })();
+  const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ALL);
+  for (let n: Node | null = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!tail.intersectsNode(n) || n.contains(node)) continue;
+    if (n.nodeType === 3 && !stripBidi((n as Text).data.slice(n === tail.startContainer ? tail.startOffset : 0))) continue;
+    if (n.nodeName === "A" && n.firstChild) continue;
+    return n;
+  }
+  return null;
+}
+
+/** Put the caret at (`node`, `offset`) of `block` in a direction mark that holds it there, when what comes next is
+ *  content that holds no place for the caret (a field atom, a shown deletion, a note or comment mark), with nothing
+ *  editable before it. Chromium would put a caret right there elsewhere, and text typed next would land on the line
+ *  before a break, or after the deletion (issues #1912, #1914, #1926). Returns whether it did. */
+function holdCaretBeforeIsland(block: HTMLElement, selection: Selection, node: Node, offset: number): boolean {
+  // What follows: nothing editable before an island.
+  const next = nodeAfter(block, node, offset);
   const island = next?.nodeType === 1 ? next as Element : next?.parentElement ?? null;
-  if (!island?.closest('[contenteditable="false"]') || !block.contains(island)) return;
-  if (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset))) return;
+  if (!island?.closest('[contenteditable="false"]') || !block.contains(island)) return false;
+  if (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset))) return false;
   const rtl = block.ownerDocument.defaultView!.getComputedStyle(node.nodeType === 1 ? node as Element : node.parentElement!).direction === "rtl";
   const mark = rtl ? "\u200F" : "\u200E";
   const holder = block.ownerDocument.createTextNode(mark);
@@ -1087,6 +1100,7 @@ function restoreCaretHolder(block: HTMLElement, ev: InputEvent): void {
   if (node.nodeType === 3) (node as Text).splitText(offset).before(holder);
   else node.insertBefore(holder, node.childNodes[offset] ?? null);
   selection.collapse(holder, 1);
+  return true;
 }
 
 /** Let the browser choose visual direction (including bidi), then cross a tab's empty layout
@@ -2502,6 +2516,36 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
   range.collapse(true);
   sel.removeAllRanges();
   sel.addRange(range);
+}
+
+/** Whether the collapsed caret in `block` is right before a tracked deletion shown inline, with no text between. */
+function caretBeforeDeletion(block: HTMLElement): boolean {
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return false;
+  const { startContainer: node, startOffset: offset } = selection.getRangeAt(0);
+  if (!block.contains(node) || (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset)))) return false;
+  const next = nodeAfter(block, node, offset);
+  return !!(next?.nodeType === 1 ? next as Element : next?.parentElement)?.closest(RENDERED_TEXT_DELETION_SELECTOR);
+}
+
+/**
+ * Place the caret at the start of `block`'s text before the tracked deletion it starts with, as Word does after Enter
+ * just before the deletion (issue #1926): offset 0 alone does not tell that side from the other, and in a block whose
+ * text is all deleted it named the block's end. A list item's number stays before it. Where something that takes no
+ * place in the text comes first (a picture, a field that shows nothing), or the deletion is inside an insertion, whose
+ * start the session cannot put text before, the caret goes to offset 0 as before.
+ */
+function placeCaretAtStart(block: HTMLElement): void {
+  const deletion = block.querySelector(RENDERED_TEXT_DELETION_SELECTOR);
+  const parent = deletion?.parentNode;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  const before = (other: Element) => !!(other.compareDocumentPosition(deletion!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (!deletion || !parent || !selection || !block.isConnected || deletion.closest("ins")
+    || contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, deletion)) !== 0
+    || livePictures(block).some(before) || liveFields(block).some(before)) return placeCaretAtOffset(block, 0);
+  block.focus();
+  if (!holdCaretBeforeIsland(block, selection, parent, Array.prototype.indexOf.call(parent.childNodes, deletion)))
+    placeCaretAtOffset(block, 0);
 }
 
 // ─── M5: formatting controls ────────────────────────────────────────────────
@@ -4846,6 +4890,9 @@ export class DocxEditor {
   private splitAtCaret(el: HTMLElement): void {
     if (this.refusesText(el)) return;
     const rawOffset = caretOffsetIn(el);
+    // The session moves a tracked deletion at the split into the new paragraph, whichever side of it the caret was on:
+    // the caret goes back to that side (issue #1926).
+    const beforeDeletion = caretBeforeDeletion(el);
     const unid = el.getAttribute("data-anchor");
     if (rawOffset == null || !unid) return;
     let fullId = this.anchorIdOf(el);
@@ -4870,7 +4917,12 @@ export class DocxEditor {
     // document re-render so numbering continues / border <div>s regroup correctly. An in-place node
     // swap would leave the new paragraph inside the old border div (the rule's line under its text).
     if (this.affectsList(res) || wrappedInBorder || this.spansPages(el)) {
+      // A header or footer is drawn again whole, which leaves the caret at its end: the new paragraph is found there.
+      const band = this.region?.bandOf(el);
       this.refreshAfter(el, idx + 1, false);
+      const created = band ? band.querySelector<HTMLElement>(`[data-hf-anchor="${second.id}"]`) : this.activeBlock;
+      if (created && beforeDeletion) placeCaretAtStart(created);
+      else if (created && band) placeCaretAtOffset(created, 0);
       this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
       return;
     }
@@ -4894,7 +4946,8 @@ export class DocxEditor {
     this.wireBlock(firstEl);
     this.wireBlock(secondEl);
     if (inBand) this.region!.afterStoryEdit(secondEl);
-    placeCaretAtOffset(secondEl, 0);
+    if (beforeDeletion) placeCaretAtStart(secondEl);
+    else placeCaretAtOffset(secondEl, 0);
     this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
   }
 
