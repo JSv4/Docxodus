@@ -377,11 +377,13 @@ internal static class PackageMerge
                     continue; // Dangling source reference — nothing to import (the caller's repair pass owns refs)
 
                 var normalizedFrom = NormalizeAbstractNumForComparison(fromAbstract);
+                var normalizedOverrides = NormalizeNumOverridesForComparison(num);
 
                 // Identity test: this source instance is "the same list" as a destination instance
                 // when the diff aligned at least one surviving paragraph pair carrying both numIds
-                // AND the definitions agree. Prefer the same-id pairing (no rebind needed), then
-                // the smallest destination id, for determinism.
+                // AND the definitions agree, with the instances' own level overrides (a list
+                // restarted at 5). Prefer the same-id pairing (no rebind needed), then the smallest
+                // destination id, for determinism.
                 int? sameListNumId = null;
                 foreach (var candidateId in alignedNumIdPairs
                              .Where(p => p.FromNumId == fromNumId.Value)
@@ -398,7 +400,8 @@ internal static class PackageMerge
                         continue;
                     var candidateAbstract = FindAbstract(toNumberingXDoc, candidateAbstractRef.Value);
                     if (candidateAbstract != null &&
-                        XNode.DeepEquals(NormalizeAbstractNumForComparison(candidateAbstract), normalizedFrom))
+                        XNode.DeepEquals(NormalizeAbstractNumForComparison(candidateAbstract), normalizedFrom) &&
+                        XNode.DeepEquals(NormalizeNumOverridesForComparison(candidateNum), normalizedOverrides))
                     {
                         sameListNumId = candidateId;
                         break;
@@ -537,6 +540,18 @@ internal static class PackageMerge
             normalized.Element(W.nsid)?.Remove();
             // tmpl is auto-generated and may differ
             normalized.Element(W.tmpl)?.Remove();
+            return normalized;
+        }
+
+        /// <summary>
+        /// The level overrides (<c>w:lvlOverride</c>) a list instance adds to its definition, such as a
+        /// restart at 5, for comparison: two instances of one definition are the same list only when
+        /// these agree too. The indentation between elements is ignored, as for the definitions.
+        /// </summary>
+        private static XElement NormalizeNumOverridesForComparison(XElement num)
+        {
+            var normalized = new XElement(W.num, num.Elements(W.lvlOverride));
+            Ir.IrHasher.RemoveInsignificantWhitespace(normalized);
             return normalized;
         }
 

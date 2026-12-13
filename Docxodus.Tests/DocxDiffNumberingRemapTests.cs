@@ -270,4 +270,65 @@ public class DocxDiffNumberingRemapTests
         Assert.Single(numbering.Root!.Elements(W + "num"));
         Assert.Empty(main.Descendants(W + "pPrChange"));
     }
+
+    /// <summary>The document with its list restarted at 5 for its instance only, as Word's "Set Numbering Value" writes
+    /// it: a <c>w:lvlOverride</c> holding a <c>w:startOverride</c> on the <c>w:num</c>, the definition unchanged.</summary>
+    private static WmlDocument WithListRestartedAtFive(WmlDocument source)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(source.DocumentByteArray);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+        {
+            var part = doc.MainDocumentPart!.NumberingDefinitionsPart!;
+            XDocument xml;
+            using (var reader = part.GetStream()) xml = XDocument.Load(reader);
+            xml.Root!.Element(W + "num")!.Add(new XElement(W + "lvlOverride", new XAttribute(W + "ilvl", "0"),
+                new XElement(W + "startOverride", new XAttribute(W + "val", "5"))));
+            using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write(xml.ToString(SaveOptions.DisableFormatting));
+        }
+        return new WmlDocument("restarted.docx", stream.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ListRestartedByItsInstance_IsTrackedAsANumberingChange(bool indented)
+    {
+        // A review finding on the fix for issue #1939: two instances of one definition were taken for the same list
+        // without comparing their own overrides, so a list the right restarts at 5 kept the left's numbering. The
+        // indentation of a re-indented part used to hide that by making the definitions differ.
+        var left = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var right = WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        if (indented)
+            right = WithIndentedNumbering(right);
+
+        var (main, numbering) = OpenParts(DocxDiff.Compare(left, right));
+
+        var ids = main.Descendants(W + "p")
+            .Select(p => (string?)p.Element(W + "pPr")?.Element(W + "numPr")?.Element(W + "numId")?.Attribute(W + "val"))
+            .ToList();
+        Assert.Equal(2, ids.Count);
+        Assert.Equal(ids[0], ids[1]);
+        var num = numbering.Root!.Elements(W + "num").Single(n => (string?)n.Attribute(W + "numId") == ids[0]);
+        Assert.Equal("5", (string?)num.Descendants(W + "startOverride").Single().Attribute(W + "val"));
+        // Each item is marked reformatted, and rejecting the mark returns it to the left's list.
+        var changes = main.Descendants(W + "pPrChange").ToList();
+        Assert.Equal(2, changes.Count);
+        Assert.All(changes, change => Assert.Equal("1", (string?)change.Descendants(W + "numId").Single().Attribute(W + "val")));
+    }
+
+    [Fact]
+    public void ListsRestartedAlike_AreTheSameList_WhenOnlyOneIsIndented()
+    {
+        // Control: the same restart on both sides is the same list, however the right's part is indented.
+        var left = WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var right = WithIndentedNumbering(WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two")));
+
+        var (main, numbering) = OpenParts(DocxDiff.Compare(left, right));
+
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+        Assert.Single(numbering.Root!.Elements(W + "num"));
+        Assert.Equal(new[] { "1", "1" }, main.Descendants(W + "numId").Select(n => (string?)n.Attribute(W + "val")));
+    }
 }
