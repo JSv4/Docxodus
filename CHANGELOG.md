@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- With `PreserveInputRevisions` (`--preserve-input-revisions` in the `redline` CLI), a pending change both inputs carry is kept when one input's XML has line breaks and indentation between elements and the other's does not (#1938). That layout decided whether the two carried the same change, so a copy saved by an XML writer that lays the XML out differently, such as python-docx, had every shared pending change accepted, with no note. Spaces inside text and deleted text still count.
+
 ## [17.2.0] - 2026-12-12
 
 ### Added
