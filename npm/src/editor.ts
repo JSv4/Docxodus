@@ -1993,9 +1993,23 @@ function addedPictures(el: HTMLElement, committed: [Element, number][]): [Elemen
  *  text in it (issue #1898). */
 const committedTexts = new WeakMap<HTMLElement, string>();
 
+/** How many note citations each block showed at its last commit (`markCommitted`). */
+const committedCitations = new WeakMap<HTMLElement, number>();
+
+/** The note citations `el` shows. */
+const citationsIn = (el: HTMLElement) => el.querySelectorAll("a.footnote-ref, a.endnote-ref").length;
+
+/** Whether an edit since `el`'s last commit took a note citation off the page, as a word deletion takes the citation
+ *  inside the word with it. The session keeps the citation, so the page shows fewer than the session holds (#1924). The
+ *  count tells, not the elements: the editor's own deletion of a selection holding a citation shows it again anew. */
+function lostCitation(el: HTMLElement): boolean {
+  return citationsIn(el) < (committedCitations.get(el) ?? 0);
+}
+
 /** Record `el`'s text as committed, with where each field atom's counted text and each picture lies in it. */
 function markCommitted(el: HTMLElement): void {
   committedElements.set(el, new WeakSet(Array.from(el.querySelectorAll("*"))));
+  committedCitations.set(el, citationsIn(el));
   committedTexts.set(el, blockContentText(el));
   const fields = liveFields(el);
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
@@ -5652,9 +5666,11 @@ export class DocxEditor {
    *  hidden the page already shows what the user typed, and an item drawn alone can be numbered wrong. With them shown,
    *  the commit's tracked insertions and deletions show only once the item is drawn again (issues #1916, #1933), on blur
    *  (`commitBlock`) as when a link's code markers settle; an item that took a paste is drawn again too, so the page shows
-   *  what the session kept of it (#1911). False for a block that is no list item. */
+   *  what the session kept of it (#1911), and so is one that lost a note citation the session keeps (#1924): the notes are
+   *  numbered by pairing the page's citations with the session's notes in order, so every later citation took the number
+   *  and the link of the note before its own. False for a block that is no list item. */
   private keepsListItemAsShown(el: HTMLElement): boolean {
-    return isListBlock(el) && !this.renderTrackedChanges && !pastedInto.delete(el);
+    return isListBlock(el) && !this.renderTrackedChanges && !pastedInto.delete(el) && !lostCitation(el);
   }
 
   private settleCodeMarkersNow(el: HTMLElement): void {

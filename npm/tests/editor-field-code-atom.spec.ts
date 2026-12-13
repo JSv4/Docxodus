@@ -910,15 +910,21 @@ test.describe('a link built from a merged address keeps its address', () => {
           await page.evaluate(() => (window as any).editor.toggleList('decimal'));
           await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
             .toBe(true);
-          await page.evaluate(() => { (window as any).item = (window as any).block(); });
+          await page.evaluate(() => {
+            const w = window as any;
+            w.item = w.block();
+            w.citations = w.item.querySelectorAll('a.footnote-ref, a.endnote-ref').length;
+          });
           await selectTexts(page, ['Vis', 0], ['it', 2]);
           await page.keyboard.press('Backspace');
           await act(page);
           await typeAtEnd(page, 'X');
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
           expect(await savedItem(page)).toEqual({ text, failures: [] });
-          // (with tracked changes shown, the commit draws the item again: #1916)
-          if (!tracked) expect(await page.evaluate(() => (window as any).block() === (window as any).item)).toBe(true);
+          // The item shows the note citations it showed: the deletion took one off the page, and the item is drawn again
+          // from the session, which keeps it (#1924; with tracked changes shown, the commit draws it again anyway: #1916).
+          expect(await page.evaluate(() => (window as any).block().querySelectorAll('a.footnote-ref, a.endnote-ref').length))
+            .toBe(await page.evaluate(() => (window as any).citations));
         });
     }
 
@@ -930,7 +936,11 @@ test.describe('a link built from a merged address keeps its address', () => {
         await page.evaluate(() => (window as any).editor.toggleList('decimal'));
         await expect.poll(() => page.evaluate(() => !!(window as any).block()?.querySelector(':scope > [data-list-marker]')))
           .toBe(true);
-        await page.evaluate(() => { (window as any).item = (window as any).block(); });
+        await page.evaluate(() => {
+          const w = window as any;
+          w.item = w.block();
+          w.citations = w.item.querySelectorAll('a.footnote-ref, a.endnote-ref').length;
+        });
         await selectTexts(page, ['Lead', 0], ['Lead', 5]);
         await page.keyboard.press('Delete');
         await selectTexts(page, ['Vis', 0], ['it', 2]);
@@ -942,8 +952,10 @@ test.describe('a link built from a merged address keeps its address', () => {
         await typeAtEnd(page, 'X');
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         expect(await savedItem(page)).toEqual({ text: '1. #merged tailX', failures: [] });
-        // (with tracked changes shown, the commit draws the item again: #1916)
-        if (!tracked) expect(await page.evaluate(() => (window as any).block() === (window as any).item)).toBe(true);
+        // The item shows the note citations it showed: the deletion took one off the page, and the item is drawn again
+        // from the session, which keeps it (#1924; with tracked changes shown, the commit draws it again anyway: #1916).
+        expect(await page.evaluate(() => (window as any).block().querySelectorAll('a.footnote-ref, a.endnote-ref').length))
+          .toBe(await page.evaluate(() => (window as any).citations));
       });
 
     // So it does when one edit takes several such links: an address that starts another's takes no other's place, and a
