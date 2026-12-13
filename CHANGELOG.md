@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A comparison whose two documents' numbering or styles parts differ only in the line breaks and indentation between elements no longer records formatting changes that change nothing (#1939). The revised document's list definitions read as new ones, so `Compare` added them again under a new `w:num`, moved each list paragraph to it and recorded a `w:pPrChange` back to the original, and `Consolidate` added a reviewer's definitions beside the original's; and each style definition with properties got a `w:rPrChange` and a `w:pPrChange` in the styles part. A copy saved by another XML writer, such as python-docx, lays these parts out this way.
 - With `PreserveInputRevisions` (`--preserve-input-revisions` in the `redline` CLI), a pending change both inputs carry is kept when one input's XML has line breaks and indentation between elements and the other's does not (#1938). That layout decided whether the two carried the same change, so a copy saved by an XML writer that lays the XML out differently, such as python-docx, had every shared pending change accepted, with no note. Spaces inside text and deleted text still count.
 
 ## [17.2.0] - 2026-12-12

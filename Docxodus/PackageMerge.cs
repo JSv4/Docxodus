@@ -523,11 +523,14 @@ internal static class PackageMerge
 
         /// <summary>
         /// Normalizes an abstractNum element for comparison by removing ID-based attributes
-        /// that don't affect the functional behavior of the numbering definition.
+        /// that don't affect the functional behavior of the numbering definition, and the
+        /// indentation between its elements, so a re-indented numbering part defines the same
+        /// lists (issue #1939).
         /// </summary>
         private static XElement NormalizeAbstractNumForComparison(XElement abstractNum)
         {
             var normalized = new XElement(abstractNum);
+            Ir.IrHasher.RemoveInsignificantWhitespace(normalized);
             // Remove attributes/elements that shouldn't affect functional comparison
             normalized.Attribute(W.abstractNumId)?.Remove();
             // nsid is a unique identifier that may differ between documents

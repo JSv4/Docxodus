@@ -1305,4 +1305,70 @@ public class DocxDiffStyleProvenanceTests
         Assert.Equal("240", (string?)spacing.Attribute(W + "line"));
         Assert.Equal("0", (string?)normal.Element(W + "rPr")?.Element(W + "kern")?.Attribute(W + "val"));
     }
+
+    /// <summary>The document with its styles part, and its numbering part when it has one, as an indenting writer
+    /// (python-docx) saves them: a line break and indentation between elements, the definitions themselves unchanged.</summary>
+    private static WmlDocument WithIndentedStyles(WmlDocument source)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(source.DocumentByteArray);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+        {
+            var main = doc.MainDocumentPart!;
+            foreach (var part in new OpenXmlPart?[] { main.StyleDefinitionsPart, main.NumberingDefinitionsPart })
+            {
+                if (part is null) continue;
+                XDocument xml;
+                using (var reader = part.GetStream()) xml = XDocument.Load(reader);
+                using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+                writer.Write(xml.ToString());
+            }
+        }
+        return new WmlDocument("indented-styles.docx", stream.ToArray());
+    }
+
+    [Fact]
+    public void StyleDefinitionsThatDifferOnlyInIndentation_AreTheSameDefinitions()
+    {
+        // Issue #1939's sibling: a styles part saved with line breaks and indentation between elements (as
+        // python-docx re-serializes it) made every style definition with properties read as reformatted, so the
+        // redline recorded a w:rPrChange in it that changed nothing.
+        var left = Doc("Arial", "Calibri", "The fee is due.");
+        var right = WithIndentedStyles(Doc("Arial", "Calibri", "The fee is owed."));
+
+        var result = DocxDiff.Compare(left, right);
+
+        var styles = StylesOf(result);
+        Assert.Empty(styles.Descendants(W + "rPrChange"));
+        Assert.Empty(styles.Descendants(W + "pPrChange"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DocDefaultsChange_IsTracked_WhenTheRevisedStylesPartIsIndented(bool indented)
+    {
+        // With the style definitions read as equal, a real change to the document defaults is left to the
+        // defaults projection, whose own check of the styles part must not see the indentation either: the change
+        // was accepted unseen, the body staying in the old font (#1939).
+        var left = Doc("Courier New", null, "The fee is due.", includeNumbering: true);
+        var revised = Doc("Arial", null, "The fee is owed.", includeNumbering: true);
+        var right = indented ? WithIndentedStyles(revised) : revised;
+
+        var result = DocxDiff.Compare(left, right);
+
+        Assert.Equal("Arial", BodyFont(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal("Courier New", BodyFont(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    /// <summary>The font the first body run shows: its own, else its paragraph's style's (Normal), else the defaults'.</summary>
+    private static string? BodyFont(WmlDocument doc)
+    {
+        var run = BodyRunProperties(doc).FirstOrDefault()?.Element(W + "rFonts")?.Attribute(W + "ascii")?.Value;
+        var styles = StylesOf(doc).Root!;
+        var normal = styles.Elements(W + "style").FirstOrDefault(st => (string?)st.Attribute(W + "styleId") == "Normal");
+        return run ?? (string?)normal?.Element(W + "rPr")?.Element(W + "rFonts")?.Attribute(W + "ascii")
+            ?? (string?)styles.Element(W + "docDefaults")?.Element(W + "rPrDefault")?.Element(W + "rPr")
+                ?.Element(W + "rFonts")?.Attribute(W + "ascii");
+    }
 }

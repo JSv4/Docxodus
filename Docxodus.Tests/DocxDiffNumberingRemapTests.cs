@@ -221,4 +221,53 @@ public class DocxDiffNumberingRemapTests
         var ids = main.Descendants(W + "numId").Select(n => (string?)n.Attribute(W + "val")).Distinct().ToList();
         Assert.Equal(new[] { "1" }, ids);
     }
+
+    /// <summary>The document with its numbering part as an indenting writer saves it: a line break and
+    /// indentation between elements, the definitions themselves unchanged.</summary>
+    private static WmlDocument WithIndentedNumbering(WmlDocument source)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(source.DocumentByteArray);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+        {
+            var part = doc.MainDocumentPart!.NumberingDefinitionsPart!;
+            XDocument xml;
+            using (var reader = part.GetStream()) xml = XDocument.Load(reader);
+            using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write(xml.ToString());
+        }
+        return new WmlDocument("indented.docx", stream.ToArray());
+    }
+
+    [Fact]
+    public void DefinitionsThatDifferOnlyInIndentation_AreTheSameDefinition()
+    {
+        // Issue #1939: the right's numbering part, re-indented, read as a different definition. The copy gave it
+        // a new w:num, rebound every list paragraph to it and marked each one as reformatted.
+        var left = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var right = WithIndentedNumbering(NumberedDoc("decimal", "alpha item one", "beta item two"));
+
+        var result = DocxDiff.Compare(left, right);
+
+        var (main, numbering) = OpenParts(result);
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+        Assert.Single(numbering.Root!.Elements(W + "num"));
+        Assert.Equal(new[] { "1", "1" }, main.Descendants(W + "numId").Select(n => (string?)n.Attribute(W + "val")));
+    }
+
+    [Fact]
+    public void ConsolidateCopiesNoDefinitionThatDiffersOnlyInIndentation()
+    {
+        // Issue #1939, Consolidate's copy of each reviewer's numbering: a re-indented definition was added again
+        // under fresh ids, beside the base's own.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = WithIndentedNumbering(NumberedDoc("decimal", "alpha item one", "beta item two changed"));
+
+        var result = DocxDiff.Consolidate(original, new[] { new DocxDiffReviewer { Author = "Reviewer", Document = reviewer } });
+
+        var (main, numbering) = OpenParts(result);
+        Assert.Single(numbering.Root!.Elements(W + "abstractNum"));
+        Assert.Single(numbering.Root!.Elements(W + "num"));
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+    }
 }
