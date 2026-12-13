@@ -256,6 +256,121 @@ test('Enter in a list item just before a tracked deletion, then typing, saves th
   expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
 });
 
+// Issue #1928: ArrowUp on a block's first line, and ArrowDown on its last, move on into the line of the paragraph above
+// or below, as in Word. Every block is its own editing host, which the browser's own step never left; at a list item's
+// start it put the caret before the item's number. Within a block the browser's step stands. A click on a list item's
+// number puts the caret at the start of the item's text: typed after it, text went nowhere.
+const neighbours = item('Alpha item') + item('Beta item') + paragraph('Upper line') + paragraph('Lower line')
+  + `<w:p>${run('Line one')}<w:r><w:br/></w:r>${run('Line two')}</w:p>`;
+
+for (const [name, from, key, typed] of [
+  ['ArrowUp at the start of a list item moves into the item above', 'Beta item', 'ArrowUp', 'QAlpha item'],
+  ['ArrowDown at the start of a list item moves into the item below', 'Alpha item', 'ArrowDown', 'QBeta item'],
+  ['ArrowUp at the start of a paragraph moves into the paragraph above', 'Lower line', 'ArrowUp', 'QUpper line'],
+  ['ArrowDown at the start of a paragraph moves into the paragraph below', 'Upper line', 'ArrowDown', 'QLower line'],
+  ['control: ArrowUp on a paragraph\'s second line moves within the paragraph', 'Line two', 'ArrowUp', 'QLine oneLine two'],
+] as const) {
+  test(name, async ({ page }) => {
+    await open(page, false, neighbours);
+    await clickIn(page, from, 0);
+    await page.keyboard.press(key);
+    await page.keyboard.type('Q');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(await saved(page, typed.slice(1))).toBe(typed);
+    if (!typed.includes(from)) expect(await saved(page, from)).toBe(from);
+    expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+  });
+}
+
+// Within a block the browser's own step stands: from the start of a paragraph that wraps, ArrowDown goes to its next
+// line, and over a short line the caret keeps its column.
+const wrapped = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon '
+  + 'phi chi psi omega and again alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho '
+  + 'sigma tau upsilon phi chi psi omega, and once more alpha beta gamma delta epsilon zeta eta theta iota kappa lambda '
+  + 'mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega, to wrap onto a third line on any page width.';
+test('ArrowDown at the start of a paragraph that wraps moves to its next line', async ({ page }) => {
+  await open(page, false, paragraph(wrapped) + paragraph('Below line'));
+  expect(await page.evaluate(() => (window as any).block('Alpha beta').getClientRects().length > 0
+    && (window as any).block('Alpha beta').getBoundingClientRect().height > 40)).toBe(true);
+  await clickIn(page, 'Alpha beta', 0);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('Q');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await saved(page, 'Below line')).toBe('Below line');
+  expect((await saved(page, 'Alpha beta gamma'))!.indexOf('Q')).toBeGreaterThan(20);
+});
+
+test('two ArrowDown over a short line keep the caret\'s column', async ({ page }) => {
+  await open(page, false, `<w:p>${run('Line one is long')}<w:r><w:br/></w:r>${run('x')}<w:r><w:br/></w:r>${run('Line three is long')}</w:p>`);
+  await clickIn(page, 'Line one is long');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('Q');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const text = (await saved(page, 'Line one'))!;
+  expect(text.indexOf('Q')).toBeGreaterThan(text.indexOf('Line three') + 'Line three'.length);
+});
+
+test('ArrowDown into a paragraph that starts with a tracked deletion puts the caret before the deletion', async ({ page }) => {
+  await open(page, true, paragraph('Upper line') + '<w:p><w:del w:id="92" w:author="Counsel A" w:date="2026-05-01T09:00:00Z">'
+    + `<w:r><w:delText xml:space="preserve">Gone </w:delText></w:r></w:del>${run('Kept')}</w:p>`);
+  await clickIn(page, 'Upper line', 0);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('Q');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // (`saved` reads an insertion followed by a deletion as one insertion, so the order is read from the XML.)
+  const xml = await page.evaluate(() => {
+    const w = window as any;
+    const session = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(session.project().anchorIndex).map((id) => session.raw.getXml(id) as string)
+        .find((item) => item.includes('>Gone </w:delText>')) ?? '';
+    } finally {
+      session.close();
+    }
+  });
+  expect(xml).toMatch(/<w:t\b[^>]*>Q<\/w:t>[\s\S]*<w:delText\b[^>]*>Gone <\/w:delText>[\s\S]*<w:t\b[^>]*>Kept<\/w:t>/);
+});
+
+// The paragraph below may be out of view: the page scrolls to it as the browser's own step would, and the caret keeps its
+// column there.
+test('ArrowDown into a paragraph below the view keeps the caret\'s column', async ({ page }) => {
+  await open(page, false, Array.from({ length: 40 }, (_, n) => paragraph(`Row ${n + 10} keeps a column of text`)).join(''));
+  await page.evaluate(() => (window as any).block('Row 30 keeps').scrollIntoView({ block: 'end' }));
+  expect(await page.evaluate(() => (window as any).block('Row 31 keeps').getBoundingClientRect().top > window.innerHeight))
+    .toBe(true);
+  await clickIn(page, 'Row 30 keeps', 10);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('Q');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const at = (await saved(page, 'Row 31'))!.indexOf('Q');
+  expect(at).toBeGreaterThan(7);
+  expect(at).toBeLessThan(13);
+});
+
+// Coming back to a paragraph's start before a deletion reuses the mark that holds the caret there.
+test('ArrowDown into a paragraph that starts with a tracked deletion, again and again, leaves one mark holding the caret', async ({ page }) => {
+  await open(page, true, paragraph('Upper line') + '<w:p><w:del w:id="93" w:author="Counsel A" w:date="2026-05-01T09:00:00Z">'
+    + `<w:r><w:delText xml:space="preserve">Gone </w:delText></w:r></w:del>${run('Kept')}</w:p>`);
+  await clickIn(page, 'Upper line', 0);
+  for (const key of ['ArrowDown', 'ArrowUp', 'ArrowDown', 'ArrowUp', 'ArrowDown']) await page.keyboard.press(key);
+  expect(await page.evaluate(() => ((window as any).block('Kept').textContent!.match(/[\u200e\u200f]/g) ?? []).length))
+    .toBe(1);
+});
+
+test('a click on another list item\'s number puts the caret at the start of that item\'s text', async ({ page }) => {
+  await open(page, false, neighbours);
+  await clickIn(page, 'Alpha item');
+  const number = await page.evaluate(() => (window as any).block('Beta item')
+    .querySelector(':scope > [data-list-marker]').getBoundingClientRect().toJSON());
+  await page.mouse.click(number.x + number.width / 2, number.y + number.height / 2);
+  await page.keyboard.type('Q');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await saved(page, 'Beta item')).toBe('QBeta item');
+  expect(await saved(page, 'Alpha item')).toBe('Alpha item');
+  expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+});
+
 // { HYPERLINK "{ MERGEFIELD Url }" } showing Visit, in a numbered item: an edit that takes the link's text is committed at
 // once, as the browser makes it (the link's code markers go back where the session keeps its address), not on blur.
 const fieldChar = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
