@@ -200,7 +200,8 @@ test('a font size set from a control that took the focus keeps the caret in text
 });
 
 /** Open a paragraph of `text` built through the session, with a 20pt picture at offset `picture` when given, then `Next
- *  paragraph`, and put the caret at the paragraph's end, or just before or after its picture. */
+ *  paragraph`, and put the caret at the paragraph's end, or just before or after its picture. The host's `onEdit` calls
+ *  `window.onEditHook` when a test sets one. */
 async function openBuilt(page: Page, text: string, caret: 'end' | 'before' | 'after', picture?: number) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
@@ -218,7 +219,8 @@ async function openBuilt(page: Page, text: string, caret: 'end' | 'before' | 'af
     const container = document.createElement('div');
     document.body.appendChild(container);
     w.failures = [];
-    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (failure: unknown) => w.failures.push(failure) });
+    w.editor = D.DocxEditor.open(container, bytes, D,
+      { onEditFailed: (failure: unknown) => w.failures.push(failure), onEdit: () => w.onEditHook?.() });
     const block = container.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]')!;
     block.focus();
     const image = block.querySelector('img');
@@ -264,4 +266,31 @@ test('a font size set from a control that took the focus keeps the caret after a
   });
   await page.keyboard.type('x');
   expect((await saved(page, 'sz')).text).toBe('Lead [picture]x tail');
+});
+
+// The caret goes back, past the picture too, before the host hears of the edit: a host that moves the selection then
+// keeps it (a review of the fix).
+test('a host that moves the selection when it hears of the format keeps it, with the caret after a picture', async ({ page }) => {
+  await openBuilt(page, 'Lead  tail', 'after', 5);
+  await page.evaluate(() => {
+    (window as any).onEditHook = () => {
+      const next = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+        .find((block) => (block.textContent ?? '').includes('Next paragraph'))!;
+      next.focus();
+      window.getSelection()!.collapse(document.createTreeWalker(next, NodeFilter.SHOW_TEXT).nextNode(), 0);
+    };
+  });
+  await page.keyboard.press('Control+b');
+  await page.keyboard.type('x');
+  expect((await saved(page, 'b')).text).toBe('Lead [picture] tail');
+  expect(await page.evaluate(() => {
+    const w = window as any;
+    const session = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      return Object.keys(session.project().anchorIndex).filter((id) => id.startsWith('p:body:'))
+        .map((id) => (session.raw.getXml(id) as string).replace(/<[^>]+>/g, '').trim())[1];
+    } finally {
+      session.close();
+    }
+  })).toBe('xNext paragraph');
 });

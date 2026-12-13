@@ -2602,9 +2602,11 @@ function picturesBefore(block: HTMLElement, caret: Range): number {
   return livePictures(block).filter((picture) => elementOffset(block, picture) === at && caret.comparePoint(picture, 0) < 0).length;
 }
 
-/** Put the collapsed caret of `block` past the first `count` of its pictures at content offset `at` (`picturesBefore`). */
-function caretPastPictures(block: HTMLElement, at: number, count: number): void {
-  const picture = livePictures(block).filter((candidate) => elementOffset(block, candidate) === at)[count - 1];
+/** Put the collapsed caret of `block` at content offset `at`, past the first `pictures` of its pictures there
+ *  (`picturesBefore`). */
+function placeCaretPast(block: HTMLElement, at: number, pictures = 0): void {
+  selectRange(block, at, 0);
+  const picture = pictures ? livePictures(block).filter((candidate) => elementOffset(block, candidate) === at)[pictures - 1] : null;
   if (picture) block.ownerDocument.defaultView?.getSelection()?.collapse(picture.parentNode!,
     Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + 1);
 }
@@ -6623,11 +6625,10 @@ export class DocxEditor {
     if (this.affectsList(res) || force) {
       this.refreshAfter(block, this.blockIndex(block), false, remount);
       fresh = this.activeBlock;
-      if (fresh && caret !== null) selectRange(fresh, caret, 0);
-    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret);
+      if (fresh && caret !== null) placeCaretPast(fresh, caret, pictures);
+    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret, true, pictures);
     if (fresh && span) selectRange(fresh, span.start, span.length);
     else if (caret === null) fresh?.focus();
-    else if (fresh && pictures) caretPastPictures(fresh, caret, pictures);
   }
 
   /**
@@ -8075,10 +8076,11 @@ export class DocxEditor {
   }
 
   /** Re-render one block from the live session by EditResult ref, swapping it in place; with `caret`, a caret offset in
-   *  its text, the caret goes there before the host hears of the edit, so a host that moves the focus keeps it. Without
-   *  `announce`, the host does not hear of it here: the edit is a flush the command announces itself (`syncBlock`). */
+   *  its text (past the first `pictures` of the pictures there, `placeCaretPast`), the caret goes there before the host
+   *  hears of the edit, so a host that moves the focus keeps it. Without `announce`, the host does not hear of it here:
+   *  the edit is a flush the command announces itself (`syncBlock`). */
   private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true, caret: number | null = null,
-    announce = true): HTMLElement | null {
+    announce = true, pictures = 0): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;
@@ -8087,7 +8089,7 @@ export class DocxEditor {
     if (fresh && this.remountSplitParagraph(oldEl, fresh, focus ? oldEl : null)) {
       // Unfocused, the block is still the one edited (`replaceAll` follows it), not the one the caret was in.
       if (!focus) this.activeBlock = this.editableList().find((block) => block.getAttribute("data-anchor") === newUnid) ?? null;
-      if (caret !== null && this.activeBlock) selectRange(this.activeBlock, caret, 0);
+      if (caret !== null && this.activeBlock) placeCaretPast(this.activeBlock, caret, pictures);
       if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
       return this.activeBlock;
     }
@@ -8105,7 +8107,7 @@ export class DocxEditor {
     // The throwaway render numbers citation markers from 1 — repair in place.
     this.maybeRenumberNotes(fresh);
     if (inBand) this.region!.afterStoryEdit(fresh);
-    if (caret !== null) selectRange(fresh, caret, 0);
+    if (caret !== null) placeCaretPast(fresh, caret, pictures);
     if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
     return fresh;
   }

@@ -258,8 +258,8 @@ const budgetsKiB = {
   // A paragraph's leading spaces counted as its text (#1925) and the caret put back on the side of a tracked deletion it
   // was on after Enter (#1926) add 295/295/287 gzip bytes over that: 177.063/177.092/155.895 KiB. Raised the same way.
   // The caret kept after a format with a collapsed caret, on its side of a picture and after the spaces a paragraph
-  // ends with (#1927), adds 156/175/175 gzip bytes over that: 177.216/177.263/156.065 KiB. Raised the same way.
-  'embed.bundle.js': 177.3,
+  // ends with (#1927), adds 195/179/187 gzip bytes over that: 177.254/177.267/156.077 KiB. Raised the same way.
+  'embed.bundle.js': 177.4,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
