@@ -2822,6 +2822,11 @@ export class DocxEditor {
    */
   private lastSelection: { unid: string; span: { start: number; length: number } } | null = null;
 
+  /** Where a collapsed caret last sat in an editable block, its content offset in that block as the page showed it then,
+   *  for the same controls: a format they apply to the whole paragraph puts the caret back there (`showFormatted`), read
+   *  through that block, which a commit on blur may have drawn again since. */
+  private lastCaret: { unid: string; offset: number; block: HTMLElement } | null = null;
+
   /**
    * Stable bookmark for a selection spanning independent editable blocks. Native controls such as
    * a font-size combobox can take focus and collapse the live DOM selection; block ids + content
@@ -3020,9 +3025,13 @@ export class DocxEditor {
     const endBlock = this.editableBlockOf(range.endContainer);
     const block = startBlock ?? endBlock;
     if (!block) return; // selection is outside the editor (e.g. a toolbar field) — keep the cache
+    this.lastCaret = null;
     if (range.collapsed) {
       this.lastSelection = null; // an explicit caret in a block — drop any stale selection
       this.lastCrossBlockSelection = null;
+      const unid = block.getAttribute("data-anchor");
+      if (unid && block.contains(range.startContainer))
+        this.lastCaret = { unid, offset: contentOffsetOf(block, range.startContainer, range.startOffset), block };
       return;
     }
     if (
@@ -6572,10 +6581,30 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
+    this.showFormatted(block, unid, res, span);
+  }
+
+  /**
+   * Show `block` again from the session after a format applied to `span` of it, or with no span to the whole paragraph,
+   * and put the selection back: the same text, or the collapsed caret where it was (where it last was when a control
+   * the format came from took the focus, `lastCaret`), so the next character typed lands where the user left the
+   * caret, not at the paragraph's start (issue #1927). A change that reaches a list, or one the caller `force`s, draws
+   * the page again instead (`refreshAfter`, laying the pages out anew with `remount`), and the caret goes back the same
+   * way.
+   */
+  private showFormatted(block: HTMLElement, unid: string, res: EditResultLite,
+    span: { start: number; length: number } | null, force = false, remount = false): void {
+    const live = span ? null : caretOffsetIn(block);
+    const kept = !span && live === null && this.lastCaret?.unid === unid ? this.lastCaret : null;
+    const caret = live !== null ? trimmedSplitOffset(block, live) : kept ? trimmedSplitOffset(kept.block, kept.offset) : null;
+    let fresh: HTMLElement | null;
+    if (this.affectsList(res) || force) {
+      this.refreshAfter(block, this.blockIndex(block), false, remount);
+      fresh = this.activeBlock;
+      if (fresh && caret !== null) selectRange(fresh, caret, 0);
+    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret);
     if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    else if (caret === null) fresh?.focus();
   }
 
   /**
@@ -6607,10 +6636,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
-    if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    this.showFormatted(block, unid, res, span);
   }
 
   /**
@@ -6642,10 +6668,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
-    if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    this.showFormatted(block, unid, res, span);
   }
 
   /** Set paragraph alignment (left/center/right/justify) on the active block. */
@@ -7103,7 +7126,6 @@ export class DocxEditor {
     if (!unid) return;
     let fullId = this.anchorIdOf(block);
     if (!fullId) return;
-    const idx = this.blockIndex(block);
     fullId = this.syncBlock(block, fullId);
     if (!fullId) return;
     const res = this.parseEdit(
@@ -7112,8 +7134,7 @@ export class DocxEditor {
     if (!res.success) return;
     // A single-block swap can't restructure or restyle the wrapping border <div> — re-render fully
     // (like list edits) so the wrapper appears, disappears or takes its new spacing cleanly.
-    if (this.affectsList(res) || rewraps) { this.refreshAfter(block, idx, false, true); return; }
-    this.swapBlock(block, unid, res.modified?.[0])?.focus();
+    this.showFormatted(block, unid, res, null, rewraps, true);
   }
 
   /** Set the paragraph style of the active block — or of every block in a multi-block selection
@@ -7133,13 +7154,11 @@ export class DocxEditor {
     if (!unid) return;
     let fullId = this.anchorIdOf(block);
     if (!fullId) return;
-    const idx = this.blockIndex(block);
     fullId = this.syncBlock(block, fullId);
     if (!fullId) return;
     const res = this.parseEdit(this.exports.DocxSessionBridge.SetParagraphStyle(this.handle, fullId, styleId));
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, idx, false, true); return; }
-    this.swapBlock(block, unid, res.modified?.[0])?.focus();
+    this.showFormatted(block, unid, res, null, false, true);
   }
 
   /** Undo the last edit (incremental repaint; falls back to a full re-render). */
@@ -7269,10 +7288,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
-    if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    this.showFormatted(block, unid, res, span);
   }
 
   /** Font colour as a hex triplet (with or without '#'); `""` clears the explicit colour. */
