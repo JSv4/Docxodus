@@ -2594,6 +2594,22 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
   return range;
 }
 
+/** How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it. A picture takes no
+ *  place in the text, so that offset alone does not tell which side of one the caret is on. */
+function picturesBefore(block: HTMLElement, caret: Range): number {
+  const at = contentOffsetOf(block, caret.startContainer, caret.startOffset);
+  return livePictures(block).filter((picture) => elementOffset(block, picture) === at && caret.comparePoint(picture, 0) < 0).length;
+}
+
+/** Put the collapsed caret of `block` at content offset `at`, past the first `pictures` of its pictures there
+ *  (`picturesBefore`). */
+function placeCaretPast(block: HTMLElement, at: number, pictures = 0): void {
+  selectRange(block, at, 0);
+  const picture = pictures ? livePictures(block).filter((candidate) => elementOffset(block, candidate) === at)[pictures - 1] : null;
+  if (picture) block.ownerDocument.defaultView?.getSelection()?.collapse(picture.parentNode!,
+    Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + 1);
+}
+
 /** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
 function selectRange(el: HTMLElement, start: number, length: number): void {
   const sel = typeof window !== "undefined" ? window.getSelection() : null;
@@ -2822,6 +2838,12 @@ export class DocxEditor {
    */
   private lastSelection: { unid: string; span: { start: number; length: number } } | null = null;
 
+  /** Where a collapsed caret last sat in an editable block, its content offset in that block as the page showed it then
+   *  and the pictures at that offset it was after (`picturesBefore`), for the same controls: a format they apply to the
+   *  whole paragraph puts the caret back there (`showFormatted`), read through that block, which a commit on blur may
+   *  have drawn again since. */
+  private lastCaret: { unid: string; offset: number; pictures: number; block: HTMLElement } | null = null;
+
   /**
    * Stable bookmark for a selection spanning independent editable blocks. Native controls such as
    * a font-size combobox can take focus and collapse the live DOM selection; block ids + content
@@ -3020,9 +3042,14 @@ export class DocxEditor {
     const endBlock = this.editableBlockOf(range.endContainer);
     const block = startBlock ?? endBlock;
     if (!block) return; // selection is outside the editor (e.g. a toolbar field) — keep the cache
+    this.lastCaret = null;
     if (range.collapsed) {
       this.lastSelection = null; // an explicit caret in a block — drop any stale selection
       this.lastCrossBlockSelection = null;
+      const unid = block.getAttribute("data-anchor");
+      if (unid && block.contains(range.startContainer))
+        this.lastCaret = { unid, offset: contentOffsetOf(block, range.startContainer, range.startOffset),
+          pictures: picturesBefore(block, range), block };
       return;
     }
     if (
@@ -6572,10 +6599,36 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
+    this.showFormatted(block, unid, res, span);
+  }
+
+  /**
+   * Show `block` again from the session after a format applied to `span` of it, or with no span to the whole paragraph,
+   * and put the selection back: the same text, or the collapsed caret where it was (where it last was when a control
+   * the format came from took the focus, `lastCaret`), so the next character typed lands where the user left the
+   * caret, not at the paragraph's start (issue #1927). A change that reaches a list, or one the caller `force`s, draws
+   * the page again instead (`refreshAfter`, laying the pages out anew with `remount`), and the caret goes back the same
+   * way.
+   */
+  private showFormatted(block: HTMLElement, unid: string, res: EditResultLite,
+    span: { start: number; length: number } | null, force = false, remount = false): void {
+    const live = span ? null : caretOffsetIn(block);
+    const kept = !span && live === null && this.lastCaret?.unid === unid ? this.lastCaret : null;
+    // Past the spaces the page shows before the text that the session does not hold (`trimBounds`), but not clamped at
+    // the text's end as an offset sent to the session is: every space the paragraph ends with may be its own, and the
+    // redraw puts an offset past its end at its end. Then past the pictures at that offset the caret was after.
+    const unpadded = (from: HTMLElement, offset: number) => Math.max(0, offset - trimBounds(from).leading);
+    const caret = live !== null ? unpadded(block, live) : kept ? unpadded(kept.block, kept.offset) : null;
+    const selection = block.ownerDocument.defaultView?.getSelection();
+    const pictures = live !== null && selection?.rangeCount ? picturesBefore(block, selection.getRangeAt(0)) : kept?.pictures ?? 0;
+    let fresh: HTMLElement | null;
+    if (this.affectsList(res) || force) {
+      this.refreshAfter(block, this.blockIndex(block), false, remount);
+      fresh = this.activeBlock;
+      if (fresh && caret !== null) placeCaretPast(fresh, caret, pictures);
+    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret, true, pictures);
     if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    else if (caret === null) fresh?.focus();
   }
 
   /**
@@ -6607,10 +6660,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
-    if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    this.showFormatted(block, unid, res, span);
   }
 
   /**
@@ -6642,10 +6692,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
-    if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    this.showFormatted(block, unid, res, span);
   }
 
   /** Set paragraph alignment (left/center/right/justify) on the active block. */
@@ -7103,7 +7150,6 @@ export class DocxEditor {
     if (!unid) return;
     let fullId = this.anchorIdOf(block);
     if (!fullId) return;
-    const idx = this.blockIndex(block);
     fullId = this.syncBlock(block, fullId);
     if (!fullId) return;
     const res = this.parseEdit(
@@ -7112,8 +7158,7 @@ export class DocxEditor {
     if (!res.success) return;
     // A single-block swap can't restructure or restyle the wrapping border <div> — re-render fully
     // (like list edits) so the wrapper appears, disappears or takes its new spacing cleanly.
-    if (this.affectsList(res) || rewraps) { this.refreshAfter(block, idx, false, true); return; }
-    this.swapBlock(block, unid, res.modified?.[0])?.focus();
+    this.showFormatted(block, unid, res, null, rewraps, true);
   }
 
   /** Set the paragraph style of the active block — or of every block in a multi-block selection
@@ -7133,13 +7178,11 @@ export class DocxEditor {
     if (!unid) return;
     let fullId = this.anchorIdOf(block);
     if (!fullId) return;
-    const idx = this.blockIndex(block);
     fullId = this.syncBlock(block, fullId);
     if (!fullId) return;
     const res = this.parseEdit(this.exports.DocxSessionBridge.SetParagraphStyle(this.handle, fullId, styleId));
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, idx, false, true); return; }
-    this.swapBlock(block, unid, res.modified?.[0])?.focus();
+    this.showFormatted(block, unid, res, null, false, true);
   }
 
   /** Undo the last edit (incremental repaint; falls back to a full re-render). */
@@ -7269,10 +7312,7 @@ export class DocxEditor {
       ),
     );
     if (!res.success) return;
-    if (this.affectsList(res)) { this.refreshAfter(block, this.blockIndex(block), false); return; }
-    const fresh = this.swapBlock(block, unid, res.modified?.[0]);
-    if (fresh && span) selectRange(fresh, span.start, span.length);
-    else fresh?.focus();
+    this.showFormatted(block, unid, res, span);
   }
 
   /** Font colour as a hex triplet (with or without '#'); `""` clears the explicit colour. */
@@ -8036,10 +8076,11 @@ export class DocxEditor {
   }
 
   /** Re-render one block from the live session by EditResult ref, swapping it in place; with `caret`, a caret offset in
-   *  its text, the caret goes there before the host hears of the edit, so a host that moves the focus keeps it. Without
-   *  `announce`, the host does not hear of it here: the edit is a flush the command announces itself (`syncBlock`). */
+   *  its text (past the first `pictures` of the pictures there, `placeCaretPast`), the caret goes there before the host
+   *  hears of the edit, so a host that moves the focus keeps it. Without `announce`, the host does not hear of it here:
+   *  the edit is a flush the command announces itself (`syncBlock`). */
   private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true, caret: number | null = null,
-    announce = true): HTMLElement | null {
+    announce = true, pictures = 0): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;
@@ -8048,7 +8089,7 @@ export class DocxEditor {
     if (fresh && this.remountSplitParagraph(oldEl, fresh, focus ? oldEl : null)) {
       // Unfocused, the block is still the one edited (`replaceAll` follows it), not the one the caret was in.
       if (!focus) this.activeBlock = this.editableList().find((block) => block.getAttribute("data-anchor") === newUnid) ?? null;
-      if (caret !== null && this.activeBlock) selectRange(this.activeBlock, caret, 0);
+      if (caret !== null && this.activeBlock) placeCaretPast(this.activeBlock, caret, pictures);
       if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
       return this.activeBlock;
     }
@@ -8066,7 +8107,7 @@ export class DocxEditor {
     // The throwaway render numbers citation markers from 1 — repair in place.
     this.maybeRenumberNotes(fresh);
     if (inBand) this.region!.afterStoryEdit(fresh);
-    if (caret !== null) selectRange(fresh, caret, 0);
+    if (caret !== null) placeCaretPast(fresh, caret, pictures);
     if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
     return fresh;
   }

@@ -257,7 +257,9 @@ const budgetsKiB = {
   // KiB. Raised the same way; pagination still fits.
   // A paragraph's leading spaces counted as its text (#1925) and the caret put back on the side of a tracked deletion it
   // was on after Enter (#1926) add 295/295/287 gzip bytes over that: 177.063/177.092/155.895 KiB. Raised the same way.
-  'embed.bundle.js': 177.2,
+  // The caret kept after a format with a collapsed caret, on its side of a picture and after the spaces a paragraph
+  // ends with (#1927), adds 195/179/187 gzip bytes over that: 177.254/177.267/156.077 KiB. Raised the same way.
+  'embed.bundle.js': 177.4,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -295,7 +297,8 @@ const budgetsKiB = {
   // A paste's formatting, links and pictures kept (#1911, above).
   // Link addresses put back from the session's render, and the keys stopped at a note citation (#1915 follow-up, above).
   // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926, above).
-  'embed.iife.js': 177.2,
+  // The caret after a format (#1927, above).
+  'embed.iife.js': 177.4,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -320,7 +323,8 @@ const budgetsKiB = {
   // A paste's formatting, links and pictures kept (#1911): see the embed budget.
   // Link addresses put back from the session's render, and the keys stopped at a note citation (#1915 follow-up): see the embed budget.
   // Leading spaces as text, and the caret beside a deletion after Enter (#1925, #1926): see the embed budget.
-  'editor.bundle.js': 156.0,
+  // The caret after a format (#1927): see the embed budget.
+  'editor.bundle.js': 156.2,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
