@@ -854,3 +854,26 @@ test('a refused edit across paragraphs, one of which had a picture taken out, is
 
   expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, shown: 1 }]);
 });
+
+// Issue #1928, a review of the fix: a paragraph whose picture the page view placed on the page is not split across pages,
+// so ArrowDown at its end moves on into the next paragraph, as from any other.
+test('in page view, ArrowDown at the end of a paragraph with a picture placed on the page moves into the next paragraph', async ({ page }) => {
+  await openWithPictures(page, 'ab cd', [0], { paginated: true }, undefined, { placedFirst: true, next: 'cd ef' });
+  await page.evaluate(() => {
+    const block: HTMLElement = Array.from((window as any).container.querySelectorAll('[data-anchor][contenteditable="true"]') as NodeListOf<HTMLElement>)
+      .find((candidate) => candidate.textContent === 'ab cd')!;
+    block.focus();
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const [first, second] = (await savedParagraphs(page)).split('|');
+  expect(first).toBe('ab cd');
+  expect(second.replace('z', '')).toBe('cd ef');
+  expect(second).toContain('z');
+});

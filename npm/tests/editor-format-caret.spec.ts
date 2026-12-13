@@ -295,3 +295,14 @@ test('a host that moves the selection when it hears of the format keeps it, with
     }
   }, W)).toBe('xNext paragraph');
 });
+
+// A picture the paragraph starts with: offset 0 names both its sides, and the first text node, where offset 0 lands, is
+// after it. The caret keeps the side it was on (a review of the fix). Control: just after the picture.
+for (const side of ['before', 'after'] as const) {
+  test(`Ctrl+B with the caret just ${side} a picture the paragraph starts with keeps the caret ${side} it`, async ({ page }) => {
+    await openBuilt(page, 'tail', side, 0);
+    await page.keyboard.press('Control+b');
+    await page.keyboard.type('x');
+    expect((await saved(page, 'b')).text).toBe(side === 'after' ? '[picture]xtail' : 'x[picture]tail');
+  });
+}
