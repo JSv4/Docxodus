@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- In the editor, deleting the word or selection that holds a note citation in a list item (Ctrl+Backspace, Ctrl+Delete, or a selection deleted) no longer leaves the later citations showing the number of the note before their own (#1924). The deletion took the citation's box off the page, but the session keeps the citation, and the list item, unlike a paragraph, was not drawn again from the session as the edit committed. The editor numbers citations by pairing the page's with the session's notes in order, so every later citation took the previous note's number and link. A list item that lost a citation is now drawn again.
 - Four typing and caret follow-ups in the editor (#1928):
   - Tab just before a field shown as one unit, or before a tracked deletion shown inline, puts the caret after the tab, so text typed next is saved after the tab, not before it. A direction mark holds the caret there, as after Shift+Enter; ArrowRight across a tab there puts the caret in the same place, and ArrowLeft from it goes to the tab's start in one press.
   - Text typed into an empty paragraph and then Shift+Enter save the line break. The paragraph goes in as markdown, which loses a break at a paragraph's end, so the break was saved as two spaces. The breaks the text ends with now go in after the rest, in the same undo step.

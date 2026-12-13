@@ -262,7 +262,10 @@ const budgetsKiB = {
   // Tab before content that holds no caret, the breaks at the end of an empty paragraph's text, ArrowUp/ArrowDown between
   // paragraphs and a click on a list item's number (#1928) add 702/724/726 gzip bytes over that: 177.939/177.974/156.786
   // KiB. Raised the same way.
-  'embed.bundle.js': 178.0,
+  // A list item drawn again after it lost a note citation (#1924) adds 53/35/44 gzip bytes over that:
+  // 177.991/178.008/156.829 KiB. IIFE and the editor still hold with 0.05 KiB to spare; this gate is raised the same
+  // way.
+  'embed.bundle.js': 178.1,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
