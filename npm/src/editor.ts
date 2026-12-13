@@ -2673,23 +2673,34 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
   return range;
 }
 
-/** How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it. A picture takes no
- *  place in the text, so that offset alone does not tell which side of one the caret is on. */
-function picturesBefore(block: HTMLElement, caret: Range): number {
-  const at = contentOffsetOf(block, caret.startContainer, caret.startOffset);
-  return livePictures(block).filter((picture) => elementOffset(block, picture) === at && caret.comparePoint(picture, 0) < 0).length;
+/** The pictures of `block` at the collapsed `caret`'s offset, and how many of them stand before it. A picture takes no
+ *  place in the text, so that offset alone does not tell which side of one the caret is on. The offsets are the
+ *  session's: the spaces the page shows before the text that the session does not hold (`trimBounds`) are left out. */
+function picturesAt(block: HTMLElement, caret: Range): { here: Element[]; before: number } {
+  const { leading } = trimBounds(block);
+  const unpadded = (offset: number) => Math.max(0, offset - leading);
+  const at = unpadded(contentOffsetOf(block, caret.startContainer, caret.startOffset));
+  const here = livePictures(block).filter((picture) => unpadded(elementOffset(block, picture)) === at);
+  return { here, before: here.filter((picture) => caret.comparePoint(picture, 0) < 0).length };
 }
 
-/** Put the collapsed caret of `block` at content offset `at`; given `pictures` (`picturesBefore`), past that many of its
- *  pictures there and before the next, as the offset names every side of the pictures that stand at it, and offset 0
- *  lands after a picture the paragraph starts with. */
+/** How many of `block`'s pictures at the collapsed `caret`'s offset stand before it (`picturesAt`). */
+function picturesBefore(block: HTMLElement, caret: Range): number {
+  return picturesAt(block, caret).before;
+}
+
+/** Put the collapsed caret of `block` at content offset `at`; given `pictures` (`picturesBefore`), with that many of the
+ *  pictures there before it. The offset names every side of the pictures at it, and offset 0 lands after a picture the
+ *  paragraph starts with: a caret that lands with another count moves just after the last of its pictures, or before
+ *  the first when it had none. One that lands right stays, so nothing else at the offset, such as a shown deletion, is
+ *  crossed. */
 function placeCaretPast(block: HTMLElement, at: number, pictures?: number): void {
   selectRange(block, at, 0);
-  if (pictures === undefined) return;
-  const here = livePictures(block).filter((candidate) => elementOffset(block, candidate) === at);
-  const [picture, past] = here[pictures] ? [here[pictures], 0] : pictures ? [here[pictures - 1], 1] : [null, 0];
-  if (picture) block.ownerDocument.defaultView?.getSelection()?.collapse(picture.parentNode!,
-    Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + past);
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (pictures === undefined || !selection?.rangeCount) return;
+  const { here, before } = picturesAt(block, selection.getRangeAt(0));
+  const picture = before === pictures ? undefined : pictures ? here[pictures - 1] : here[0];
+  if (picture) selection.collapse(picture.parentNode!, Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + (pictures ? 1 : 0));
 }
 
 /** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
@@ -5872,12 +5883,14 @@ export class DocxEditor {
   }
 
   /** Whether `block` is the first part of a paragraph the page view splits across pages whose later part holds text: the
-   *  session holds more of the paragraph's text than the block shows. A paragraph holding only a page break is split
-   *  too, with nothing after it, and one whose picture the page placed outside it is not split. */
+   *  session holds more of the paragraph's text than the block showed when it was last drawn or committed (text typed
+   *  since is not the session's yet), or cannot say. A paragraph holding only a page break is split too, with nothing
+   *  after it, and one whose picture the page placed outside it is not split. */
   private continuesOnNextPage(block: HTMLElement): boolean {
     if (block.dataset.docxSplitParagraph !== "true") return false;
     const id = this.anchorIdOf(block);
-    return !!id && (this.sessionTextOf(id) ?? "").trim().length > blockContentText(block).trim().length;
+    const held = id ? this.sessionTextOf(id) : null;
+    return held === null || held.trim().length > (committedTexts.get(block) ?? blockContentText(block)).trim().length;
   }
 
   /** A block the page laid out beyond itself (see `spansPages`) is remounted, not replaced alone. */

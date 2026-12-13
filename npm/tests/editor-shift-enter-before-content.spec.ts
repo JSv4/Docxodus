@@ -663,7 +663,18 @@ test('in page view, ArrowUp at the start of the paragraph after a page-break par
   });
   await page.keyboard.press('ArrowUp');
   await page.keyboard.type('z');
-  expect((await savedTexts(page))[2]).toBe('Omega');
+  const texts = await savedTexts(page);
+  expect(texts[2]).toBe('Omega');
+  expect(texts.slice(0, 2).join('')).toContain('z');
+});
+
+// Text typed at the end of a split paragraph's first part, not yet committed, does not hide its second part.
+test('in page view, ArrowDown after typing at the end of the first part of a split paragraph does not skip its second part', async ({ page }) => {
+  await open(page, `<w:p>${run('Alpha')}<w:r><w:br w:type="page"/></w:r>${run('Om')}</w:p>`, 'Alpha', false, true);
+  await page.keyboard.type('xyz');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[1]).toBe('Other paragraph');
 });
 
 // Bold that an empty paragraph's mark gives the text typed into it stays on it, and the break at its end is kept too.
