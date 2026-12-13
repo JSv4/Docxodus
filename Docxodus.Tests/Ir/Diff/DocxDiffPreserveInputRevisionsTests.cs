@@ -884,4 +884,47 @@ public class DocxDiffPreserveInputRevisionsTests
         Assert.Contains("w:author=\"Alice\"", FootnotesXml(result));
         Assert.Contains("NOTEADD", FootnotesXml(RevisionProcessor.AcceptRevisions(result)));
     }
+
+    // ----------------------------------------------------------------- 6: one shared change, two serializations
+
+    /// <summary>The paragraph inner XML as an indenting writer saves it (python-docx, docx4j, hand-written XML): a
+    /// line break and indentation between every two adjacent tags. Every fixture element holding text is non-empty,
+    /// so only the space between elements changes, never the text of a <c>w:t</c> or <c>w:delText</c>.</summary>
+    private static string Indented(string innerXml) => innerXml.Replace("><", ">\n  <");
+
+    private static string Fee(string author) => R("The fee is ") + Ins(author, "EUR 44,500 ") + R("per annum.");
+
+    [Theory]
+    [InlineData(true, "Commencement")]
+    [InlineData(false, "Commencement")]
+    [InlineData(true, "Effective")]
+    public void Shared_insertion_is_kept_when_only_one_input_is_indented(bool leftIndented, string rightTerm)
+    {
+        // Issue #1938: the indentation between elements decided whether the two inputs carried the same pending
+        // change, so A. Counsel's insertion was accepted whenever one input was pretty-printed and the other not.
+        // The last row edits nothing at all: the two inputs differ only in how their XML is laid out.
+        string Shaped(string xml, bool indented) => indented ? Indented(xml) : xml;
+        var left = BodyDoc(Shaped(R("The Effective Date applies."), leftIndented), Shaped(Fee("A. Counsel"), leftIndented));
+        var right = BodyDoc(Shaped(R($"The {rightTerm} Date applies."), !leftIndented), Shaped(Fee("A. Counsel"), !leftIndented));
+
+        var result = DocxDiff.Compare(left, right, Preserve());
+
+        Assert.Contains(RevisionWrappersBy(result, "A. Counsel"), e => e.Name == W + "ins" &&
+            string.Concat(e.Descendants(W + "t").Select(t => t.Value)) == "EUR 44,500 ");
+        Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(result));
+    }
+
+    [Fact]
+    public void Shared_deletions_whose_deleted_spaces_differ_still_flatten_when_one_input_is_indented()
+    {
+        // Control for #1938: the spaces inside a w:delText are text, not layout. Ignoring the indentation must not
+        // make a deletion of one space and a deletion of two read as the same pending change.
+        var left = BodyDoc(Indented(R("Keep") + Del("Alice", " ") + R("tail")), R("Alpha"));
+        var right = BodyDoc(R("Keep") + Del("Alice", "  ") + R("tail"), R("Beta"));
+
+        var result = DocxDiff.Compare(left, right, Preserve());
+
+        Assert.Empty(RevisionWrappersBy(result, "Alice"));
+        Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(result));
+    }
 }

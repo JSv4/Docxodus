@@ -169,9 +169,10 @@ internal static class IrHasher
 
     /// <summary>
     /// Drop the indentation of a pretty-printed part, so re-indenting a document is no change (issue #1793): in one
-    /// pass, each element that <see cref="DropsIndentation"/> loses its whitespace text, rebuilt in one step.
+    /// pass, each element that <see cref="DropsIndentation"/> loses its whitespace text, rebuilt in one step. It
+    /// changes <paramref name="element"/> in place, so a caller comparing two subtrees passes clones.
     /// </summary>
-    private static void RemoveInsignificantWhitespace(XElement element, bool preserve = false)
+    internal static void RemoveInsignificantWhitespace(XElement element, bool preserve = false)
     {
         preserve = PreservesSpace(element, preserve);
         if (DropsIndentation(element, preserve))

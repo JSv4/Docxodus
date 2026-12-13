@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using DocumentFormat.OpenXml.Packaging;
 using Docxodus.Tests.Ir;
 using Xunit;
@@ -58,6 +59,22 @@ public class RedlineCliTests
             using var writer = new StreamWriter(package.MainDocumentPart!.StyleDefinitionsPart!.GetStream(FileMode.Create, FileAccess.Write));
             writer.Write($"<w:styles xmlns:w=\"{IrTestDocuments.W}\"><w:style w:type=\"paragraph\" w:styleId=\"Defined\">" +
                 $"<w:name w:val=\"Defined\"/><w:rPr><w:b/><w:rPrChange w:id=\"7\" {Prior}><w:rPr/></w:rPrChange></w:rPr></w:style></w:styles>");
+        }
+        return stream.ToArray();
+    }
+
+    // The document as an indenting writer saves it: a line break and indentation between elements.
+    private static byte[] Indented(byte[] bytes)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(bytes);
+        using (var package = WordprocessingDocument.Open(stream, true))
+        {
+            var part = package.MainDocumentPart!;
+            XDocument xml;
+            using (var reader = part.GetStream()) xml = XDocument.Load(reader);
+            using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write(xml.ToString());
         }
         return stream.ToArray();
     }
@@ -130,6 +147,17 @@ public class RedlineCliTests
         var authors = Authors(run.Redline);
         Assert.Equal(3, authors.Count(a => a == "A. Counsel")); // body insertion and deletion, header insertion
         Assert.Contains("Redline", authors);
+        Assert.Equal("", run.Stderr);
+    }
+
+    [Fact]
+    public async Task PreserveInputRevisions_KeepsThePendingChanges_WhenOnlyOneInputIsIndented()
+    {
+        // Issue #1938: when one input was pretty-printed and the other compact, every pending change the two
+        // shared was accepted, with no note.
+        var run = await Redline(Indented(Contract("Effective Date")), Contract("Commencement Date"), "--preserve-input-revisions");
+
+        Assert.Equal(3, Authors(run.Redline).Count(a => a == "A. Counsel"));
         Assert.Equal("", run.Stderr);
     }
 

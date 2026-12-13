@@ -11564,7 +11564,8 @@ internal static partial class IrMarkupRenderer
         /// <summary>The ORIGINAL right group of a content-equal pair when both inputs' originals carry the
         /// same revision markup — a pending change the two documents share — or null. Keeping it is
         /// symmetric, unlike keeping a revision only the right input has. The comparison ignores what each
-        /// package numbers independently: revision ids, rsids and paragraph ids.</summary>
+        /// package numbers independently (revision ids, rsids and paragraph ids) and how its XML is laid out
+        /// (the indentation between elements, issue #1938).</summary>
         internal List<XElement>? SharedPreservedGroup(XElement leftSrc, XElement rightSrc)
         {
             if (SharedRightPreservedOriginals == null || LeftPreservedOriginals == null ||
@@ -11581,6 +11582,7 @@ internal static partial class IrMarkupRenderer
         private static XElement SharedRevisionIdentity(XElement original)
         {
             var clone = new XElement(original);
+            IrHasher.RemoveInsignificantWhitespace(clone);
             foreach (var e in clone.DescendantsAndSelf())
             {
                 bool tracked = TrackedRevisionNames.Contains(e.Name);
