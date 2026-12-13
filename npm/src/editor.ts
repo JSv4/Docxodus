@@ -2309,27 +2309,37 @@ function typedText(node: Node): string {
 
 /**
  * Map a DOM caret offset (from caretOffsetIn) into the run-text offset the session holds after a
- * commit. commitBlock/syncBlock commit `serializeInlineMarkdown(el)`, which `.trim()`s leading and
- * trailing whitespace, so the session's paragraph text is shorter than the DOM text whenever the
- * block has edge whitespace — e.g. a blank document renders its empty paragraph with a placeholder
- * space, and typing lands after it. Without this adjustment the caret offset overshoots the
- * committed length, SplitParagraph returns OffsetOutOfRange, and splitAtCaret silently drops the
- * Enter (no new paragraph). Subtracting the leading whitespace before the caret and clamping to the
- * trimmed length keeps the split offset consistent with what was committed.
+ * commit. A paragraph the session holds empty renders a placeholder space, typing lands after it,
+ * and its commit writes `serializeInlineMarkdown(el)`, which `.trim()`s leading and trailing
+ * whitespace, so the session's text is shorter than the DOM text (see `trimBounds`). Without this
+ * adjustment the caret offset overshoots the committed length, SplitParagraph returns
+ * OffsetOutOfRange, and splitAtCaret silently drops the Enter (no new paragraph). Subtracting the
+ * leading whitespace before the caret and clamping to the trimmed length keeps the split offset
+ * consistent with what was committed.
  */
 function trimmedSplitOffset(block: HTMLElement, domOffset: number): number {
   const { leading, trimmedLen } = trimBounds(block);
   return Math.max(0, Math.min(domOffset - Math.min(domOffset, leading), trimmedLen));
 }
 
-/** How far `block`'s DOM content text is offset from, and longer than, its committed form. */
+/** Blocks whose text went in from their start (`commitText`), without the spaces before it, since they were drawn. */
+const committedFromStart = new WeakSet<HTMLElement>();
+
+/**
+ * How far `block`'s DOM content text is offset from, and longer than, its committed form. Its leading spaces are left
+ * out only where its text goes in from its start (`rewritesFromStart`), which drops them: a block whose committed text
+ * is only spaces, as the placeholder an empty paragraph shows, and one committed that way since it was drawn. Anywhere
+ * else they are the session's text, as the space after a footnote's number (issue #1925).
+ */
 function trimBounds(block: HTMLElement): { leading: number; trimmedLen: number } {
   const content = blockContentText(block);
+  const fromStart = committedFromStart.has(block) || trimSpaces(committedTexts.get(block) ?? "").length === 0;
+  const leading = fromStart ? content.length - content.replace(LEADING_SPACES, "").length : 0;
   return {
-    leading: content.length - content.replace(LEADING_SPACES, "").length,
-    // Mirrors serializeInlineMarkdown: leading and trailing whitespace dropped, plus the one
-    // trailing space a commit keeps.
-    trimmedLen: trimSpaces(content).length + (keepsTrailingSpace(block) ? 1 : 0),
+    leading,
+    // Mirrors serializeInlineMarkdown: trailing whitespace dropped (as the placeholder space after a lone break, which
+    // the session does not hold either), plus the one trailing space a commit keeps.
+    trimmedLen: content.slice(leading).replace(TRAILING_SPACES, "").length + (keepsTrailingSpace(block) ? 1 : 0),
   };
 }
 
@@ -5269,6 +5279,8 @@ export class DocxEditor {
     // which the session does not hold: the text goes in at its start, and the picture stays.
     const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
     if (this.rewritesFromStart(el, old, fullId)) {
+      // The spaces before its text are then not the session's (`trimBounds`), until the block is drawn again.
+      committedFromStart.add(el);
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
       // the paragraph holds a bookmark; an untracked rewrite would discard a shown deletion. The
