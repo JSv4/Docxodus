@@ -114,6 +114,8 @@ internal static partial class IrMarkupRenderer
         XElement WithoutDefaults(XElement root)
         {
             var clone = new XElement(root);
+            // Indentation between elements is no definition (issue #1939), as in the style payload comparison.
+            IrHasher.RemoveInsignificantWhitespace(clone);
             clone.Elements(W.docDefaults).Remove();
             // A concurrent margin-only table-style edit cannot change the font/spacing cascade.
             // Its consumer projection runs separately, after the defaults projection.

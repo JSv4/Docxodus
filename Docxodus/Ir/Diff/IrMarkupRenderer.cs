@@ -11037,11 +11037,12 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>The RAW formatting payload of a style definition: its direct <c>pPr</c>/<c>rPr</c>
-    /// minus tracked-change markers and rsid noise.</summary>
+    /// minus tracked-change markers, rsid noise and the indentation between elements (issue #1939).</summary>
     private static XElement RawStylePayload(XName name, XElement style)
     {
         var props = style.Element(name);
         var clone = props is null ? new XElement(name) : new XElement(props);
+        IrHasher.RemoveInsignificantWhitespace(clone);
         clone.Descendants().Where(d => d.Name == W.rsid || d.Name == W.pPrChange || d.Name == W.rPrChange)
             .Remove();
         clone.DescendantsAndSelf().Attributes().Where(at => at.Name.LocalName.StartsWith("rsid", StringComparison.Ordinal))

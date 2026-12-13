@@ -377,11 +377,13 @@ internal static class PackageMerge
                     continue; // Dangling source reference — nothing to import (the caller's repair pass owns refs)
 
                 var normalizedFrom = NormalizeAbstractNumForComparison(fromAbstract);
+                var normalizedOverrides = NormalizeNumOverridesForComparison(num);
 
                 // Identity test: this source instance is "the same list" as a destination instance
                 // when the diff aligned at least one surviving paragraph pair carrying both numIds
-                // AND the definitions agree. Prefer the same-id pairing (no rebind needed), then
-                // the smallest destination id, for determinism.
+                // AND the definitions agree, with the instances' own level overrides (a list
+                // restarted at 5). Prefer the same-id pairing (no rebind needed), then the smallest
+                // destination id, for determinism.
                 int? sameListNumId = null;
                 foreach (var candidateId in alignedNumIdPairs
                              .Where(p => p.FromNumId == fromNumId.Value)
@@ -398,7 +400,8 @@ internal static class PackageMerge
                         continue;
                     var candidateAbstract = FindAbstract(toNumberingXDoc, candidateAbstractRef.Value);
                     if (candidateAbstract != null &&
-                        XNode.DeepEquals(NormalizeAbstractNumForComparison(candidateAbstract), normalizedFrom))
+                        XNode.DeepEquals(NormalizeAbstractNumForComparison(candidateAbstract), normalizedFrom) &&
+                        XNode.DeepEquals(NormalizeNumOverridesForComparison(candidateNum), normalizedOverrides))
                     {
                         sameListNumId = candidateId;
                         break;
@@ -523,17 +526,32 @@ internal static class PackageMerge
 
         /// <summary>
         /// Normalizes an abstractNum element for comparison by removing ID-based attributes
-        /// that don't affect the functional behavior of the numbering definition.
+        /// that don't affect the functional behavior of the numbering definition, and the
+        /// indentation between its elements, so a re-indented numbering part defines the same
+        /// lists (issue #1939).
         /// </summary>
         private static XElement NormalizeAbstractNumForComparison(XElement abstractNum)
         {
             var normalized = new XElement(abstractNum);
+            Ir.IrHasher.RemoveInsignificantWhitespace(normalized);
             // Remove attributes/elements that shouldn't affect functional comparison
             normalized.Attribute(W.abstractNumId)?.Remove();
             // nsid is a unique identifier that may differ between documents
             normalized.Element(W.nsid)?.Remove();
             // tmpl is auto-generated and may differ
             normalized.Element(W.tmpl)?.Remove();
+            return normalized;
+        }
+
+        /// <summary>
+        /// The level overrides (<c>w:lvlOverride</c>) a list instance adds to its definition, such as a
+        /// restart at 5, for comparison: two instances of one definition are the same list only when
+        /// these agree too. The indentation between elements is ignored, as for the definitions.
+        /// </summary>
+        private static XElement NormalizeNumOverridesForComparison(XElement num)
+        {
+            var normalized = new XElement(W.num, num.Elements(W.lvlOverride));
+            Ir.IrHasher.RemoveInsignificantWhitespace(normalized);
             return normalized;
         }
 
