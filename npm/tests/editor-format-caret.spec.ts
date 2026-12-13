@@ -283,14 +283,15 @@ test('a host that moves the selection when it hears of the format keeps it, with
   await page.keyboard.press('Control+b');
   await page.keyboard.type('x');
   expect((await saved(page, 'b')).text).toBe('Lead [picture] tail');
-  expect(await page.evaluate(() => {
+  expect(await page.evaluate((W) => {
     const w = window as any;
     const session = w.Docxodus.openTypedSession(w.editor.save());
     try {
-      return Object.keys(session.project().anchorIndex).filter((id) => id.startsWith('p:body:'))
-        .map((id) => (session.raw.getXml(id) as string).replace(/<[^>]+>/g, '').trim())[1];
+      const id = Object.keys(session.project().anchorIndex).filter((anchor) => anchor.startsWith('p:body:'))[1];
+      const doc = new DOMParser().parseFromString(session.raw.getXml(id), 'application/xml');
+      return Array.from(doc.getElementsByTagNameNS(W, 't'), (t) => t.textContent).join('');
     } finally {
       session.close();
     }
-  })).toBe('xNext paragraph');
+  }, W)).toBe('xNext paragraph');
 });
