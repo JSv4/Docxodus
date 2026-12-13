@@ -2548,8 +2548,10 @@ function caretOnEdgeLine(block: HTMLElement, down: boolean): boolean {
   if (text.endsWith("\n") && caret === text.length) return down;
   if (down && text.endsWith("\n")) return false;
   const at = down ? (caret > 0 && text[caret - 1] !== "\n" ? caret - 1 : caret) : Math.min(caret, text.length - 1);
-  const box = (offset: number) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, down);
-  const [mine, edge] = [box(at), box(down ? text.length - 1 : 0)];
+  const box = (offset: number, last: boolean) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, last);
+  // In a field atom the caret's line is the field's last when the caret is after it and its first when before it; the
+  // block's edge line is its last going down and its first going up.
+  const [mine, edge] = [box(at, at < caret), box(down ? text.length - 1 : 0, down)];
   if (!mine || !edge) return false;
   return Math.min(mine.bottom, edge.bottom) - Math.max(mine.top, edge.top) > Math.min(mine.height, edge.height) / 2;
 }
@@ -2671,20 +2673,34 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
   return range;
 }
 
-/** How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it. A picture takes no
- *  place in the text, so that offset alone does not tell which side of one the caret is on. */
-function picturesBefore(block: HTMLElement, caret: Range): number {
-  const at = contentOffsetOf(block, caret.startContainer, caret.startOffset);
-  return livePictures(block).filter((picture) => elementOffset(block, picture) === at && caret.comparePoint(picture, 0) < 0).length;
+/** The pictures of `block` at the collapsed `caret`'s offset, and how many of them stand before it. A picture takes no
+ *  place in the text, so that offset alone does not tell which side of one the caret is on. The offsets are the
+ *  session's: the spaces the page shows before the text that the session does not hold (`trimBounds`) are left out. */
+function picturesAt(block: HTMLElement, caret: Range): { here: Element[]; before: number } {
+  const { leading } = trimBounds(block);
+  const unpadded = (offset: number) => Math.max(0, offset - leading);
+  const at = unpadded(contentOffsetOf(block, caret.startContainer, caret.startOffset));
+  const here = livePictures(block).filter((picture) => unpadded(elementOffset(block, picture)) === at);
+  return { here, before: here.filter((picture) => caret.comparePoint(picture, 0) < 0).length };
 }
 
-/** Put the collapsed caret of `block` at content offset `at`, past the first `pictures` of its pictures there
- *  (`picturesBefore`). */
-function placeCaretPast(block: HTMLElement, at: number, pictures = 0): void {
+/** How many of `block`'s pictures at the collapsed `caret`'s offset stand before it (`picturesAt`). */
+function picturesBefore(block: HTMLElement, caret: Range): number {
+  return picturesAt(block, caret).before;
+}
+
+/** Put the collapsed caret of `block` at content offset `at`; given `pictures` (`picturesBefore`), with that many of the
+ *  pictures there before it. The offset names every side of the pictures at it, and offset 0 lands after a picture the
+ *  paragraph starts with: a caret that lands with another count moves just after the last of its pictures, or before
+ *  the first when it had none. One that lands right stays, so nothing else at the offset, such as a shown deletion, is
+ *  crossed. */
+function placeCaretPast(block: HTMLElement, at: number, pictures?: number): void {
   selectRange(block, at, 0);
-  const picture = pictures ? livePictures(block).filter((candidate) => elementOffset(block, candidate) === at)[pictures - 1] : null;
-  if (picture) block.ownerDocument.defaultView?.getSelection()?.collapse(picture.parentNode!,
-    Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + 1);
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (pictures === undefined || !selection?.rangeCount) return;
+  const { here, before } = picturesAt(block, selection.getRangeAt(0));
+  const picture = before === pictures ? undefined : pictures ? here[pictures - 1] : here[0];
+  if (picture) selection.collapse(picture.parentNode!, Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + (pictures ? 1 : 0));
 }
 
 /** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
@@ -5866,6 +5882,20 @@ export class DocxEditor {
     return el.dataset.docxSplitParagraph === "true" || (!!id && this.hostsPromotedDrawing(id));
   }
 
+  /** Whether `block` is the first part of a paragraph the page view splits across pages whose later part holds text: the
+   *  session holds more of the paragraph's text than the block showed when it was last drawn or committed (text typed
+   *  since is not the session's yet), or cannot say. A field counts what it shows there, not all the text it counts,
+   *  as one whose result runs over the break shows the rest on the next page. A paragraph holding only a page break is
+   *  split too, with nothing after it, and one whose picture the page placed outside it is not split. */
+  private continuesOnNextPage(block: HTMLElement): boolean {
+    if (block.dataset.docxSplitParagraph !== "true") return false;
+    const id = this.anchorIdOf(block);
+    const held = id ? this.sessionTextOf(id) : null;
+    const unshown = liveFields(block).reduce((sum, field) => sum + Math.max(0, stripBidi(fieldText(field)).length - stripBidi(field.textContent ?? "").length), 0);
+    return held === null
+      || held.trim().length > (committedTexts.get(block) ?? blockContentText(block)).trim().length - unshown;
+  }
+
   /** A block the page laid out beyond itself (see `spansPages`) is remounted, not replaced alone. */
   private remountSplitParagraph(old: HTMLElement, fresh?: HTMLElement, focusTarget: EventTarget | null = old): boolean {
     if (!this.options.paginated || (!this.spansPages(old) && !fresh?.hasAttribute("data-docx-break-paragraph"))) return false;
@@ -6231,9 +6261,9 @@ export class DocxEditor {
     let at = story.indexOf(el) + (down ? 1 : -1);
     while (story[at] && scope(story[at]) !== scope(el)) at += down ? 1 : -1;
     const target = story[at];
-    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block (`spansPages`):
-    // at that edge the browser's own step stands, rather than one that skips the fragment.
-    if (!target || target.closest("table") || this.spansPages(down ? el : target)) return false;
+    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block and takes no
+    // caret: at that edge the caret stays, rather than skip the text there (`continuesOnNextPage`).
+    if (!target || target.closest("table") || this.continuesOnNextPage(down ? el : target)) return false;
     ev.preventDefault();
     // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there.
     const from = { node: sel.focusNode, offset: sel.focusOffset };
@@ -8220,7 +8250,7 @@ export class DocxEditor {
    *  hears of the edit, so a host that moves the focus keeps it. Without `announce`, the host does not hear of it here:
    *  the edit is a flush the command announces itself (`syncBlock`). */
   private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true, caret: number | null = null,
-    announce = true, pictures = 0): HTMLElement | null {
+    announce = true, pictures?: number): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;

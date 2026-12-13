@@ -21,6 +21,8 @@ interface Shape {
   splitByDeletedBreak?: { theirs: boolean }; inTextRun?: boolean;
   widths?: readonly number[]; altText?: string; titles?: readonly string[]; bridgeWithout?: readonly string[];
   next?: string;
+  /** The paragraph's content as raw XML, written with `pictureDocx`, for a shape the session does not build. */
+  body?: string;
 }
 
 const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
@@ -107,7 +109,8 @@ async function openWithPictures(page: Page, text: string, pictures: number[],
   options: Record<string, unknown> = {}, author?: string, shape: Shape = {}) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  const fixture = shape.vmlFirst ? Array.from(vmlThenDrawingDocx(text, pictures))
+  const fixture = shape.body ? Array.from(pictureDocx(shape.body))
+    : shape.vmlFirst ? Array.from(vmlThenDrawingDocx(text, pictures))
     : shape.linked ? Array.from(linkedPicturesDocx(text, pictures))
     : shape.inTextRun ? Array.from(pictureInTextRunDocx(text, pictures[0]))
     : shape.splitByDeletedBreak ? Array.from(splitByDeletedBreakDocx(shape.splitByDeletedBreak.theirs)) : null;
@@ -853,4 +856,68 @@ test('a refused edit across paragraphs, one of which had a picture taken out, is
   await page.keyboard.press('Delete');
 
   expect(await page.evaluate(() => (window as any).seen)).toEqual([{ code: 'refused_for_test', pictures: 1, shown: 1 }]);
+});
+
+// Issue #1928, a review of the fix: a paragraph whose picture the page view placed on the page is not split across pages,
+// so ArrowDown at its end moves on into the next paragraph, as from any other.
+test('in page view, ArrowDown at the end of a paragraph with a picture placed on the page moves into the next paragraph', async ({ page }) => {
+  await openWithPictures(page, 'ab cd', [0], { paginated: true }, undefined, { placedFirst: true, next: 'cd ef' });
+  await page.evaluate(() => {
+    const block: HTMLElement = Array.from((window as any).container.querySelectorAll('[data-anchor][contenteditable="true"]') as NodeListOf<HTMLElement>)
+      .find((candidate) => candidate.textContent === 'ab cd')!;
+    block.focus();
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const [first, second] = (await savedParagraphs(page)).split('|');
+  expect(first).toBe('ab cd');
+  expect(second.replace('z', '')).toBe('cd ef');
+  expect(second).toContain('z');
+});
+
+// Issue #1927, a review of the follow-up: after a format, a caret before a tracked deletion that a picture follows stays
+// where it was, before the deletion, so text typed next is saved before the deleted text. Only a caret that came back on
+// the wrong side of the pictures at its offset moves.
+test('Ctrl+B with the caret before a tracked deletion a picture follows keeps the text typed next before the deletion', async ({ page }) => {
+  await openWithPictures(page, '', [], { trackedChanges: 1 }, undefined, { body: textRun('ab')
+    + '<w:del w:id="9" w:author="Counsel A" w:date="2026-05-01T09:00:00Z"><w:r><w:delText>xy</w:delText></w:r></w:del>'
+    + drawingRun(1) + textRun('cd') });
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    window.getSelection()!.collapse(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode(), 2);
+  });
+  await page.keyboard.press('Control+b');
+  // The caret is still before the shown deletion, where the text typed next is drawn and saved.
+  expect(await page.evaluate(() => window.getSelection()!.getRangeAt(0)
+    .comparePoint((window as any).block().querySelector('del'), 0))).toBe(1);
+  await page.keyboard.type('x');
+  const { xml, failures } = await saved(page);
+  expect(failures).toEqual([]);
+  expect(xml.indexOf('>x</w:t>')).toBeGreaterThan(0);
+  expect(xml.indexOf('>x</w:t>')).toBeLessThan(xml.indexOf('>xy</w:delText>'));
+});
+
+// A paragraph showing only a floating picture shows a placeholder space after it, which the session does not hold: the
+// caret after that space is after the picture, and an alignment keeps it there.
+test('an alignment with the caret after a floating picture a paragraph shows alone keeps the caret after the picture', async ({ page }) => {
+  await openWithPictures(page, '', [0], {}, undefined, { floating: true });
+  await page.evaluate(() => {
+    const block: HTMLElement = (window as any).block();
+    block.focus();
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await page.evaluate(() => (window as any).editor.setAlignment('center'));
+  await page.keyboard.type('x');
+  expect((await saved(page)).content).toBe('[Picture 1]x');
 });
