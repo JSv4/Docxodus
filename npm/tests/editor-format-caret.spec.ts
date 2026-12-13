@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
 import { test, expect, Page } from '@playwright/test';
 import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 
@@ -6,6 +9,7 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 // to the paragraph's start, and the next character typed landed there (issue #1927). It stays where it was.
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const PICTURE = Array.from(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'TestFiles', 'img.png')));
 
 /** `Hello world` (a numbered list item when `listItem`, or an empty paragraph when `empty`), then `Next paragraph`. */
 function docx(listItem = false, empty = false): Uint8Array {
@@ -62,7 +66,8 @@ async function saved(page: Page, property: string) {
       const id = Object.keys(session.project().anchorIndex).find((anchor) => /^(p|li):body:/.test(anchor))!;
       const doc = new DOMParser().parseFromString(session.raw.getXml(id), 'application/xml');
       const runs = Array.from(doc.getElementsByTagNameNS(W, 'r'));
-      const text = (r: Element) => Array.from(r.getElementsByTagNameNS(W, 't'), (t) => t.textContent).join('');
+      const text = (r: Element) => r.getElementsByTagNameNS(W, 'drawing').length ? '[picture]'
+        : Array.from(r.getElementsByTagNameNS(W, 't'), (t) => t.textContent).join('');
       return {
         text: runs.map(text).join(''),
         formatted: runs.filter((r) => r.getElementsByTagNameNS(W, property).length).map(text).join(''),
@@ -192,4 +197,71 @@ test('a font size set from a control that took the focus keeps the caret in text
   });
   await page.keyboard.type('X');
   expect(await saved(page, 'sz')).toEqual({ text: 'aXbc', formatted: 'aXbc', failures: 0 });
+});
+
+/** Open a paragraph of `text` built through the session, with a 20pt picture at offset `picture` when given, then `Next
+ *  paragraph`, and put the caret at the paragraph's end, or just before or after its picture. */
+async function openBuilt(page: Page, text: string, caret: 'end' | 'before' | 'after', picture?: number) {
+  await page.goto('/test-harness.html');
+  await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
+  await page.evaluate(({ text, caret, picture, png }) => {
+    const w = window as any;
+    const D = w.Docxodus;
+    const session = D.openTypedSession(D.DocxSessionBridge.CreateBlankDocx());
+    const first = () => Object.keys(session.project().anchorIndex).find((id) => id.startsWith('p:'))!;
+    if (!session.replaceText(first(), text).success) throw new Error('replaceText');
+    if (picture !== undefined
+      && !session.insertImage(first(), picture, new Uint8Array(png), { widthPoints: 20, heightPoints: 20 }).success) throw new Error('insertImage');
+    if (!session.insertParagraph(first(), 'after', 'Next paragraph').success) throw new Error('insertParagraph');
+    const bytes = session.save();
+    session.close();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    w.failures = [];
+    w.editor = D.DocxEditor.open(container, bytes, D, { onEditFailed: (failure: unknown) => w.failures.push(failure) });
+    const block = container.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]')!;
+    block.focus();
+    const image = block.querySelector('img');
+    if (caret !== 'end' && image) {
+      window.getSelection()!.collapse(image.parentNode, Array.prototype.indexOf.call(image.parentNode!.childNodes, image) + (caret === 'after' ? 1 : 0));
+      return;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  }, { text, caret, picture, png: PICTURE });
+}
+
+// The caret's place is kept as an offset in the paragraph's text. Every space a paragraph ends with is its text, so a
+// caret after them stays after them; and a picture takes no place in the text, so its two sides share an offset, and the
+// caret keeps the side it was on, also when a control took the focus. Control: just before the picture.
+test('Ctrl+B with the caret after the spaces a paragraph ends with keeps the caret after them', async ({ page }) => {
+  await openBuilt(page, 'Hello   ', 'end');
+  await page.keyboard.press('Control+b');
+  await page.keyboard.type('z');
+  expect(await saved(page, 'b')).toEqual({ text: 'Hello   z', formatted: 'Hello   z', failures: 0 });
+});
+
+for (const side of ['after', 'before'] as const) {
+  test(`Ctrl+B with the caret just ${side} a picture keeps the caret ${side} it`, async ({ page }) => {
+    await openBuilt(page, 'Lead  tail', side, 5);
+    await page.keyboard.press('Control+b');
+    await page.keyboard.type('x');
+    expect((await saved(page, 'b')).text).toBe(side === 'after' ? 'Lead [picture]x tail' : 'Lead x[picture] tail');
+  });
+}
+
+test('a font size set from a control that took the focus keeps the caret after a picture', async ({ page }) => {
+  await openBuilt(page, 'Lead  tail', 'after', 5);
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 0)));
+  await page.evaluate(() => {
+    const box = document.createElement('input');
+    document.body.appendChild(box);
+    box.focus();
+    (window as any).editor.setFontSize(20);
+  });
+  await page.keyboard.type('x');
+  expect((await saved(page, 'sz')).text).toBe('Lead [picture]x tail');
 });

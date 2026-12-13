@@ -2595,6 +2595,20 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
 }
 
 /** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
+/** How many of `block`'s pictures at the content offset of the collapsed `caret` stand before it. A picture takes no
+ *  place in the text, so that offset alone does not tell which side of one the caret is on. */
+function picturesBefore(block: HTMLElement, caret: Range): number {
+  const at = contentOffsetOf(block, caret.startContainer, caret.startOffset);
+  return livePictures(block).filter((picture) => elementOffset(block, picture) === at && caret.comparePoint(picture, 0) < 0).length;
+}
+
+/** Put the collapsed caret of `block` past the first `count` of its pictures at content offset `at` (`picturesBefore`). */
+function caretPastPictures(block: HTMLElement, at: number, count: number): void {
+  const picture = livePictures(block).filter((candidate) => elementOffset(block, candidate) === at)[count - 1];
+  if (picture) block.ownerDocument.defaultView?.getSelection()?.collapse(picture.parentNode!,
+    Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + 1);
+}
+
 function selectRange(el: HTMLElement, start: number, length: number): void {
   const sel = typeof window !== "undefined" ? window.getSelection() : null;
   if (!sel || !el.isConnected) return;
@@ -2822,10 +2836,11 @@ export class DocxEditor {
    */
   private lastSelection: { unid: string; span: { start: number; length: number } } | null = null;
 
-  /** Where a collapsed caret last sat in an editable block, its content offset in that block as the page showed it then,
-   *  for the same controls: a format they apply to the whole paragraph puts the caret back there (`showFormatted`), read
-   *  through that block, which a commit on blur may have drawn again since. */
-  private lastCaret: { unid: string; offset: number; block: HTMLElement } | null = null;
+  /** Where a collapsed caret last sat in an editable block, its content offset in that block as the page showed it then
+   *  and the pictures at that offset it was after (`picturesBefore`), for the same controls: a format they apply to the
+   *  whole paragraph puts the caret back there (`showFormatted`), read through that block, which a commit on blur may
+   *  have drawn again since. */
+  private lastCaret: { unid: string; offset: number; pictures: number; block: HTMLElement } | null = null;
 
   /**
    * Stable bookmark for a selection spanning independent editable blocks. Native controls such as
@@ -3031,7 +3046,8 @@ export class DocxEditor {
       this.lastCrossBlockSelection = null;
       const unid = block.getAttribute("data-anchor");
       if (unid && block.contains(range.startContainer))
-        this.lastCaret = { unid, offset: contentOffsetOf(block, range.startContainer, range.startOffset), block };
+        this.lastCaret = { unid, offset: contentOffsetOf(block, range.startContainer, range.startOffset),
+          pictures: picturesBefore(block, range), block };
       return;
     }
     if (
@@ -6596,7 +6612,13 @@ export class DocxEditor {
     span: { start: number; length: number } | null, force = false, remount = false): void {
     const live = span ? null : caretOffsetIn(block);
     const kept = !span && live === null && this.lastCaret?.unid === unid ? this.lastCaret : null;
-    const caret = live !== null ? trimmedSplitOffset(block, live) : kept ? trimmedSplitOffset(kept.block, kept.offset) : null;
+    // Past the spaces the page shows before the text that the session does not hold (`trimBounds`), but not clamped at
+    // the text's end as an offset sent to the session is: every space the paragraph ends with may be its own, and the
+    // redraw puts an offset past its end at its end. Then past the pictures at that offset the caret was after.
+    const unpadded = (from: HTMLElement, offset: number) => Math.max(0, offset - trimBounds(from).leading);
+    const caret = live !== null ? unpadded(block, live) : kept ? unpadded(kept.block, kept.offset) : null;
+    const selection = block.ownerDocument.defaultView?.getSelection();
+    const pictures = live !== null && selection?.rangeCount ? picturesBefore(block, selection.getRangeAt(0)) : kept?.pictures ?? 0;
     let fresh: HTMLElement | null;
     if (this.affectsList(res) || force) {
       this.refreshAfter(block, this.blockIndex(block), false, remount);
@@ -6605,6 +6627,7 @@ export class DocxEditor {
     } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret);
     if (fresh && span) selectRange(fresh, span.start, span.length);
     else if (caret === null) fresh?.focus();
+    else if (fresh && pictures) caretPastPictures(fresh, caret, pictures);
   }
 
   /**
