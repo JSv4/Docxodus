@@ -686,6 +686,14 @@ function keepsTrailingSpace(block: HTMLElement): boolean {
   return /\u00a0$/.test(text) && block.dataset.typedTrailingSpace === "1";
 }
 
+/** `text` without the copies of `unit` it ends with. A scan, not a regular expression: one anchored only at the end tries
+ *  again from every start, which takes long on text holding many copies. */
+function trimTrailing(text: string, unit: string): string {
+  let end = text.length;
+  while (end >= unit.length && text.startsWith(unit, end - unit.length)) end -= unit.length;
+  return text.slice(0, end);
+}
+
 /** Record whether the last input left a typed space at the end of the block \u2014 see
  *  {@link keepsTrailingSpace}. */
 function noteTypedSpace(block: HTMLElement, event: Event): void {
@@ -967,6 +975,14 @@ function moveAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void {
   const after = selection.rangeCount ? selection.getRangeAt(0) : null;
   if (after && block.contains(after.startContainer)) {
     ev.preventDefault();
+    // A step into a tab's empty box or the box's layout wrapper, from the mark that holds the caret after the tab, is at
+    // the tab's start: there, where text before it shows it, or the next step would only move the caret into that text
+    // (#1928).
+    const landed = after.startContainer.nodeType === 1 ? after.startContainer as Element : after.startContainer.parentElement;
+    const inTab = !!landed && (!!landed.closest("[data-docx-tab]")
+      || (landed.childElementCount === 1 && landed.firstElementChild!.hasAttribute("data-docx-tab")));
+    const at = inTab ? caretOffsetIn(block) : null;
+    if (at !== null) collapseAtContentOffset(block, selection, at);
     return;
   }
   selection.removeAllRanges();
@@ -1086,13 +1102,21 @@ function nodeAfter(block: HTMLElement, node: Node, offset: number): Node | null 
 /** Put the caret at (`node`, `offset`) of `block` in a direction mark that holds it there, when what comes next is
  *  content that holds no place for the caret (a field atom, a shown deletion, a note or comment mark), with nothing
  *  editable before it. Chromium would put a caret right there elsewhere, and text typed next would land on the line
- *  before a break, or after the deletion (issues #1912, #1914, #1926). Returns whether it did. */
+ *  before a break, before a tab just typed, or after the deletion (issues #1912, #1914, #1926, #1928). Returns whether
+ *  it did. */
 function holdCaretBeforeIsland(block: HTMLElement, selection: Selection, node: Node, offset: number): boolean {
   // What follows: nothing editable before an island.
   const next = nodeAfter(block, node, offset);
   const island = next?.nodeType === 1 ? next as Element : next?.parentElement ?? null;
   if (!island?.closest('[contenteditable="false"]') || !block.contains(island)) return false;
   if (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset))) return false;
+  // One already there holds it (the caret came back to it, before the mark or after it).
+  for (const kept of node.nodeType === 1 ? [node.childNodes[offset], node.childNodes[offset - 1]] : []) {
+    if (kept instanceof Text && caretHolders.has(kept)) {
+      selection.collapse(kept, kept.length);
+      return true;
+    }
+  }
   const rtl = block.ownerDocument.defaultView!.getComputedStyle(node.nodeType === 1 ? node as Element : node.parentElement!).direction === "rtl";
   const mark = rtl ? "\u200F" : "\u200E";
   const holder = block.ownerDocument.createTextNode(mark);
@@ -1122,7 +1146,8 @@ function moveAcrossTab(block: HTMLElement, ev: KeyboardEvent): void {
   const source = before.startContainer.nodeType === 1 ? before.startContainer as Element : before.startContainer.parentElement!;
   const rtl = block.ownerDocument.defaultView!.getComputedStyle(source).direction === "rtl";
   const step = order < 0 ? 1 : order > 0 ? -1 : (ev.key === "ArrowRight") !== rtl ? 1 : -1;
-  const crossed = after === at && text[step > 0 ? at : at - 1] === "\t";
+  // The step crosses the tab and no more: past it, Chromium's step can take a field atom after it too.
+  const crossed = after !== at + step && text[step > 0 ? at : at - 1] === "\t";
   collapseAtContentOffset(block, selection, crossed ? at + step : after);
 }
 
@@ -1136,6 +1161,9 @@ function collapseAtContentOffset(block: HTMLElement, selection: Selection, offse
     at = Array.prototype.indexOf.call(node.parentNode.childNodes, node) + 1;
     node = node.parentNode;
   }
+  // Right before content that holds no place for the caret, as a field atom or a shown deletion, a direction mark holds
+  // it: Chromium would type before the tab (issue #1928).
+  if (holdCaretBeforeIsland(block, selection, node, at)) return;
   // A terminal empty box has no native caret stop after it. The same unstamped BR Chromium
   // uses for an empty line supplies one; atomText excludes this placeholder from saved text.
   if (node === block && at === block.childNodes.length) block.append(block.ownerDocument.createElement("br"));
@@ -2489,6 +2517,41 @@ function caretRect(p: DomSelectionPoint): DOMRect | null {
   }
 }
 
+/**
+ * Whether the collapsed caret in `block` is on the block's first line (`down` false) or its last (`down` true), read from
+ * the characters' boxes, not the caret's: at a soft line wrap one point both ends a line and starts the next, and its box
+ * is the line before's. Going up, the character after the caret tells its line, and going down the one before it, or the
+ * other one at the block's edge or after a line break; the empty line after a break the text ends with is the last. A
+ * block without characters is one line. Without layout it is no edge, and the browser's own step stands.
+ * The page does not say which of the two lines a caret right at a soft wrap shows on, so it is taken for the one that
+ * makes the browser take the step: at worst one more press reaches the next paragraph, and no line is skipped.
+ */
+function caretOnEdgeLine(block: HTMLElement, down: boolean): boolean {
+  const caret = caretOffsetIn(block);
+  if (caret === null) return false;
+  const text = blockContentText(block);
+  if (!text.length) return true;
+  if (text.endsWith("\n") && caret === text.length) return down;
+  if (down && text.endsWith("\n")) return false;
+  const at = down ? (caret > 0 && text[caret - 1] !== "\n" ? caret - 1 : caret) : Math.min(caret, text.length - 1);
+  const box = (offset: number) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, down);
+  const [mine, edge] = [box(at), box(down ? text.length - 1 : 0)];
+  if (!mine || !edge) return false;
+  return Math.min(mine.bottom, edge.bottom) - Math.max(mine.top, edge.top) > Math.min(mine.height, edge.height) / 2;
+}
+
+/** The box of the field shown as one atom whose counted text holds content `offset` of `block`, on the line its text
+ *  ends on (`last`) or starts on. The range helpers map every offset inside such a field to one of its edges, so the
+ *  one-character range at its last character has no box of its own. */
+function fieldBox(block: HTMLElement, offset: number, last: boolean): DOMRect | null {
+  const field = liveFields(block).find((candidate) => {
+    const at = elementOffset(block, candidate);
+    return offset >= at && offset < at + stripBidi(fieldText(candidate)).length;
+  });
+  const boxes = field?.getClientRects();
+  return boxes?.length ? boxes[last ? boxes.length - 1 : 0] : null;
+}
+
 /** True when carets at `a` and `b` sit on the same line (their boxes overlap vertically). */
 function sameLine(a: DomSelectionPoint, b: DomSelectionPoint): boolean {
   const ra = caretRect(a), rb = caretRect(b);
@@ -3082,6 +3145,13 @@ export class DocxEditor {
     if (this.extendSelectionByClick(event)) { this.clearDragSelection(); return; }
     const target = event.target instanceof Node ? event.target : null;
     const origin = this.editableBlockOf(target);
+    // A list item's number is no place for the caret, and text typed after a click on it went nowhere: the caret goes to
+    // the start of the item's text instead (issue #1928).
+    if (origin && target instanceof Element && target.closest("[data-list-marker]")) {
+      event.preventDefault();
+      placeCaretAtStart(origin);
+      return;
+    }
     if (!origin || isInMarker(target)) return;
     const anchor = caretPointFromClient(document, event.clientX, event.clientY);
     if (!anchor || this.editableBlockOf(anchor.node) !== origin) return;
@@ -4683,7 +4753,7 @@ export class DocxEditor {
 
   private onKeydown(el: HTMLElement, ev: KeyboardEvent): void {
     if (this.closed) return;
-    if (this.crossBlockKey(el, ev)) return;
+    if (this.crossBlockKey(el, ev) || this.moveCaretAcrossBlocks(el, ev)) return;
     moveAcrossDirectionMarks(el, ev);
     deleteAcrossDirectionMarks(el, ev);
     moveAcrossTab(el, ev);
@@ -5377,10 +5447,23 @@ export class DocxEditor {
       // Line breaks alone go in as a span insertion too: as markdown, a paragraph's only break is lost.
       const breaksOnly = /^\n+$/.test(typedText);
       if (!pictured && !besideShownDeletion && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
-        const whole = this.parseEdit(
-          this.exports.DocxSessionBridge.ReplaceText(this.handle, fullId, serializeInlineMarkdown(el)),
+        // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step.
+        const breaks = typedText.slice(trimTrailing(typedText, "\n").length);
+        const bridge = this.exports.DocxSessionBridge;
+        const tx = breaks && undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
+        let whole = this.parseEdit(
+          bridge.ReplaceText(this.handle, fullId, trimTrailing(serializeInlineMarkdown(el), "  \n")),
           { expectRejection: true },
         );
+        const held = whole.success && breaks ? this.sessionTextOf(whole.modified?.[0]?.id ?? fullId) : null;
+        if (held !== null) {
+          whole = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, whole.modified?.[0]?.id ?? fullId, held.length, 0, breaks),
+            { expectRejection: true });
+        }
+        if (tx !== undefined) {
+          if (whole.success) bridge.CommitTransaction!(tx);
+          else bridge.RollbackTransaction?.(tx);
+        }
         if (whole.success || whole.error?.code !== "tracked_operation_unsupported") {
           if (!whole.success) this.reportEditFailure(whole.error);
           return whole;
@@ -6111,9 +6194,50 @@ export class DocxEditor {
     return true;
   }
 
-  /** The point in `target`'s first (going down) or last (going up) line nearest the x of `from`. */
-  private pointOnLineOf(target: HTMLElement, from: DomSelectionPoint, down: boolean): DomSelectionPoint | null {
-    const x = caretRect(from)?.left ?? null;    // (no layout: the caller falls back to the block's edge)
+  /**
+   * ArrowUp on a block's first line, or ArrowDown on its last (`caretOnEdgeLine`), moves the caret on into the nearest point
+   * of the line of the paragraph above or below, as in Word and as Shift+ArrowUp/Down already extend (issue #1928). Each
+   * block is its own editing host, which the browser's own step never leaves; at a list item's start it put the caret
+   * before the item's number instead. Anywhere else the browser's own step stands, with the column it keeps across
+   * steps; so does a step in a table or a header or footer, and out of the body into a note or back. Returns true when
+   * it moved the caret.
+   */
+  private moveCaretAcrossBlocks(el: HTMLElement, ev: KeyboardEvent): boolean {
+    if ((ev.key !== "ArrowUp" && ev.key !== "ArrowDown") || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey
+      || ev.isComposing || el.closest("table") || this.isBandBlock(el)) return false;
+    const sel = el.ownerDocument.defaultView?.getSelection();
+    const down = ev.key === "ArrowDown";
+    if (!sel?.isCollapsed || !sel.focusNode || !el.contains(sel.focusNode) || !caretOnEdgeLine(el, down)) return false;
+    // The nearest block of the same story (the anchor's scope: the body, or a note), past a note the page view lays out
+    // between two body paragraphs.
+    const scope = (block: HTMLElement) => this.anchorIdOf(block)?.split(":")[1];
+    const story = this.storyBlocks(el);
+    let at = story.indexOf(el) + (down ? 1 : -1);
+    while (story[at] && scope(story[at]) !== scope(el)) at += down ? 1 : -1;
+    const target = story[at];
+    // A paragraph the page view splits across pages goes on in a fragment of its own, which is no block (`spansPages`):
+    // at that edge the browser's own step stands, rather than one that skips the fragment.
+    if (!target || target.closest("table") || this.spansPages(down ? el : target)) return false;
+    ev.preventDefault();
+    // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there.
+    const from = { node: sel.focusNode, offset: sel.focusOffset };
+    const x = caretRect(from)?.left;
+    target.scrollIntoView({ block: "nearest" });
+    const point = this.pointOnLineOf(target, from, down, x) ?? DocxEditor.blockEdge(target, !down);
+    const offset = contentOffsetOf(target, point.node, point.offset);
+    const unid = target.getAttribute("data-anchor");
+    // The block left commits as it loses the focus, which can draw the page again.
+    target.focus({ preventScroll: true });
+    const now = target.isConnected ? target : this.editableList().find((block) => block.getAttribute("data-anchor") === unid);
+    // At offset 0 the caret goes before a tracked deletion the text starts with, as at the start of the line.
+    if (now) offset === 0 ? placeCaretAtStart(now) : placeCaretAtOffset(now, offset);
+    return true;
+  }
+
+  /** The point in `target`'s first (going down) or last (going up) line nearest the x of `from` (or `left`, read from it
+   *  before the page scrolled). */
+  private pointOnLineOf(target: HTMLElement, from: DomSelectionPoint, down: boolean, left?: number): DomSelectionPoint | null {
+    const x = left ?? caretRect(from)?.left ?? null;    // (no layout: the caller falls back to the block's edge)
     const box = target.getBoundingClientRect();
     if (x === null || box.height === 0) return null;
     const y = down ? box.top + Math.min(4, box.height / 2) : box.bottom - Math.min(4, box.height / 2);

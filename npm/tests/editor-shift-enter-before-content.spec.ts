@@ -509,3 +509,147 @@ test('End and Enter on a paragraph ending in a tracked deletion, then typing, sa
   await page.keyboard.type('z');
   expect(await savedTexts(page)).toEqual(['Keep this', '-[ tail]z', 'Other paragraph']);
 });
+// Issue #1928: Tab just before such content types a tab, and the caret goes after it. Chromium typed the next character
+// before the tab, unless a direction mark holds the caret after it, as after Shift+Enter. ArrowRight across a tab there
+// puts the caret in the same place. Control: before text that is not deleted.
+const tabRows: { name: string; paragraph: string; after: string; tracked?: boolean; expected: string }[] = [
+  { name: 'before a field atom', paragraph: pennant + ifField('flag'), after: 'Pennant ', expected: 'Pennant →z⟦⟦blue⟧flag⟧' },
+  { name: 'before a tracked deletion at the end', paragraph: keepThis, after: 'Keep this', tracked: true, expected: 'Keep this→z-[ tail]' },
+  { name: 'control: before text that is not deleted', paragraph: run('Keep this tail'), after: 'Keep this', expected: 'Keep this→z tail' },
+];
+for (const row of tabRows) {
+  test(`Tab ${row.name}, then typing, saves the text after the tab`, async ({ page }) => {
+    await open(page, `<w:p>${row.paragraph}</w:p>`, row.after, row.tracked);
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('z');
+    expect(await savedTexts(page)).toEqual([row.expected, 'Other paragraph']);
+    expect(await page.evaluate(() => (window as any).failures.length)).toBe(0);
+  });
+}
+
+test('ArrowRight across a tab just before a field atom, then typing, saves the text after the tab', async ({ page }) => {
+  await open(page, `<w:p>${run('Pennant')}<w:r><w:tab/></w:r>${ifField('flag')}</w:p>`, 'Pennant');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('z');
+  expect(await savedTexts(page)).toEqual(['Pennant→z⟦⟦blue⟧flag⟧', 'Other paragraph']);
+});
+
+// Issue #1928: text typed into an empty paragraph goes in from its start, as markdown, where a break at the paragraph's
+// end is lost: a Shift+Enter after it was saved as two spaces. Control: a break with text after it.
+for (const [after, expected] of [['', 'abc|'], ['def', 'abc|def']]) {
+  test(`typing, Shift+Enter${after ? ' and more typing' : ''} in an empty paragraph save the text and its line break`, async ({ page }) => {
+    await open(page, '<w:p/>', '');
+    await page.keyboard.type('abc');
+    await page.keyboard.press('Shift+Enter');
+    if (after) await page.keyboard.type(after);
+    expect(await saved(page)).toEqual({ text: expected, directionMark: false, failures: 0 });
+  });
+}
+
+// A space typed on the line after that break does not save the break twice (a review of the fix).
+test('typing, Shift+Enter and a space in an empty paragraph save one line break', async ({ page }) => {
+  await open(page, '<w:p/>', '');
+  await page.keyboard.type('abc');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type(' ');
+  const { text, failures } = await saved(page);
+  expect(text.startsWith('abc|')).toBe(true);
+  expect(text.split('|').length - 1).toBe(1);
+  expect(failures).toBe(0);
+});
+
+// ArrowDown at the end of a paragraph that ends with a field shown as one atom moves into the next paragraph too: the
+// line is read from the field's box, as the last character, inside it, has none of its own (a review of the fix).
+// Controls: ArrowUp at the start of one that starts with it, and a paragraph that ends in text.
+test('ArrowDown at the end of a paragraph ending in a field atom moves into the next paragraph', async ({ page }) => {
+  await open(page, `<w:p>${pennant}${ifField('flag')}</w:p>`, 'Pennant ');
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  const [first, second] = await savedTexts(page);
+  expect(first).toBe('Pennant ⟦⟦blue⟧flag⟧');
+  expect(second.replace('z', '')).toBe('Other paragraph');
+  expect(second).toContain('z');
+});
+
+test('control: ArrowUp at the start of a paragraph starting with a field atom moves into the paragraph above', async ({ page }) => {
+  await open(page, `<w:p>${run('Above it all')}</w:p><w:p>${ifField('flag')}${run(' after')}</w:p>`, 'Above it all');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('z');
+  const [first, second] = await savedTexts(page);
+  expect(first.replace('z', '')).toBe('Above it all');
+  expect(first).toContain('z');
+  expect(second).toBe('⟦⟦blue⟧flag⟧ after');
+});
+
+test('control: ArrowDown at the end of a paragraph ending in text after a field atom moves into the next paragraph', async ({ page }) => {
+  await open(page, `<w:p>${pennant}${ifField('flag')}${run(' ahead')}</w:p>`, 'Pennant ');
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect(await savedTexts(page)).toEqual(['Pennant ⟦⟦blue⟧flag⟧ ahead', 'Other paragraphz']);
+});
+
+// In page view, a paragraph split across pages goes on in a fragment of its own on the next page, which is no block:
+// ArrowDown at the end of its first part, or ArrowUp into it from the paragraph after it, leaves the step to the browser
+// rather than skip that fragment (a review of the fix). Control: an ordinary paragraph is still left.
+const splitAcrossPages = `<w:p>${run('Alpha')}<w:r><w:br w:type="page"/></w:r>${run('Omega')}</w:p>`;
+test('in page view, ArrowDown at the end of the first part of a split paragraph does not skip its second part', async ({ page }) => {
+  await open(page, splitAcrossPages, 'Alpha', false, true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[1]).toBe('Other paragraph');
+});
+
+test('in page view, ArrowUp at the start of the paragraph after a split one does not skip the split one\'s second part', async ({ page }) => {
+  await open(page, splitAcrossPages, 'Alpha', false, true);
+  await page.evaluate(() => {
+    const block = Array.from(document.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
+      .find((candidate) => (candidate.textContent ?? '').includes('Other paragraph'))!;
+    block.focus();
+    window.getSelection()!.collapse(document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode(), 0);
+  });
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('z');
+  expect((await savedTexts(page))[0].split('|')[0]).toBe('Alpha');
+});
+
+test('control: in page view, ArrowDown at the end of an ordinary paragraph moves into the next paragraph', async ({ page }) => {
+  await open(page, `<w:p>${run('Alpha Omega')}</w:p>`, 'Alpha Omega', false, true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('z');
+  const [first, second] = await savedTexts(page);
+  expect(first).toBe('Alpha Omega');
+  expect(second.replace('z', '')).toBe('Other paragraph');
+  expect(second).toContain('z');
+});
+
+// Bold that an empty paragraph's mark gives the text typed into it stays on it, and the break at its end is kept too.
+test('typing and Shift+Enter in an empty paragraph whose mark is bold save the bold text and its line break', async ({ page }) => {
+  await open(page, '<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr></w:p>', '');
+  await page.keyboard.type('abc');
+  await page.keyboard.press('Shift+Enter');
+  expect(await saved(page)).toEqual({ text: 'abc|', directionMark: false, failures: 0 });
+  expect(await page.evaluate(() => {
+    const w = window as any;
+    const session = w.Docxodus.openTypedSession(w.editor.save());
+    try {
+      const id = Object.keys(session.project().anchorIndex).find((anchor) => anchor.startsWith('p:body:'))!;
+      return /<w:r\b[^>]*>\s*<w:rPr\b[^>]*>[\s\S]*?<w:b\b[\s\S]*?<w:t\b[^>]*>abc<\/w:t>/.test(session.raw.getXml(id));
+    } finally {
+      session.close();
+    }
+  })).toBe(true);
+});
+
+// The mark that holds the caret after a tab takes no key press of its own: ArrowLeft twice goes to the character before
+// the tab, and ArrowRight twice back to after the tab.
+test('Tab before a field atom, then ArrowLeft twice and ArrowRight twice, then typing, saves the text after the tab', async ({ page }) => {
+  await open(page, `<w:p>${pennant}${ifField('flag')}</w:p>`, 'Pennant ');
+  await page.keyboard.press('Tab');
+  for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowRight', 'ArrowRight']) await page.keyboard.press(key);
+  await page.keyboard.type('z');
+  expect(await savedTexts(page)).toEqual(['Pennant →z⟦⟦blue⟧flag⟧', 'Other paragraph']);
+});

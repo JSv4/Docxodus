@@ -201,3 +201,25 @@ test('control: Enter after typing a space and text into a list item emptied and 
   expect(paragraphs.map((p) => p.text)).toEqual(['1. x', '2.']);
   expect(failures).toEqual([]);
 });
+
+// ArrowDown on the body's last paragraph stays in the body, as in Word: a note is a story of its own (#1928).
+test('ArrowDown at the end of the body\'s last paragraph does not move into a note', async ({ page }) => {
+  await open(page, noteDocument(), false);
+  await select(page, 'Lead', ' here');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('X');
+  expect((await saved(page, 'p:body:')).paragraphs.map((p) => p.text)).toEqual(['Lead hereX']);
+  expect((await saved(page, 'p:fn:')).paragraphs.map((p) => p.text)).toEqual([' A note. alpha beta']);
+});
+
+// In page view a page's notes come after its last paragraph: ArrowDown there goes on to the next page's first paragraph.
+test('in page view, ArrowDown from the last paragraph of a page with a note goes to the next page\'s first paragraph', async ({ page }) => {
+  await open(page, noteDocument(`<w:p><w:pPr><w:pageBreakBefore/></w:pPr>${run('Second page')}</w:p>`), true);
+  await select(page, 'Lead', ' here');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('X');
+  const body = (await saved(page, 'p:body:')).paragraphs.map((p) => p.text);
+  expect(body[0]).toBe('Lead here');
+  expect(body[1]).toContain('X');
+  expect((await saved(page, 'p:fn:')).paragraphs.map((p) => p.text)).toEqual([' A note. alpha beta']);
+});
