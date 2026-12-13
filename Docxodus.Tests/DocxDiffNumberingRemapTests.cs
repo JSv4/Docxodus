@@ -271,8 +271,8 @@ public class DocxDiffNumberingRemapTests
         Assert.Empty(main.Descendants(W + "pPrChange"));
     }
 
-    /// <summary>The document with its list restarted at 5 for its instance only, as Word's "Set Numbering Value" writes
-    /// it: a <c>w:lvlOverride</c> holding a <c>w:startOverride</c> on the <c>w:num</c>, the definition unchanged.</summary>
+    /// <summary>The document with its list restarted at 5 for its instance only: a <c>w:lvlOverride</c> holding a
+    /// <c>w:startOverride</c> on its one <c>w:num</c>, the definition unchanged.</summary>
     private static WmlDocument WithListRestartedAtFive(WmlDocument source)
     {
         using var stream = new MemoryStream();
@@ -330,5 +330,60 @@ public class DocxDiffNumberingRemapTests
         Assert.Empty(main.Descendants(W + "pPrChange"));
         Assert.Single(numbering.Root!.Elements(W + "num"));
         Assert.Equal(new[] { "1", "1" }, main.Descendants(W + "numId").Select(n => (string?)n.Attribute(W + "val")));
+    }
+
+    /// <summary>The document with its items from <paramref name="from"/> on moved to a second <c>w:num</c> on the same
+    /// definition that restarts at 5, as Word restarts a list partway down (TestFiles/DB012-Lists-With-Different-Numberings.docx
+    /// has this shape).</summary>
+    private static WmlDocument WithLaterItemsRestartedAtFive(WmlDocument source, int from)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(source.DocumentByteArray);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+        {
+            var mainPart = doc.MainDocumentPart!;
+            XDocument Load(OpenXmlPart part) { using var reader = part.GetStream(); return XDocument.Load(reader); }
+            void Save(OpenXmlPart part, XDocument xml)
+            {
+                using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+                writer.Write(xml.ToString(SaveOptions.DisableFormatting));
+            }
+            var numbering = Load(mainPart.NumberingDefinitionsPart!);
+            numbering.Root!.Add(new XElement(W + "num", new XAttribute(W + "numId", "2"),
+                new XElement(W + "abstractNumId", new XAttribute(W + "val", "0")),
+                new XElement(W + "lvlOverride", new XAttribute(W + "ilvl", "0"),
+                    new XElement(W + "startOverride", new XAttribute(W + "val", "5")))));
+            Save(mainPart.NumberingDefinitionsPart!, numbering);
+            var document = Load(mainPart);
+            foreach (var numId in document.Descendants(W + "numId").Skip(from))
+                numId.SetAttributeValue(W + "val", "2");
+            Save(mainPart, document);
+        }
+        return new WmlDocument("restarted.docx", stream.ToArray());
+    }
+
+    [Fact]
+    public void ListRestartedThroughANewInstance_IsTrackedAsANumberingChange()
+    {
+        // The same review finding, in the shape Word writes: the later items move to a second instance of the definition
+        // that restarts at 5. That instance was taken for the original's list as well, so the restart was lost.
+        var texts = new[] { "alpha item one", "beta item two", "gamma item three", "delta item four" };
+        var left = NumberedDoc("decimal", texts);
+        var right = WithLaterItemsRestartedAtFive(NumberedDoc("decimal", texts), from: 2);
+
+        var (main, numbering) = OpenParts(DocxDiff.Compare(left, right));
+
+        var ids = main.Descendants(W + "p")
+            .Select(p => (string?)p.Element(W + "pPr")?.Element(W + "numPr")?.Element(W + "numId")?.Attribute(W + "val"))
+            .ToList();
+        Assert.Equal(4, ids.Count);
+        Assert.Equal(new[] { "1", "1" }, ids.Take(2));
+        Assert.Equal(ids[2], ids[3]);
+        var restarted = numbering.Root!.Elements(W + "num").Single(n => (string?)n.Attribute(W + "numId") == ids[2]);
+        Assert.Equal("5", (string?)restarted.Descendants(W + "startOverride").Single().Attribute(W + "val"));
+        // Only the two moved items are marked reformatted; rejecting returns them to the left's list.
+        var changes = main.Descendants(W + "pPrChange").ToList();
+        Assert.Equal(2, changes.Count);
+        Assert.All(changes, change => Assert.Equal("1", (string?)change.Descendants(W + "numId").Single().Attribute(W + "val")));
     }
 }
