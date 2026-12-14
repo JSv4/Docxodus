@@ -1600,6 +1600,7 @@ internal static partial class IrMarkupRenderer
             return;
         var left = SourceElement(op.LeftAnchor, state.Left);
         CarryMissingComments(sink[start], left, state.NextId);
+        CarryOriginalOnlyBookmarks(sink[start], left, state);
         ReconcileSectionBreaks(sink[start], left, state);
         if (sink[start].Name != W.p)
             ReconcileEqualContainerMarkers(sink[start], left, SourceElement(op.RightAnchor, state.RightSource), state);
@@ -5469,10 +5470,25 @@ internal static partial class IrMarkupRenderer
     }
 
     internal static void CarryReviewerOnlyBookmarks(XElement emitted,
-        IEnumerable<(int Reviewer, XElement Source, string Author)> reviewers, IrDocument baseIr, RenderState state)
+        IEnumerable<(int Reviewer, XElement Source, string Author)> reviewers, IrDocument baseIr, RenderState state) =>
+        CarryMissingBookmarks(emitted, reviewers.Select(r => (r.Reviewer, r.Source, (string?)r.Author)),
+            state.BaseBookmarkNames ??= BodyBookmarkNames(baseIr), RevKind.Ins, state);
+
+    /// <summary>
+    /// Carry into <paramref name="emitted"/> the bookmarks each source's copy of it has whose names
+    /// <paramref name="present"/>, the names of the document the emitted copy came from, lacks: the markers go at their
+    /// text offsets and are tracked as <paramref name="kind"/>, credited to the source's author (or the default one).
+    /// Consolidate carries a reviewer's new bookmarks as insertions; Compare carries the original's as deletions, so Reject
+    /// All restores them (issue #1953). A source keyed below zero is the original of a Compare. Each paragraph carries only
+    /// its own markers, not those of a text box in it, which is a paragraph of its own. With
+    /// <paramref name="wholeBookmarksOnly"/>, only a bookmark whose start and end both lie in the block is carried: one end
+    /// carried alone, under the original's id, could share that id with a bookmark of the emitted copy's document, and the
+    /// id pass then paired them across the two.
+    /// </summary>
+    private static void CarryMissingBookmarks(XElement emitted, IEnumerable<(int Reviewer, XElement Source, string? Author)> reviewers,
+        HashSet<string> present, RevKind kind, RenderState state, bool wholeBookmarksOnly = false)
     {
         static List<XElement> Paragraphs(XElement element) => element.DescendantsAndSelf(W.p).ToList();
-        state.BaseBookmarkNames ??= BodyBookmarkNames(baseIr);
         var targets = Paragraphs(emitted);
         var carried = new HashSet<(XElement Target, string Key)>();
         var savedAuthor = state.AuthorOverride;
@@ -5481,6 +5497,15 @@ internal static partial class IrMarkupRenderer
             var sources = Paragraphs(reviewer.Source);
             if (sources.Count != targets.Count)
                 continue;
+            static bool OwnMarker(XElement e, XElement paragraph) => (e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd) &&
+                IsRunLevelBookmark(e) && e.Ancestors(W.p).FirstOrDefault() == paragraph;
+            HashSet<string?>? whole = null;
+            if (wholeBookmarksOnly)
+            {
+                var markers = sources.SelectMany(p => p.Descendants().Where(e => OwnMarker(e, p))).ToList();
+                whole = markers.Where(e => e.Name == W.bookmarkStart).Select(e => (string?)e.Attribute(W.id))
+                    .Intersect(markers.Where(e => e.Name == W.bookmarkEnd).Select(e => (string?)e.Attribute(W.id))).ToHashSet();
+            }
             for (int i = 0; i < targets.Count; i++)
             {
                 var reviewerParagraph = sources[i];
@@ -5493,29 +5518,30 @@ internal static partial class IrMarkupRenderer
                         .ToDictionary(g => g.Key, g => (string)g.First().Attribute(W.name)!) ?? new Dictionary<string, string>();
                     state.ReviewerBookmarkNamesById[reviewer.Reviewer] = startNames;
                 }
-                state.AuthorOverride = reviewer.Author;
+                state.AuthorOverride = reviewer.Author ?? savedAuthor;
                 var physical = reviewerParagraph.Annotation<IrSourceContent>() is null ? null : targets[i].Annotation<CopyBoundaries>();
                 var widths = physical is null ? null : reviewerParagraph.Annotation<IrSourceContent>()!.PlacementWidths();
                 int offset = 0;
                 foreach (var child in reviewerParagraph.Descendants())
                 {
-                    if ((child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd) && IsRunLevelBookmark(child) &&
-                        (widths is null || child.Ancestors(W.p).FirstOrDefault() == reviewerParagraph))
+                    if (OwnMarker(child, reviewerParagraph) && (whole is null || whole.Contains((string?)child.Attribute(W.id))))
                     {
                         var name = child.Name == W.bookmarkStart
                             ? (string?)child.Attribute(W.name)
                             : startNames.GetValueOrDefault((string?)child.Attribute(W.id) ?? "");
                         // One reviewer's copy of a name is enough; a second reviewer's would duplicate it.
                         var key = $"{child.Name.LocalName}:{name}";
-                        if (name != null && !state.BaseBookmarkNames.Contains(name)
+                        if (name != null && !present.Contains(name)
                             && state.CompositeBookmarks?.Allows(reviewer.Reviewer, child) != false && carried.Add((targets[i], key)))
                         {
                             var marker = StripUnids(new XElement(child));
                             if (physical is null) InsertAtTextOffset(targets[i], marker, offset, originalView: true, state.NextId);
                             else physical.Insert(offset, new() { marker }, state.NextId);
-                            WrapMarkerInRevision(marker, RevKind.Ins, state);
+                            WrapMarkerInRevision(marker, kind, state);
                         }
                     }
+                    // Offsets count a text box's text, as InsertAtTextOffset places by them, though only the paragraph's own
+                    // markers are carried.
                     offset += widths?.GetValueOrDefault(child) ?? (child.Name == W.t ? child.Value.Length : 0);
                 }
             }
@@ -7219,7 +7245,31 @@ internal static partial class IrMarkupRenderer
                 state.RegisterMediaReferences(node);
             newPara.Add(emitted);
         }
+        CarryOriginalOnlyBookmarks(newPara, leftPara, state);
         sink.Add(newPara);
+    }
+
+    /// <summary>
+    /// Carry into a body block copied from the revised document the bookmarks the original's copy of it holds under names
+    /// the revised document does not use, as deletions, so Reject All restores them (issue #1953). Bookmarks take no room
+    /// in the text, so such a block is equal, or differs only in format, and only the revised copy went into the redline:
+    /// a bookmark the original had there was lost, such as a heading's <c>_Toc</c> bookmark that Word renamed when it
+    /// rebuilt a table of contents, and the original's references to it, in the contents' deleted copy, were left
+    /// dangling. A name the revised document uses anywhere stays its own: the redline names a bookmark once. A block that
+    /// keeps pending changes of its own (<see cref="IrDiffSettings.PreserveInputRevisions"/>) is not carried into: its two
+    /// views no longer match the original's text, so the bookmark could not be placed where it was.
+    /// </summary>
+    private static void CarryOriginalOnlyBookmarks(XElement emitted, XElement? original, RenderState state)
+    {
+        static bool HasPendingChange(XElement block) =>
+            block.Descendants().Any(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo);
+        if (original is null || state.IsComposite || !original.Ancestors(W.body).Any() ||
+            state.Settings.PreserveInputRevisions && (HasPendingChange(emitted) || HasPendingChange(original)))
+            return;
+        CarryMissingBookmarks(emitted, new[] { (-1, original, (string?)null) },
+            state.RevisedBookmarkNames ??= state.RightSource.Sources.Values.SelectMany(part => part.Descendants(W.bookmarkStart))
+                .Select(start => (string?)start.Attribute(W.name)).OfType<string>().ToHashSet(),
+            RevKind.Del, state, wholeBookmarksOnly: true);
     }
 
     /// <summary>
@@ -11808,6 +11858,9 @@ internal static partial class IrMarkupRenderer
 
         /// <summary>The base document's bookmark names, for <see cref="CarryReviewerOnlyBookmarks"/>.</summary>
         public HashSet<string>? BaseBookmarkNames { get; set; }
+
+        /// <summary>The revised document's bookmark names, in every part, for <see cref="CarryOriginalOnlyBookmarks"/>.</summary>
+        public HashSet<string>? RevisedBookmarkNames { get; set; }
 
         /// <summary>Per-reviewer paragraph alignment and base comment ownership, supplied by the merger.</summary>
         internal IrNodeList<IrReviewerComparison>? ReviewerComparisons { get; init; }
