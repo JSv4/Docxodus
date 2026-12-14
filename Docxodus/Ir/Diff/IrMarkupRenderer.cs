@@ -6060,9 +6060,167 @@ internal static partial class IrMarkupRenderer
         foreach (var part in parts.Distinct())
         {
             var root = part.GetXDocument().Root;
-            if (root is not null && NormalizeFieldsInRoot(root))
+            // Normalizing skips the paragraphs replaced whole that sharing reads, so it goes first: a paragraph sharing
+            // folds is no longer replaced whole, and normalizing it would lift its tracked instruction change bare.
+            if (root is not null && (NormalizeFieldsInRoot(root) | ShareReplacedFieldOpeners(root)))
                 part.PutXDocument();
         }
+    }
+
+    /// <summary>
+    /// Keep one begin and one separate character for a field that spans paragraphs when the paragraph opening it is
+    /// replaced whole (issue #1952). Its deleted copy and its inserted copy each start with the field's begin,
+    /// instruction and separate characters while the field ends once, in a paragraph both documents share, so the
+    /// redline as stored, which a reader showing all markup lays out, held a field that never ends: a table of contents
+    /// whose first entry was reworded, or whose levels changed. The first copy now starts with the one begin and
+    /// separate, untracked, and the second copy loses its own; an instruction both copies hold is untracked too, and a
+    /// changed one stays tracked, old then new. A copy's text between them stays as it was. The two copies are paired only
+    /// as siblings with nothing between them but paragraphs replaced the same way as the first, so the view that drops
+    /// the first copy drops all of it: accepting or rejecting removes the first copy's paragraph mark and its remaining
+    /// characters run on into the second copy, ahead of that copy's text. When that leaves the second copy empty, the two
+    /// are folded into one paragraph (<see cref="FoldReplacedCopies"/>), whose mark both views keep. They are shared only when the stored form has
+    /// one begin too many (<see cref="OneBeginTooMany"/>). A begin that does not start its paragraph is left as it is.
+    /// </summary>
+    internal static bool ShareReplacedFieldOpeners(XElement root)
+    {
+        bool changed = false;
+        foreach (var first in root.Descendants(W.p).ToList())
+        {
+            var kind = WholeBlockRevision(first);
+            if (kind is null || first.Parent is not { } container || OpeningFieldRuns(first, kind) is null)
+                continue;
+            // The other copy: the next sibling replaced the other way, past siblings replaced as the first is.
+            var other = kind == W.ins ? W.del : W.ins;
+            var second = first.ElementsAfterSelf().SkipWhile(e => e.Name == W.p && WholeBlockRevision(e) == kind).FirstOrDefault();
+            if (second?.Name != W.p || WholeBlockRevision(second) != other ||
+                OpeningFieldRuns(second, other) is not { } secondRuns || !OneBeginTooMany(container, secondRuns[0]))
+                continue;
+            var (inserted, deleted) = kind == W.ins ? (first, second) : (second, first);
+            ShareFieldOpener(first, OpeningFieldRuns(inserted, W.ins)!, OpeningFieldRuns(deleted, W.del)!);
+            // A paragraph holding only the opener, as when the field opens a paragraph of its own, leaves its second copy
+            // empty: one paragraph then stands for both, rather than an empty one a reader keeps on Accept or Reject.
+            if (!second.Elements().Any(e => e.Name != W.pPr))
+                FoldReplacedCopies(first, second);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// Make the two copies of a paragraph replaced whole one paragraph whose mark is not tracked, holding the first copy's
+    /// content and then the second's, each still tracked as it was (issue #1952). Accept All keeps the inserted copy's text
+    /// and Reject All the deleted copy's, in one paragraph either way, as both documents have one there. Returns false,
+    /// changing nothing, unless <paramref name="second"/> follows <paramref name="first"/> as a sibling past only
+    /// paragraphs replaced as the first is, one copy is inserted and the other deleted, their properties are alike but for
+    /// the mark's revision, and every bookmark in each copy lies around all of its text, so that none of them moves within
+    /// the text it marks.
+    /// </summary>
+    private static bool FoldReplacedCopies(XElement first, XElement second)
+    {
+        static bool IsText(XElement e) => (e.Name == W.t || e.Name == W.delText) && e.Value.Length > 0;
+        static bool BookmarksAroundText(XElement paragraph)
+        {
+            var nodes = paragraph.Descendants().ToList();
+            int firstText = nodes.FindIndex(IsText), lastText = nodes.FindLastIndex(IsText);
+            return firstText < 0 || nodes.Select((e, i) => e.Name == W.bookmarkStart ? i < firstText : e.Name != W.bookmarkEnd || i > lastText)
+                .All(around => around);
+        }
+        // The paragraph's properties without its mark's insertion or deletion.
+        static XElement Properties(XElement paragraph)
+        {
+            var pPr = new XElement(paragraph.Element(W.pPr) ?? new XElement(W.pPr));
+            pPr.Element(W.rPr)?.Elements().Where(e => e.Name == W.ins || e.Name == W.del).Remove();
+            if (pPr.Element(W.rPr) is { HasElements: false, HasAttributes: false } rPr)
+                rPr.Remove();
+            return pPr;
+        }
+        if (WholeBlockRevision(first) is not { } kind || WholeBlockRevision(second) is not { } other || other == kind ||
+            second.Parent != first.Parent || XNode.DocumentOrderComparer.Compare(first, second) > 0 ||
+            first.ElementsAfterSelf().TakeWhile(e => e != second).Any(e => e.Name != W.p || WholeBlockRevision(e) != kind) ||
+            !IrHasher.SameMarkup(Properties(first), Properties(second)) ||
+            !BookmarksAroundText(first) || !BookmarksAroundText(second))
+            return false;
+        var content = second.Elements().Where(e => e.Name != W.pPr).ToList();
+        content.ForEach(e => e.Remove());
+        first.Add(content);
+        second.Remove();
+        var mark = first.Element(W.pPr)!.Element(W.rPr)!;
+        mark.Elements().Where(e => e.Name == W.ins || e.Name == W.del).Remove();
+        if (!mark.HasElements && !mark.HasAttributes)
+            mark.Remove();
+        if (first.Element(W.pPr) is { HasElements: false, HasAttributes: false } empty)
+            empty.Remove();
+        return true;
+    }
+
+    /// <summary>Whether the stored field characters of <paramref name="container"/> hold one begin too many from the run
+    /// <paramref name="secondBegin"/> on, so that dropping its begin ends every field and leaves no end without its begin:
+    /// the field the two copies open ends once, in a paragraph both documents share. When each copy's field also ends in
+    /// its own copy, as when the field's last paragraph is replaced too, or another field replaces this one, the stored
+    /// form is already whole, and sharing would leave an end without its begin (issue #1952).</summary>
+    private static bool OneBeginTooMany(XElement container, XElement secondBegin)
+    {
+        int depth = 0, lowest = int.MaxValue;
+        bool past = false;
+        foreach (var fldChar in container.Descendants(W.fldChar))
+        {
+            past |= fldChar.Parent == secondBegin;
+            var type = (string?)fldChar.Attribute(W.fldCharType);
+            depth += type == "begin" ? 1 : type == "end" ? -1 : 0;
+            if (past)
+                lowest = Math.Min(lowest, depth);
+        }
+        return past && depth >= 1 && lowest >= 1;
+    }
+
+    /// <summary>Put one begin and one separate character at the start of <paramref name="first"/>, the copy that comes
+    /// first, in place of the opening runs of both copies, the inserted copy's <paramref name="inserted"/> and the deleted
+    /// copy's <paramref name="deleted"/> (see <see cref="ShareReplacedFieldOpeners"/>).</summary>
+    private static void ShareFieldOpener(XElement first, List<XElement> inserted, List<XElement> deleted)
+    {
+        static string Instruction(IEnumerable<XElement> runs) => string.Concat(runs.Select(r => r.Value));
+        var opener = new List<XElement> { new(inserted[0]) };
+        if (Instruction(inserted[1..^1]) == Instruction(deleted[1..^1]))
+            opener.AddRange(inserted[1..^1].Select(run => new XElement(run)));
+        else
+            opener.AddRange(deleted[1..^1].Concat(inserted[1..^1]).Select(run => new XElement(run.Parent!)));
+        opener.Add(new XElement(inserted[^1]));
+        foreach (var run in inserted.Concat(deleted))
+            run.Parent!.Remove();
+        if (first.Element(W.pPr) is { } pPr)
+            pPr.AddAfterSelf(opener);
+        else
+            first.AddFirst(opener);
+    }
+
+    /// <summary>The insertion (<c>w:ins</c>) or deletion (<c>w:del</c>) that a paragraph replaced whole carries on its
+    /// paragraph mark, or null.</summary>
+    private static XName? WholeBlockRevision(XElement paragraph) =>
+        paragraph.Element(W.pPr)?.Element(W.rPr)?.Elements().FirstOrDefault(e => e.Name == W.ins || e.Name == W.del)?.Name;
+
+    /// <summary>The runs <paramref name="paragraph"/> starts with that open a field ending in a later paragraph: its
+    /// begin, instruction and separate characters, each in a run alone in its own <paramref name="revision"/>
+    /// (<c>w:ins</c> or <c>w:del</c>), as a paragraph replaced whole is drawn. Null for any other start.</summary>
+    private static List<XElement>? OpeningFieldRuns(XElement paragraph, XName revision)
+    {
+        var runs = new List<XElement>();
+        foreach (var child in paragraph.Elements().Where(e => e.Name != W.pPr))
+        {
+            if (child.Name != revision || child.Elements().Count() != 1 || child.Element(W.r) is not { } run)
+                return null;
+            var type = (string?)run.Element(W.fldChar)?.Attribute(W.fldCharType);
+            if (runs.Count == 0 ? type != "begin"
+                : type is null ? run.Element(W.instrText) is null && run.Element(W.delInstrText) is null : type != "separate")
+                return null;
+            runs.Add(run);
+            if (type == "separate")
+            {
+                // Its own field stays open past the paragraph: one begin more than ends, the fields nested in it closed.
+                var types = paragraph.Descendants(W.fldChar).Select(f => (string?)f.Attribute(W.fldCharType)).ToList();
+                return types.Count(t => t == "begin") > types.Count(t => t == "end") ? runs : null;
+            }
+        }
+        return null;
     }
 
     internal static bool NormalizeFieldsInRoot(XElement root)
