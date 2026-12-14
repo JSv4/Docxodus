@@ -1361,6 +1361,113 @@ public class DocxDiffStyleProvenanceTests
         Assert.Equal("Courier New", BodyFont(RevisionProcessor.RejectRevisions(result)));
     }
 
+    [Fact]
+    public void StyleDefinitionsWrittenDifferently_AreTheSameDefinitions()
+    {
+        // Issue #1941, as #1939 for indentation: a styles part saved with its attributes in another order and its
+        // namespace declared again made each style with properties read as reformatted.
+        var left = Doc("Arial", "Calibri", "The fee is due.");
+        var right = Ir.IrTestDocuments.WrittenDifferently(Doc("Arial", "Calibri", "The fee is owed."), main => main.StyleDefinitionsPart);
+
+        var styles = StylesOf(DocxDiff.Compare(left, right));
+
+        Assert.Empty(styles.Descendants(W + "rPrChange"));
+        Assert.Empty(styles.Descendants(W + "pPrChange"));
+    }
+
+    [Fact]
+    public void DocDefaultsChange_IsTracked_WhenTheRevisedStylesPartIsWrittenDifferently()
+    {
+        // The defaults projection's own check of the styles part reads past the writing too (#1941).
+        var left = Doc("Courier New", null, "The fee is due.", includeNumbering: true);
+        var right = Ir.IrTestDocuments.WrittenDifferently(
+            Doc("Arial", null, "The fee is owed.", includeNumbering: true), main => main.StyleDefinitionsPart);
+
+        var result = DocxDiff.Compare(left, right);
+
+        Assert.Equal("Arial", BodyFont(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal("Courier New", BodyFont(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    private const string Calibri11 = "<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/><w:sz w:val=\"22\"/>";
+
+    private static string Defaults(string runProperties, string paragraphProperties = "") =>
+        $"<w:docDefaults><w:rPrDefault><w:rPr>{runProperties}</w:rPr></w:rPrDefault>" +
+        $"<w:pPrDefault><w:pPr>{paragraphProperties}</w:pPr></w:pPrDefault></w:docDefaults>" +
+        "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/>";
+
+    /// <summary>For <see cref="AStylesOrThemePartWrittenDifferently_ChangesNothingInTheRedline"/>: an original and a
+    /// revised document, each part given as body, styles and theme font scheme, and which document's styles or theme
+    /// part another writer saves.</summary>
+    public static TheoryData<string> WrittenDifferentlyScenarios => new()
+    {
+        "a changed style, with defaults spacing a table style sets back",
+        "defaults font changed, with a style that sets its own font",
+        "a style moved to a parent that formats alike",
+        "defaults spacing removed, the original written differently",
+        "defaults font changed, the revised theme written differently",
+    };
+
+    [Theory]
+    [MemberData(nameof(WrittenDifferentlyScenarios))]
+    public void AStylesOrThemePartWrittenDifferently_ChangesNothingInTheRedline(string scenario)
+    {
+        // Review findings on #1941: past the definitions themselves, the comparisons of formatting from the two documents
+        // read a part's attribute order and namespace declarations as a difference. The redline then copied the
+        // defaults' spacing into a changed style over the table style's own, archived styles nothing changed, or left
+        // out a change to the defaults (the defaults' spacing removed, or their font changed beside a theme saved by
+        // another writer). Each redline must be the one the documents give when nothing is written differently.
+        const string fontScheme = "<a:majorFont><a:latin typeface=\"Calibri Light\"/></a:majorFont><a:minorFont><a:latin typeface=\"Calibri\"/></a:minorFont>";
+        const string plain = "<w:p><w:r><w:t>Plain text.</w:t></w:r></w:p>";
+        string Fonts(string font) => $"<w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\"/><w:sz w:val=\"22\"/>";
+        (string body, string left, string right, string? theme, string rewrite) = scenario switch
+        {
+            "a changed style, with defaults spacing a table style sets back" => (
+                plain + "<w:tbl><w:tblPr><w:tblStyle w:val=\"Grid\"/><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>" +
+                "<w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr><w:p><w:r><w:t>Cell text.</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>",
+                Defaults(Calibri11, "<w:spacing w:after=\"160\" w:line=\"259\" w:lineRule=\"auto\"/>") + "<w:rPr><w:color w:val=\"000000\"/></w:rPr></w:style>",
+                Defaults(Calibri11, "<w:spacing w:after=\"160\" w:line=\"259\" w:lineRule=\"auto\"/>") + "<w:rPr><w:color w:val=\"FF0000\"/></w:rPr></w:style>",
+                null, "revised styles"),
+            "defaults font changed, with a style that sets its own font" => (
+                "<w:p><w:pPr><w:pStyle w:val=\"Quote\"/></w:pPr><w:r><w:t>Quoted text.</w:t></w:r></w:p>" + plain,
+                Defaults(Fonts("Courier New")) + "</w:style>",
+                Defaults(Fonts("Arial")) + "</w:style>",
+                null, "revised styles"),
+            "a style moved to a parent that formats alike" => (
+                "<w:p><w:pPr><w:pStyle w:val=\"Child\"/></w:pPr><w:r><w:t>Child text.</w:t></w:r></w:p>",
+                Defaults(Calibri11) + "</w:style><w:style w:type=\"paragraph\" w:styleId=\"Child\"><w:name w:val=\"Child\"/><w:basedOn w:val=\"BaseA\"/></w:style>",
+                Defaults(Calibri11) + "</w:style><w:style w:type=\"paragraph\" w:styleId=\"Child\"><w:name w:val=\"Child\"/><w:basedOn w:val=\"BaseB\"/></w:style>",
+                null, "revised styles"),
+            "defaults spacing removed, the original written differently" => (
+                plain,
+                Defaults(Calibri11, "<w:spacing w:after=\"160\" w:line=\"259\" w:lineRule=\"auto\"/>") + "</w:style>",
+                Defaults(Calibri11) + "</w:style>",
+                null, "original styles"),
+            _ => (plain, Defaults(Fonts("Courier New")) + "</w:style>", Defaults(Fonts("Arial")) + "</w:style>", fontScheme, "revised theme"),
+        };
+        const string shared =
+            "<w:style w:type=\"table\" w:default=\"1\" w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/></w:style>" +
+            "<w:style w:type=\"table\" w:styleId=\"Grid\"><w:name w:val=\"Grid\"/><w:basedOn w:val=\"TableNormal\"/><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:style>" +
+            "<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:ind w:left=\"720\" w:right=\"720\"/></w:pPr><w:rPr><w:rFonts w:ascii=\"Georgia\" w:hAnsi=\"Georgia\"/></w:rPr></w:style>" +
+            "<w:style w:type=\"paragraph\" w:styleId=\"BaseA\"><w:name w:val=\"BaseA\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:ind w:left=\"360\" w:hanging=\"360\"/></w:pPr><w:rPr><w:color w:val=\"112233\"/></w:rPr></w:style>" +
+            "<w:style w:type=\"paragraph\" w:styleId=\"BaseB\"><w:name w:val=\"BaseB\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:ind w:left=\"360\" w:hanging=\"360\"/></w:pPr><w:rPr><w:color w:val=\"112233\"/></w:rPr></w:style>";
+        var original = Ir.IrTestDocuments.FromParts(body, left + shared, themeFontSchemeInnerXml: theme);
+        var revised = Ir.IrTestDocuments.FromParts(body, right + shared, themeFontSchemeInnerXml: theme);
+        WmlDocument Written(WmlDocument document) => Ir.IrTestDocuments.WrittenDifferently(document,
+            rewrite.EndsWith("theme", StringComparison.Ordinal) ? main => main.ThemePart : main => main.StyleDefinitionsPart);
+
+        var expected = StylesOf(DocxDiff.Compare(original, revised)).Root!;
+        var actual = StylesOf(rewrite.StartsWith("original", StringComparison.Ordinal)
+            ? DocxDiff.Compare(Written(original), revised) : DocxDiff.Compare(original, Written(revised))).Root!;
+
+        Assert.Equal(Canonical(expected), Canonical(actual));
+    }
+
+    /// <summary>Markup in a form that reads past how it is written: attributes in one order, no namespace declarations
+    /// or indentation (the comparison engine's own content hash form).</summary>
+    private static string Canonical(XElement element) =>
+        System.Text.Encoding.UTF8.GetString(Docxodus.Ir.IrHasher.Canonicalize(element));
+
     /// <summary>The font the first body run shows: its own, else its paragraph's style's (Normal), else the defaults'.</summary>
     private static string? BodyFont(WmlDocument doc)
     {

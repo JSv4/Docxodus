@@ -332,6 +332,52 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "1", "1" }, main.Descendants(W + "numId").Select(n => (string?)n.Attribute(W + "val")));
     }
 
+    /// <summary>The document with each list level indented by a <c>w:ind</c> holding two attributes, so a writer that
+    /// orders attributes otherwise has something to reorder.</summary>
+    private static WmlDocument WithIndentedLevels(WmlDocument source)
+    {
+        using var streamDoc = new OpenXmlMemoryStreamDocument(source);
+        using (var doc = streamDoc.GetWordprocessingDocument())
+        {
+            foreach (var level in doc.MainDocumentPart!.NumberingDefinitionsPart!.Numbering!.Descendants<Level>())
+                level.Append(new PreviousParagraphProperties(new Indentation { Left = "720", Hanging = "360" }));
+            doc.Save();
+        }
+        return streamDoc.GetModifiedWmlDocument();
+    }
+
+    [Fact]
+    public void DefinitionsWrittenDifferently_AreTheSameDefinition()
+    {
+        // Issue #1941, as #1939 for indentation: a numbering part saved with its attributes in another order and its
+        // namespace declared again read as different definitions, so every list paragraph was rebound to a copy and
+        // marked as reformatted.
+        var left = WithIndentedLevels(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var right = Ir.IrTestDocuments.WrittenDifferently(
+            WithIndentedLevels(NumberedDoc("decimal", "alpha item one", "beta item two")), main => main.NumberingDefinitionsPart);
+
+        var (main, numbering) = OpenParts(DocxDiff.Compare(left, right));
+
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+        Assert.Single(numbering.Root!.Elements(W + "num"));
+        Assert.Equal(new[] { "1", "1" }, main.Descendants(W + "numId").Select(n => (string?)n.Attribute(W + "val")));
+    }
+
+    [Fact]
+    public void ListsRestartedAlike_AreTheSameList_WhenOnlyOneIsWrittenDifferently()
+    {
+        // The list's own overrides are compared the same way (#1941): the same restart, written differently.
+        var left = WithListRestartedAtFive(WithIndentedLevels(NumberedDoc("decimal", "alpha item one", "beta item two")));
+        var right = Ir.IrTestDocuments.WrittenDifferently(
+            WithListRestartedAtFive(WithIndentedLevels(NumberedDoc("decimal", "alpha item one", "beta item two"))),
+            main => main.NumberingDefinitionsPart);
+
+        var (main, numbering) = OpenParts(DocxDiff.Compare(left, right));
+
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+        Assert.Single(numbering.Root!.Elements(W + "num"));
+    }
+
     /// <summary>The document with its items from <paramref name="from"/> on moved to a second <c>w:num</c> on the same
     /// definition that restarts at 5, as Word restarts a list partway down (TestFiles/DB012-Lists-With-Different-Numberings.docx
     /// has this shape).</summary>

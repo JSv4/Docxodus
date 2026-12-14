@@ -167,6 +167,7 @@ internal static class PackageMerge
 
             // Dictionary to track abstractNumId remapping (source ID -> destination ID)
             var abstractNumIdMap = new Dictionary<int, int>();
+            var normalized = AbstractNumComparisonForms();
 
             // Copy abstractNum elements, reusing existing definitions with matching content
             foreach (var abstractNum in fromNumberingXDoc.Root!.Elements(W.abstractNum))
@@ -175,12 +176,12 @@ internal static class PackageMerge
                 if (fromAbstractNumId == null)
                     continue; // Skip malformed elements
 
-                var normalizedFrom = NormalizeAbstractNumForComparison(abstractNum);
+                var normalizedFrom = normalized(abstractNum);
 
                 // First, check if ANY existing abstractNum has matching content (regardless of ID)
                 var matchingByContent = toNumberingXDoc.Root!
                     .Elements(W.abstractNum)
-                    .FirstOrDefault(e => XNode.DeepEquals(NormalizeAbstractNumForComparison(e), normalizedFrom));
+                    .FirstOrDefault(e => XNode.DeepEquals(normalized(e), normalizedFrom));
 
                 if (matchingByContent != null)
                 {
@@ -332,6 +333,7 @@ internal static class PackageMerge
             // instance must never land on a content-matched destination abstract.
             var forkedAbstractIds = new Dictionary<int, int>();
             var dedupedAbstractIds = new Dictionary<int, int>();
+            var normalized = AbstractNumComparisonForms();
 
             int ResolveTargetAbstractId(XElement fromAbstract, int fromAbstractId, bool allowContentDedup)
             {
@@ -341,10 +343,10 @@ internal static class PackageMerge
 
                 if (allowContentDedup)
                 {
-                    var normalized = NormalizeAbstractNumForComparison(fromAbstract);
+                    var normalizedFrom = normalized(fromAbstract);
                     var matchingByContent = toNumberingXDoc.Root!
                         .Elements(W.abstractNum)
-                        .FirstOrDefault(e => XNode.DeepEquals(NormalizeAbstractNumForComparison(e), normalized));
+                        .FirstOrDefault(e => XNode.DeepEquals(normalized(e), normalizedFrom));
                     var matchingId = matchingByContent == null
                         ? null
                         : GetIntAttribute(matchingByContent, W.abstractNumId);
@@ -376,7 +378,7 @@ internal static class PackageMerge
                 if (fromAbstract == null)
                     continue; // Dangling source reference — nothing to import (the caller's repair pass owns refs)
 
-                var normalizedFrom = NormalizeAbstractNumForComparison(fromAbstract);
+                var normalizedFrom = normalized(fromAbstract);
                 var normalizedOverrides = NormalizeNumOverridesForComparison(num);
 
                 // Identity test: this source instance is "the same list" as a destination instance
@@ -400,7 +402,7 @@ internal static class PackageMerge
                         continue;
                     var candidateAbstract = FindAbstract(toNumberingXDoc, candidateAbstractRef.Value);
                     if (candidateAbstract != null &&
-                        XNode.DeepEquals(NormalizeAbstractNumForComparison(candidateAbstract), normalizedFrom) &&
+                        XNode.DeepEquals(normalized(candidateAbstract), normalizedFrom) &&
                         XNode.DeepEquals(NormalizeNumOverridesForComparison(candidateNum), normalizedOverrides))
                     {
                         sameListNumId = candidateId;
@@ -526,14 +528,14 @@ internal static class PackageMerge
 
         /// <summary>
         /// Normalizes an abstractNum element for comparison by removing ID-based attributes
-        /// that don't affect the functional behavior of the numbering definition, and the
-        /// indentation between its elements, so a re-indented numbering part defines the same
-        /// lists (issue #1939).
+        /// that don't affect the functional behavior of the numbering definition, and how its XML
+        /// is written, so a re-indented or re-serialized numbering part defines the same lists
+        /// (issues #1939, #1941).
         /// </summary>
         private static XElement NormalizeAbstractNumForComparison(XElement abstractNum)
         {
             var normalized = new XElement(abstractNum);
-            Ir.IrHasher.RemoveInsignificantWhitespace(normalized);
+            Ir.IrHasher.NormalizeForComparison(normalized);
             // Remove attributes/elements that shouldn't affect functional comparison
             normalized.Attribute(W.abstractNumId)?.Remove();
             // nsid is a unique identifier that may differ between documents
@@ -544,14 +546,27 @@ internal static class PackageMerge
         }
 
         /// <summary>
+        /// <see cref="NormalizeAbstractNumForComparison"/> remembered for each definition it is asked for, so one copy
+        /// compares every source definition with every destination one without normalizing any of them twice. A copy
+        /// adds definitions but never changes one already in place, so a remembered form stays right.
+        /// </summary>
+        private static Func<XElement, XElement> AbstractNumComparisonForms()
+        {
+            var forms = new Dictionary<XElement, XElement>(ReferenceEqualityComparer.Instance);
+            return abstractNum => forms.TryGetValue(abstractNum, out var form)
+                ? form
+                : forms[abstractNum] = NormalizeAbstractNumForComparison(abstractNum);
+        }
+
+        /// <summary>
         /// The level overrides (<c>w:lvlOverride</c>) a list instance adds to its definition, such as a
         /// restart at 5, for comparison: two instances of one definition are the same list only when
-        /// these agree too. The indentation between elements is ignored, as for the definitions.
+        /// these agree too. How the XML is written is ignored, as for the definitions.
         /// </summary>
         private static XElement NormalizeNumOverridesForComparison(XElement num)
         {
             var normalized = new XElement(W.num, num.Elements(W.lvlOverride));
-            Ir.IrHasher.RemoveInsignificantWhitespace(normalized);
+            Ir.IrHasher.NormalizeForComparison(normalized);
             return normalized;
         }
 

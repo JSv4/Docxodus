@@ -9233,21 +9233,33 @@ internal static partial class IrMarkupRenderer
         return XNode.DeepEquals(left, right);
     }
 
+    /// <summary>Whether two parts hold the same content: the same bytes, or the same markup however each was written
+    /// (issue #1941). A part that does not read as XML is the same only byte for byte.</summary>
     private static bool PartsEqual(OpenXmlPart? left, OpenXmlPart? right)
     {
         if (left is null || right is null)
             return left is null && right is null;
-        using var leftStream = left.GetStream(FileMode.Open, FileAccess.Read);
-        using var rightStream = right.GetStream(FileMode.Open, FileAccess.Read);
-        while (true)
+        using (var leftStream = left.GetStream(FileMode.Open, FileAccess.Read))
+        using (var rightStream = right.GetStream(FileMode.Open, FileAccess.Read))
         {
-            int a = leftStream.ReadByte();
-            int b = rightStream.ReadByte();
-            if (a != b)
-                return false;
-            if (a < 0)
-                return true;
+            while (true)
+            {
+                int a = leftStream.ReadByte();
+                int b = rightStream.ReadByte();
+                if (a != b)
+                    break;
+                if (a < 0)
+                    return true;
+            }
         }
+        // Parsed afresh rather than through GetXDocument, which would leave a cached copy on an input package's part.
+        static XElement? Markup(OpenXmlPart part)
+        {
+            using var stream = part.GetStream(FileMode.Open, FileAccess.Read);
+            try { return XDocument.Load(stream).Root; }
+            catch (System.Xml.XmlException) { return null; }
+        }
+        return Markup(left) is { } l && Markup(right) is { } r && IrHasher.SameMarkup(l, r);
     }
 
     private static bool HasThemeReference(XElement root) => root.DescendantsAndSelf().Attributes()
@@ -9826,8 +9838,8 @@ internal static partial class IrMarkupRenderer
         NormalizeStylePropertyOrder(rightPPr, StylePPrChildOrder);
         NormalizeStylePropertyOrder(leftRPr, StyleRPrChildOrder);
         NormalizeStylePropertyOrder(rightRPr, StyleRPrChildOrder);
-        bool paragraphChanged = type == "paragraph" && !XNode.DeepEquals(leftPPr, rightPPr);
-        bool runChanged = !XNode.DeepEquals(leftRPr, rightRPr);
+        bool paragraphChanged = type == "paragraph" && !IrHasher.SameMarkup(leftPPr, rightPPr);
+        bool runChanged = !IrHasher.SameMarkup(leftRPr, rightRPr);
         if (!paragraphChanged && !runChanged)
             return;
 
@@ -9867,8 +9879,8 @@ internal static partial class IrMarkupRenderer
 
         bool projectPPr = string.Equals(type, "paragraph", StringComparison.Ordinal);
         bool projectRPr = projectPPr || string.Equals(type, "character", StringComparison.Ordinal);
-        if (!(projectPPr && !XNode.DeepEquals(leftPPr, rightPPr)) &&
-            !(projectRPr && !XNode.DeepEquals(leftRPr, rightRPr)))
+        if (!(projectPPr && !IrHasher.SameMarkup(leftPPr, rightPPr)) &&
+            !(projectRPr && !IrHasher.SameMarkup(leftRPr, rightRPr)))
             return;
         // Once a style is revised, every slice it owns is archived, unchanged ones included: Word's Reject
         // All restores a style from its pPrChange and rPrChange together and resets a slice that has no
@@ -10107,7 +10119,8 @@ internal static partial class IrMarkupRenderer
             // Attribute-wise neutralization mirroring Word: only the attributes the left declared,
             // each at its built-in value. An unrecognized attribute means no confident neutralizer.
             var neutral = new XElement(W.spacing);
-            foreach (var at in declared.Attributes())
+            // A namespace declaration is how the part was written, not a property (issue #1941).
+            foreach (var at in declared.Attributes().Where(a => !a.IsNamespaceDeclaration))
             {
                 string? value =
                     at.Name == W.line ? "240" :
@@ -10160,7 +10173,7 @@ internal static partial class IrMarkupRenderer
                         currentDeclared.SetAttributeValue(a.Name, a.Value);
                 continue;
             }
-            if (leftDeclared is not null && XNode.DeepEquals(leftDeclared, declared))
+            if (leftDeclared is not null && IrHasher.SameMarkup(leftDeclared, declared))
                 continue;
             current.Add(StripUnids(new XElement(declared)));
         }
@@ -11037,7 +11050,8 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>The RAW formatting payload of a style definition: its direct <c>pPr</c>/<c>rPr</c>
-    /// minus tracked-change markers, rsid noise and the indentation between elements (issue #1939).</summary>
+    /// minus tracked-change markers, rsid noise and the indentation between elements (issue #1939). It is written to the
+    /// output as well as compared, so how its XML is written otherwise stays as the source wrote it.</summary>
     private static XElement RawStylePayload(XName name, XElement style)
     {
         var props = style.Element(name);
@@ -11054,8 +11068,8 @@ internal static partial class IrMarkupRenderer
     /// A raw match usually needs no style revision; the separate, tightly guarded docDefaults projection
     /// may still materialize a reversible effective-format delta for a used style.</summary>
     private static bool StyleDefinitionPayloadsEqual(XElement a, XElement b)
-        => XNode.DeepEquals(RawStylePayload(W.pPr, a), RawStylePayload(W.pPr, b)) &&
-           XNode.DeepEquals(RawStylePayload(W.rPr, a), RawStylePayload(W.rPr, b));
+        => IrHasher.SameMarkup(RawStylePayload(W.pPr, a), RawStylePayload(W.pPr, b)) &&
+           IrHasher.SameMarkup(RawStylePayload(W.rPr, a), RawStylePayload(W.rPr, b));
 
     /// <summary>
     /// Resolve a style's EFFECTIVE direct formatting within one styles part: docDefaults underlaid,
@@ -11565,8 +11579,8 @@ internal static partial class IrMarkupRenderer
         /// <summary>The ORIGINAL right group of a content-equal pair when both inputs' originals carry the
         /// same revision markup — a pending change the two documents share — or null. Keeping it is
         /// symmetric, unlike keeping a revision only the right input has. The comparison ignores what each
-        /// package numbers independently (revision ids, rsids and paragraph ids) and how its XML is laid out
-        /// (the indentation between elements, issue #1938).</summary>
+        /// package numbers independently (revision ids, rsids and paragraph ids) and how its XML is written
+        /// (the indentation between elements, issue #1938; attribute order and namespace declarations, #1941).</summary>
         internal List<XElement>? SharedPreservedGroup(XElement leftSrc, XElement rightSrc)
         {
             if (SharedRightPreservedOriginals == null || LeftPreservedOriginals == null ||
@@ -11583,7 +11597,7 @@ internal static partial class IrMarkupRenderer
         private static XElement SharedRevisionIdentity(XElement original)
         {
             var clone = new XElement(original);
-            IrHasher.RemoveInsignificantWhitespace(clone);
+            IrHasher.NormalizeForComparison(clone);
             foreach (var e in clone.DescendantsAndSelf())
             {
                 bool tracked = TrackedRevisionNames.Contains(e.Name);
