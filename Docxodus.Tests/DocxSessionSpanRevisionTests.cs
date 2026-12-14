@@ -628,6 +628,86 @@ public class DocxSessionSpanRevisionTests
         Assert.Equal(shape, Shape(session, p));
     }
 
+    // ─── Which side of a note citation a zero-length insertion goes on (issue #1940) ───
+
+    private static XElement Citation() => new(W.r,
+        new XElement(W.rPr, new XElement(W.vertAlign, new XAttribute(W.val, "superscript"))),
+        new XElement(W.footnoteReference, new XAttribute(W.id, 1)));
+
+    [Theory]
+    [InlineData(TrackedChangeMode.Accept, null, "LeadX^fn rest")]
+    [InlineData(TrackedChangeMode.Accept, DeletedTextSide.Before, "LeadX^fn rest")]
+    [InlineData(TrackedChangeMode.Accept, DeletedTextSide.After, "Lead^fnX rest")]
+    [InlineData(TrackedChangeMode.RenderInline, DeletedTextSide.Before, "Lead+[X]^fn rest")]
+    [InlineData(TrackedChangeMode.RenderInline, DeletedTextSide.After, "Lead^fn+[X] rest")]
+    public void InsertionBesideANoteCitation_GoesOnTheRequestedSide(TrackedChangeMode tracking, DeletedTextSide? side, string flat)
+    {
+        // A citation takes no room in the offsets either, so an editor's caret right after one named the offset before it,
+        // and the text typed there was saved before the citation (issue #1940).
+        var (session, p) = Open(tracking, "Pat", Run("Lead"), Citation(), Run(" rest"));
+
+        var edit = side is { } s ? session.ReplaceTextAtSpan(p, 4, 0, "X", s) : session.ReplaceTextAtSpan(p, 4, 0, "X");
+
+        Assert.True(edit.Success, edit.Error?.Message);
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    [Fact]
+    public void InsertionAfterANoteCitationThatEndsTheParagraph_IsNotSuperscript()
+    {
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", Run("Lead"), Citation());
+
+        Assert.True(session.ReplaceTextAtSpan(p, 4, 0, "X", DeletedTextSide.After).Success);
+
+        Assert.Equal("Lead^fnX", Flat(session, p));
+        Assert.DoesNotContain(XElement.Parse(session.Raw.GetXml(p)).Descendants(W.r),
+            r => r.Descendants(W.t).Any(t => t.Value == "X") && r.Descendants(W.vertAlign).Any());
+    }
+
+    [Theory]
+    [InlineData("A")]   // another author's insertion: the text stays out of it
+    [InlineData("Pat")] // the session author's own
+    public void Tracked_InsertionAfterAnInsertedNoteCitation_GoesAfterIt(string citationAuthor)
+    {
+        // With tracking on, a citation the session inserts is wrapped in a w:ins (an inserted footnote): the side passes it
+        // as a citation alone, and the text goes after the insertion, in an insertion of its own (#1940 review).
+        var inserted = new XElement(W.ins, new XAttribute(W.id, 3), new XAttribute(W.author, citationAuthor),
+            new XAttribute(W.date, Date), Citation());
+        var (session, p) = Open(TrackedChangeMode.RenderInline, "Pat", Run("Lead"), inserted, Run(" rest"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, 4, 0, "X", DeletedTextSide.After).Success);
+
+        Assert.Equal("Lead+[^fn]+[X] rest", Flat(session, p));
+    }
+
+    [Theory]
+    // Two citations: the side cannot name a place between them, so it passes neither (#1940 review).
+    [InlineData(true, "LeadX^fn^fn rest")]
+    // A citation and then a deletion: the side cannot tell them apart either.
+    [InlineData(false, "Lead+[X]^fn-[ gone] rest")]
+    public void Control_ANoteCitationBesideOtherContentTakingNoRoom_IsNotPassed(bool twoCitations, string flat)
+    {
+        var second = twoCitations ? Citation() : Del("A", 1, " gone");
+        var (session, p) = Open(twoCitations ? TrackedChangeMode.Accept : TrackedChangeMode.RenderInline, "Pat",
+            Run("Lead"), Citation(), second, Run(" rest"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, 4, 0, "X", DeletedTextSide.After).Success);
+
+        Assert.Equal(flat, Flat(session, p));
+    }
+
+    [Fact]
+    public void Control_ADeletionBeforeANoteCitation_TakesTheSideAndTheCitationStays()
+    {
+        // The side passes a citation only when it is the only such content at the offset: here a deletion comes first,
+        // so text typed between the deletion and the citation stays between them.
+        var (session, p) = Open(TrackedChangeMode.RenderInline, "Pat", Run("Lead"), Del("A", 1, " gone"), Citation(), Run(" rest"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, 4, 0, "X", DeletedTextSide.After).Success);
+
+        Assert.Equal("Lead-[ gone]+[X]^fn rest", Flat(session, p));
+    }
+
     [Theory]
     [InlineData(DeletedTextSide.Before)]
     [InlineData(DeletedTextSide.After)]

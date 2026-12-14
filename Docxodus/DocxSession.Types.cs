@@ -25,9 +25,9 @@ public enum Position { Before, After }
 /// Which side of content that takes no room in a paragraph's offsets a zero-length
 /// <see cref="DocxSession.ReplaceTextAtSpan(string, int, int, string, DeletedTextSide)"/> inserts
 /// on: tracked deleted text (a <c>w:del</c> or <c>w:moveFrom</c>), a picture, or a field that
-/// counts no text, such as a <c>PAGE</c> field with an empty result. An offset next to such content
-/// names both of its sides; an editor knows which side the caret was on. With none of it at the
-/// offset the side has no effect.
+/// counts no text, such as a <c>PAGE</c> field with an empty result; or a note citation, when it is the
+/// only such content at the offset. An offset next to such content names both of its sides; an editor knows
+/// which side the caret was on. With none of it at the offset the side has no effect.
 /// </summary>
 public enum DeletedTextSide
 {

@@ -344,7 +344,8 @@ All search modes accept the exact citation token and attach a citation envelope 
 `undo`, `redo` → the identically-named
 (camelCase) `DocxSession` methods via `DocxSessionOps`. `replace_text_at_span_with_format` takes an
 optional `deletedTextSide` (`before`/`after`) that puts a zero-length insertion on that side of content
-at the offset that takes no room in the offsets: tracked deleted text, a picture, a field that counts no text. `markdown` payloads use the supported
+at the offset that takes no room in the offsets: tracked deleted text, a picture, a field that counts no text, or a note citation
+that is the only such content at the offset. `markdown` payloads use the supported
 subset documented in `docx_mutation_api.md` (ATX headings, bulleted/ordered lists, bold/italic/
 code/strike, links, hard breaks).
 

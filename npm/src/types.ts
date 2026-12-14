@@ -603,8 +603,9 @@ export type SemanticChangeOperation = "insert" | "delete" | "move" | "modify";
 /**
  * Which side of content that takes no room in a paragraph's offsets a zero-length span insertion
  * goes on: tracked deleted text (a `w:del` or `w:moveFrom`, issue #1290), a picture, or a field that
- * counts no text (issue #1898). An offset next to such content names both of its sides; omit the
- * side for the engine's default placement. With none of it at the offset the side has no effect.
+ * counts no text (issue #1898), or a note citation when it is the only such content at the offset
+ * (issue #1940). An offset next to such content names both of its sides; omit the side for the
+ * engine's default placement. With none of it at the offset the side has no effect.
  */
 export type DeletedTextSide = "before" | "after";
 

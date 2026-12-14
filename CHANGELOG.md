@@ -4,8 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `DocxSession.ReplaceTextAtSpan`'s `DeletedTextSide` (`deletedTextSide` on the wire, `deleted_text_side` in Python) also puts a zero-length insertion beside a note citation, one in a tracked insertion of its own included, when the citation is the only content at the offset that takes no room in the text (#1940). Beside any other such content, another citation included, the side stops before the citation, as it did. A call without a side places the text as before.
+
 ### Fixed
 
+- In the editor, the caret and the text typed at it stay on the side of content that takes no room in a paragraph's text and holds no caret: a tracked deletion shown inline, a picture, a field that shows nothing, a note citation (#1940). One offset in the text names every side of such content.
+  - Text typed right after a note citation is saved after it, when nothing else that takes no room (a tracked deletion, a picture, another citation) is beside the citation. It was drawn there while typing, then saved, and drawn again, before the citation. A note inserted with tracking on counts too.
+  - Enter just before a note citation puts the caret before the citation on the new line, as #1926 does for a tracked deletion, so text typed next goes before it.
+  - After a format applied with a collapsed caret (Ctrl+B and the like), a caret right after a tracked deletion or a note citation comes back after it, as one beside a picture already did; text typed next went before it.
+  - End moves the caret to the end of its line past a tab, and past a field or a note citation after the tab. The text before a tab is drawn in a layout box with the tab, and the browser's End stopped inside it, so text typed then went in before the tab, even with more text after the tab on that line.
 - In the editor, a command that commits a block's typing in place before it acts elsewhere, as Ctrl+Y with nothing to redo or a replacement in another paragraph does, draws the block again when that typing took a note citation off the page, as leaving the block does (#1940). The session keeps the citation, and the editor numbers citations by pairing the page's with the session's notes in order, so every later citation showed the number and the link of the note before its own. In page view, where drawing the block again can redraw the whole page, the replacement is still made, in the body or in a header or footer opened in place, and so are `replaceAll`'s.
 - In the editor's page view, `replaceAll` replaces the matches in a header or footer opened in place before the body's (#1940). A replacement in a body paragraph laid out over two pages draws the page again, which closed the story, so its matches were left unreplaced whenever such a paragraph held a match too.
 - In the editor's page view, with a header or footer opened in place, a command that draws the page again, as Enter or a list button in a paragraph that runs onto the next page does, put the caret one block on for each paragraph of the open story, so what was typed next went into a later paragraph or a note (#1940). The editor counted the story's paragraphs among the body's blocks when it noted where the caret was, but not when it put the caret back.

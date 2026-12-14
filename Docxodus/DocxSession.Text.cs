@@ -207,7 +207,8 @@ public sealed partial class DocxSession
     /// <summary>
     /// <see cref="ReplaceTextAtSpan(string, int, int, string)"/> for a zero-length span next to content
     /// that takes no room in the offsets: tracked deleted text (issue #1290), a picture or a field that
-    /// counts no text (issue #1898). <paramref name="deletedTextSide"/> puts the insertion immediately
+    /// counts no text (issue #1898), a note citation alone at the offset (issue #1940).
+    /// <paramref name="deletedTextSide"/> puts the insertion immediately
     /// before or after all such content at the offset, a field whole, so it lands on the side an
     /// editor's caret was on. Range markers between that content and the live text beside it stay
     /// with the live text. With none of it at the offset, or a non-empty span, the side has no effect.
@@ -775,8 +776,9 @@ public sealed partial class DocxSession
     /// that takes no room in the offsets, found among the siblings between <paramref name="after"/> (the
     /// content ending at the offset) and the next content, or before <paramref name="before"/>, or in a
     /// paragraph with no text at all: tracked deleted text (<c>w:del</c>, <c>w:moveFrom</c>), a picture,
-    /// a field that counts no text (issue #1898). A field goes whole or not at all. Range markers passed
-    /// over stay beside the live text. Unchanged when nothing of the kind is there.
+    /// a field that counts no text (issue #1898), or a note citation alone at the boundary (issue #1940).
+    /// A field goes whole or not at all. Range markers passed over stay beside the live text. Unchanged when
+    /// nothing of the kind is there.
     /// </summary>
     private static (XElement? After, XElement? Before)? BesideContentTakingNoRoom(
         XElement paragraph, XElement? after, XElement? before, DeletedTextSide side)
@@ -792,7 +794,15 @@ public sealed partial class DocxSession
         foreach (var e in siblings)
         {
             if (IsInlineMarker(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
-            if (!TakesNoRoom(e)) break;
+            if (!TakesNoRoom(e))
+            {
+                // A note citation takes no room in the offsets either, but it shows its number, so it is content of its
+                // own: the side passes one only when it is the one thing of the kind at the boundary, as right after a
+                // citation an editor's caret is (issue #1940). Beside other such content, another citation included, a
+                // side of two values cannot name a place among them, so it stops before the citation, as before.
+                if (content.Count == 0 && inField.Count == 0 && IsNoteCitation(e) && !TakesNoRoomPast(e, forward)) content.Add(e);
+                break;
+            }
             inField.Add(e);
             // Removed text is passed whole, so a field character in it, of a deleted field that can span paragraphs,
             // opens or closes nothing here, as for OutsideEveryField.
@@ -833,6 +843,22 @@ public sealed partial class DocxSession
 
     private static bool IsRemovedText(XElement e) => e.Name == W.del || e.Name == W.moveFrom;
 
+    /// <summary>Whether <paramref name="e"/>, a paragraph's child, is a run holding a footnote's or an endnote's citation
+    /// and nothing else that shows, or a tracked insertion holding only such a run, as a note inserted with tracking on
+    /// is cited.</summary>
+    private static bool IsNoteCitation(XElement e) => e.Name == W.ins
+        ? e.Elements().Where(c => !IsInlineMarker(c)).Take(2).ToList() is [var run] && IsNoteCitation(run)
+        : e.Name == W.r
+            && e.Elements().Any(c => c.Name == W.footnoteReference || c.Name == W.endnoteReference)
+            && e.Elements().All(c => c.Name == W.footnoteReference || c.Name == W.endnoteReference || TakesNoRoomInARun(c));
+
+    /// <summary>Whether the first of <paramref name="e"/>'s siblings past it (<paramref name="forward"/>: after it), range
+    /// markers passed over, takes no room in the offsets or is another note citation.</summary>
+    private static bool TakesNoRoomPast(XElement e, bool forward) =>
+        (forward ? e.ElementsAfterSelf() : e.ElementsBeforeSelf().Reverse())
+            .FirstOrDefault(n => !(IsInlineMarker(n) || n.Name == W.moveFromRangeStart || n.Name == W.moveFromRangeEnd)) is { } next
+        && (TakesNoRoom(next) || IsNoteCitation(next));
+
     /// <summary>
     /// <paramref name="edge"/>, content taking no room, when no move's source range is open beside it; else the markers of
     /// the open ranges just past it (<paramref name="forward"/>: after it), across bookmarks and the like, the last of them
@@ -861,8 +887,9 @@ public sealed partial class DocxSession
     /// <summary>
     /// Whether <paramref name="e"/>, a paragraph's child, takes no room in the offsets and shows nothing an insertion's
     /// side passes (<see cref="BesideContentTakingNoRoom"/>): removed text, or a run (or a tracked insertion or simple
-    /// field of runs) holding only pictures, empty text and a field's characters and code. A note or comment reference
-    /// shows its mark, and a content control, math or a move destination's range marker is not passed either.
+    /// field of runs) holding only pictures, empty text and a field's characters and code. A note reference shows its
+    /// mark, and is passed only alone (<see cref="BesideContentTakingNoRoom"/>); a comment reference, a content control,
+    /// math or a move destination's range marker is not passed.
     /// </summary>
     private static bool TakesNoRoom(XElement e) => IsRemovedText(e)
         || (e.Name == W.r ? e.Elements().All(TakesNoRoomInARun)
