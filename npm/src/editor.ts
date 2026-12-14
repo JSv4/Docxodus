@@ -754,7 +754,14 @@ interface CrossBlockDragSelection {
 
 /** True if `block` renders as a list item (has a generated marker as its first child). */
 function isListBlock(block: HTMLElement): boolean {
-  return !!block.querySelector(":scope > [data-list-marker]");
+  return !!listMarkerOf(block);
+}
+
+/** A list item's number: the marker the converter opens the block with, or, with tracked changes shown inline, the one
+ *  inside the chrome of the tracked insertion or deletion of the item's paragraph mark, as a new item made with Enter
+ *  shows it (#1940). Null for a block that is no list item. */
+function listMarkerOf(block: Element): HTMLElement | null {
+  return block.querySelector<HTMLElement>(":scope > [data-list-marker], :scope > ins > [data-list-marker], :scope > del > [data-list-marker]");
 }
 
 /**
@@ -8457,11 +8464,11 @@ export class DocxEditor {
    *  remount guard). */
   private static domKindOf(el: HTMLElement): string {
     if (el.tagName === "TABLE") return "tbl";
-    return el.querySelector(":scope > [data-list-marker]") ? "li" : "p";
+    return listMarkerOf(el) ? "li" : "p";
   }
 
   private static listMarkerText(el: Element | null): string | null {
-    const m = el?.querySelector(":scope > [data-list-marker]");
+    const m = el ? listMarkerOf(el) : null;
     return m ? m.textContent : null;
   }
 

@@ -271,7 +271,9 @@ const budgetsKiB = {
   // A block drawn again when a command commits typing that took a note citation, and lists numbered without a styles
   // part (#1940), add 94/69/87 gzip bytes over that: 178.233/178.195/157.063 KiB. All three gates are raised the same
   // way.
-  'embed.bundle.js': 178.3,
+  // A tracked list item's number found inside its revision chrome (#1940) adds 30/34/37 gzip bytes over that:
+  // 178.263/178.229/157.099 KiB. This gate is raised the same way; the IIFE's and the editor's still hold.
+  'embed.bundle.js': 178.4,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -313,6 +315,7 @@ const budgetsKiB = {
   // The typing and caret follow-ups (#1928, above).
   // The review of the late changes to #1927 and #1928 (above).
   // A block drawn again when a command commits typing that took a note citation (#1940, above).
+  // A tracked list item's number found inside its revision chrome (#1940, above).
   'embed.iife.js': 178.3,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
@@ -342,6 +345,7 @@ const budgetsKiB = {
   // The typing and caret follow-ups (#1928): see the embed budget.
   // The review of the late changes to #1927 and #1928: see the embed budget.
   // A block drawn again when a command commits typing that took a note citation (#1940): see the embed budget.
+  // A tracked list item's number found inside its revision chrome (#1940): see the embed budget.
   'editor.bundle.js': 157.2,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
