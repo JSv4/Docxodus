@@ -367,6 +367,7 @@ namespace Docxodus
             }
             main.NumberingDefinitionsPart?.Annotation<XDocument>()?.Root?.RemoveAnnotations<Dictionary<string, ListItemInfo>>();
             main.StyleDefinitionsPart?.Annotation<XDocument>()?.RemoveAnnotations<StylesInfo>();
+            main.Annotation<NoStylesPart>()?.Xml.RemoveAnnotations<StylesInfo>();
         }
 
         /// <summary>
@@ -394,10 +395,10 @@ namespace Docxodus
         {
             var main = wordDoc.MainDocumentPart;
             var numXDoc = main?.NumberingDefinitionsPart?.GetXDocument();
-            var stylesXDoc = main?.StyleDefinitionsPart?.GetXDocument();
-            // Without both parts nothing is numbered (RetrieveListItem returns early).
-            if (main is null || numXDoc?.Root is null || stylesXDoc?.Root is null)
+            // Without numbering nothing is numbered (RetrieveListItem returns early).
+            if (main is null || numXDoc?.Root is null)
                 return false;
+            var stylesXDoc = StylesXml(main);
 
             var definitions = new NumberingFactsHash();
             foreach (var e in numXDoc.Root.DescendantsAndSelf())
@@ -409,10 +410,10 @@ namespace Docxodus
                     definitions.Add(a.Value);
                 }
             }
-            var numberingStyles = NumberingStyles(stylesXDoc.Root, ref definitions);
+            var numberingStyles = NumberingStyles(stylesXDoc.Root!, ref definitions);
             // Read from the XML, not GetDefaultParagraphStyleName's cache, which an edit to the
             // default style would leave stale until the clear below.
-            var defaultStyle = (string?)stylesXDoc.Root.Elements(W.style).FirstOrDefault(st =>
+            var defaultStyle = (string?)stylesXDoc.Root!.Elements(W.style).FirstOrDefault(st =>
                 (string?)st.Attribute(W.type) == "paragraph" &&
                 (string?)st.Attribute(W._default) is { } d &&
                 (d == "1" || d.Equals("true", StringComparison.OrdinalIgnoreCase) || d.Equals("on", StringComparison.OrdinalIgnoreCase)))
@@ -1054,15 +1055,8 @@ namespace Docxodus
             if (numberingDefinitionsPart == null)
                 return null;
 
-            StyleDefinitionsPart? styleDefinitionsPart = wordDoc
-                .MainDocumentPart
-                .StyleDefinitionsPart;
-
-            if (styleDefinitionsPart == null)
-                return null;
-
             var numXDoc = numberingDefinitionsPart.GetXDocument();
-            var stylesXDoc = styleDefinitionsPart.GetXDocument();
+            var stylesXDoc = StylesXml(wordDoc.MainDocumentPart);
 
             var paragraphLevel = GetParagraphLevel(paragraph);
             var lvl = listItemInfo.Lvl(paragraphLevel);
@@ -1168,6 +1162,28 @@ namespace Docxodus
         private static bool IsInContentPart(WordprocessingDocument wordDoc, XElement paragraph) =>
             paragraph.Document is { } xDoc && NumberedParts(wordDoc).Any(part => part.GetXDocument() == xDoc);
 
+        /// <summary>
+        /// The styles part's XML, or, for a package without one (or with one holding nothing), an empty <c>w:styles</c>
+        /// document kept with the main part: never a document without a root.
+        /// word/styles.xml is optional in OOXML, so a package without it numbers its lists as one that defines no style
+        /// (issue #1940). The full render gets the same from
+        /// <see cref="Internal.StyleFactory.EnsureStylesPart"/> on the copy it converts; this reads a document without
+        /// adding a part to it, as a live editing session's is. The empty document is kept so the caches hung on it last.
+        /// </summary>
+        internal static XDocument StylesXml(MainDocumentPart main)
+        {
+            if (main.StyleDefinitionsPart?.GetXDocument() is { Root: not null } styles)
+                return styles;
+            if (main.Annotation<NoStylesPart>() is { } kept)
+                return kept.Xml;
+            var empty = new XDocument(new XElement(W.styles, new XAttribute(XNamespace.Xmlns + "w", W.w)));
+            main.AddAnnotation(new NoStylesPart(empty));
+            return empty;
+        }
+
+        /// <summary>The empty styles document <see cref="StylesXml"/> keeps with a main part that has no styles part.</summary>
+        private sealed record NoStylesPart(XDocument Xml);
+
         private static void InitializeListItemRetriever(WordprocessingDocument wordDoc, ListItemRetrieverSettings? settings)
         {
             foreach (var part in NumberedParts(wordDoc))
@@ -1196,13 +1212,11 @@ namespace Docxodus
                 return;
             var numXDoc = numPart.GetXDocument();
 
-            var stylesPart = wordDoc.MainDocumentPart.StyleDefinitionsPart;
-            if (stylesPart == null)
-                return;
-            var stylesXDoc = stylesPart.GetXDocument();
+            var stylesXDoc = StylesXml(wordDoc.MainDocumentPart);
 
-            // An empty numbering or styles part defines no lists; leave the paragraphs unannotated.
-            if (numXDoc.Root == null || stylesXDoc.Root == null)
+            // An empty numbering part defines no lists; leave the paragraphs unannotated. (A missing or empty styles
+            // part reads as one that defines no style, StylesXml.)
+            if (numXDoc.Root == null)
                 return;
 
             var rootNode = mainXDoc.Root!;
@@ -1511,7 +1525,7 @@ namespace Docxodus
                 return null;
             var listItemInfo = paragraph.Annotation<ListItemInfo>()!;
             var counters = paragraph.Annotation<LevelNumbers>()!.LevelNumbersArray;
-            var stylesXDoc = wordDoc.MainDocumentPart!.StyleDefinitionsPart!.GetXDocument();
+            var stylesXDoc = StylesXml(wordDoc.MainDocumentPart!);
             string language = GetLanguageIdentifier(paragraph, stylesXDoc);
             var levels = new List<ListItemLevel>();
             for (int ilvl = 0; ilvl <= GetParagraphLevel(paragraph); ilvl++)

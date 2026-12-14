@@ -7383,7 +7383,17 @@ export class DocxEditor {
     const block = this.activeBlock;
     if (!block?.isConnected || (this.isBandBlock(block) && !this.options.paginated)) return true;
     const fullId = this.anchorIdOf(block);
-    return !fullId || this.syncBlock(block, fullId) !== undefined;
+    if (!fullId) return true;
+    // Typing that took a note citation off the page, which the session keeps, is committed here in place, so nothing draws
+    // the block again: it is drawn again now, as a blur's commit draws it (#1924), or every later citation takes the number
+    // and the link of the note before its own (#1940). The command that flushed acts elsewhere, so the block may change.
+    const lost = lostCitation(block);
+    if (this.syncBlock(block, fullId) === undefined) return false;
+    if (lost && block.isConnected) {
+      const focused = block.contains(block.ownerDocument.activeElement);
+      this.showAgain(block, undefined, focused, focused ? caretOffsetIn(block) : null);
+    }
+    return true;
   }
 
   // ─── Header/footer region commands (no-ops unless `headerFooter` is on) ───────────────
@@ -8014,17 +8024,31 @@ export class DocxEditor {
     replacement: string,
     options: { focus?: boolean } = {},
   ): boolean {
-    const block = match.block;
+    let block = match.block;
+    if (this.closed) return false;
+    // The match in the session's offsets, read from the drawing it was found in: the one below can be replaced.
+    const found = trimmedSpan(block, { start: match.start, length: match.length });
     // Typing still pending in another block reaches the session first, as before Undo: in page view the replacement
     // can redraw the page (`swapBlock`), which rebuilds that block from the session.
-    if (this.closed || (this.activeBlock !== block && !this.flushActiveBlock()) || !block.isConnected) return false;
+    if (this.activeBlock !== block && !this.flushActiveBlock()) return false;
+    // The flush draws a block that lost a note citation again (#1940), which in page view can redraw the whole page and
+    // this block with it: the paragraph is found again in the block now shown for it, as `replaceAll` finds its matches
+    // again. Its text in the session is unchanged, so the match keeps its session offsets, though not its offsets in the
+    // page's text: the new drawing can lack padding the old one kept, as a commit in place keeps a placeholder space.
+    let redrawn = false;
+    if (!block.isConnected) {
+      const anchor = block.getAttribute("data-anchor");
+      block = this.editableList().find((shown) => shown.getAttribute("data-anchor") === anchor) ?? block;
+      redrawn = true;
+    }
+    if (!block.isConnected) return false;
     const unid = block.getAttribute("data-anchor");
     if (!unid) return false;
     let fullId = this.anchorIdOf(block);
     if (!fullId) return false;
     fullId = this.syncBlock(block, fullId);
     if (!fullId) return false;
-    const span = trimmedSpan(block, { start: match.start, length: match.length });
+    const span = redrawn ? found : trimmedSpan(block, { start: match.start, length: match.length });
     if (span.length === 0) return false;
     const res = this.parseEdit(
       this.exports.DocxSessionBridge.ReplaceTextAtSpan(

@@ -1014,7 +1014,7 @@ internal static class HtmlConversionOps
     private static void EnsureListAnnotations(WordprocessingDocument doc)
     {
         var main = doc.MainDocumentPart;
-        if (main?.NumberingDefinitionsPart is null || main.StyleDefinitionsPart is null) return;
+        if (main?.NumberingDefinitionsPart is null) return;
         var missing = main.GetXDocument().Root?
             .Descendants(W.p)
             .FirstOrDefault(p => p.Annotation<ListItemRetriever.ListItemInfo>() is null);
