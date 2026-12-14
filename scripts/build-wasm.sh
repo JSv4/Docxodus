@@ -243,7 +243,12 @@ du -sh "$WASM_DIST"
 # 6,155,466 to 6,158,121 on two compare runners, up to 1,833 over 6012 KiB, against 6,151,180 and 6,150,122 for main
 # 99ed626e. 8 KiB more covers it and the spread between runners; assembly roots, dependencies and the AOT profile are
 # unchanged.
-WIRE_BUDGET_BYTES=$((6020 * 1024))
+# The Consolidate list restart (#1949: the numbering copy's override and content comparison, the move of a reviewer's
+# restarted list, and its review rounds), on top of #1941: CI measured the branch at 6,160,765 bytes on build and
+# 6,161,078 on compare, against 6,156,143 and 6,155,466 for #1941 below it on the same jobs, about 5 KB more; #1941's own
+# compare runners differed by 2.7 KB. 8 KiB more covers it and that spread; assembly roots, dependencies and the AOT
+# profile are unchanged.
+WIRE_BUDGET_BYTES=$((6028 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

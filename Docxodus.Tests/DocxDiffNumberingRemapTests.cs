@@ -378,6 +378,386 @@ public class DocxDiffNumberingRemapTests
         Assert.Single(numbering.Root!.Elements(W + "num"));
     }
 
+    /// <summary>For each numbered paragraph, the format its list resolves to and the list's restart, such as
+    /// <c>decimal@5</c> (<c>-</c> when it has none).</summary>
+    private static string[] Lists(WmlDocument document)
+    {
+        var (main, numbering) = OpenParts(document);
+        return main.Descendants(W + "p")
+            .Select(p => (string?)p.Element(W + "pPr")?.Element(W + "numPr")?.Element(W + "numId")?.Attribute(W + "val"))
+            .OfType<string>()
+            .Select(id => ResolveNumFmt(numbering, id) + "@" + ((string?)numbering.Root!.Elements(W + "num")
+                .Single(n => (string?)n.Attribute(W + "numId") == id)
+                .Descendants(W + "startOverride").SingleOrDefault()?.Attribute(W + "val") ?? "-"))
+            .ToArray();
+    }
+
+    private static string[] ChangeAuthors(WmlDocument document) =>
+        OpenParts(document).Main.Descendants(W + "pPrChange").Select(c => (string?)c.Attribute(W + "author") ?? "").ToArray();
+
+    private static WmlDocument Consolidate(WmlDocument original, params (string Author, WmlDocument Document)[] reviewers) =>
+        DocxDiff.Consolidate(original, reviewers.Select(r => new DocxDiffReviewer { Author = r.Author, Document = r.Document }).ToArray());
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Consolidate_KeepsAReviewersListRestart(bool textEdited)
+    {
+        // Issue #1949: a reviewer restarted the list at 5 for its own instance (a w:lvlOverride on its w:num, the
+        // definition unchanged). The copy of the reviewer's numbering added the restart under a new w:num, or did not
+        // add it at all, and nothing moved the list's paragraphs to it, so the restart was lost with no change recorded.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", textEdited ? "beta item changed" : "beta item two"));
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
+        Assert.Equal(new[] { "Reviewer", "Reviewer" }, ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsOneReviewersListRestart_BesideAnotherReviewersTextEdit()
+    {
+        // Control for #1949: one reviewer restarts the list, another edits an item's text. Accepting all keeps both,
+        // rejecting all neither, and only the first reviewer's change moves the list.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var restart = WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var edit = NumberedDoc("decimal", "alpha item one", "beta item changed");
+
+        var result = Consolidate(original, ("Restarter", restart), ("Editor", edit));
+
+        var accepted = RevisionProcessor.AcceptRevisions(result);
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(accepted));
+        Assert.Contains("beta item changed", string.Concat(OpenParts(accepted).Main.Descendants(W + "t").Select(t => t.Value)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
+        Assert.All(ChangeAuthors(result), author => Assert.Equal("Restarter", author));
+    }
+
+    [Fact]
+    public void Consolidate_RecordsAListRestartOnce_WhenTwoReviewersMakeIt()
+    {
+        // Control for #1949: both reviewers restart the list at 5. The restart is recorded once, as the first
+        // reviewer's, and the list does not move twice.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var first = WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var second = WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two"));
+
+        var result = Consolidate(original, ("First", first), ("Second", second));
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
+        Assert.Equal(new[] { "First", "First" }, ChangeAuthors(result));
+    }
+
+    /// <summary>The document with a paragraph appended on a new list of its own: <c>w:num</c> 2 on a new decimal or
+    /// bulleted definition, as Word numbers the next list a copy of the document adds.</summary>
+    private static WmlDocument WithNewList(WmlDocument source, string numFmt, string text)
+    {
+        using var streamDoc = new OpenXmlMemoryStreamDocument(source);
+        using (var doc = streamDoc.GetWordprocessingDocument())
+        {
+            var main = doc.MainDocumentPart!;
+            main.Document!.Body!.Append(new Paragraph(
+                new ParagraphProperties(new NumberingProperties(new NumberingLevelReference { Val = 0 }, new NumberingId { Val = 2 })),
+                new Run(new Text(text))));
+            var numbering = main.NumberingDefinitionsPart!.Numbering!;
+            numbering.InsertAfter(new AbstractNum(new Level(
+                    new NumberingFormat { Val = numFmt == "bullet" ? NumberFormatValues.Bullet : NumberFormatValues.Decimal },
+                    new LevelText { Val = numFmt == "bullet" ? "•" : "%1." },
+                    new StartNumberingValue { Val = 1 })
+                { LevelIndex = 0 })
+            { AbstractNumberId = 1 }, numbering.Elements<AbstractNum>().Last());
+            numbering.Append(new NumberingInstance(new AbstractNumId { Val = 1 }) { NumberID = 2 });
+            doc.Save();
+        }
+        return streamDoc.GetModifiedWmlDocument();
+    }
+
+    [Fact]
+    public void Consolidate_LeavesAReviewersNewList_WhenAnotherReviewerRestartsTheirOwnUnderTheSameNumId()
+    {
+        // Control for #1949: two reviewers each add a list of their own, which both copies number 2, on definitions
+        // alike, and the second restarts theirs. The base has no list 2, so the restart is no change to a list of the
+        // base's, and the first reviewer's list stays where it is, with no change credited to the second reviewer.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var first = WithNewList(NumberedDoc("decimal", "alpha item one", "beta item two"), "decimal", "first reviewer's own list");
+        var second = WithNumbering(WithNewList(NumberedDoc("decimal", "alpha item one", "beta item two"), "decimal",
+            "second reviewer's own list"), root => root.Elements(W + "num").Single(n => (string?)n.Attribute(W + "numId") == "2")
+            .Add(new XElement(W + "lvlOverride", new XAttribute(W + "ilvl", "0"),
+                new XElement(W + "startOverride", new XAttribute(W + "val", "5")))));
+
+        var result = Consolidate(original, ("First", first), ("Second", second));
+
+        var main = OpenParts(RevisionProcessor.AcceptRevisions(result)).Main;
+        Assert.Equal("2", (string?)main.Descendants(W + "p").Single(p => p.Value == "first reviewer's own list")
+            .Element(W + "pPr")!.Element(W + "numPr")!.Element(W + "numId")!.Attribute(W + "val"));
+        Assert.DoesNotContain("Second", ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsAReviewersListRestart_BesideANewListOfItsOwn()
+    {
+        // A review finding on the fix for #1949: the copy of the restarted list took the next numId, the one the reviewer's
+        // own new list has, so the new list was renumbered past it and its paragraph landed on the restarted list.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = WithNewList(WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two")),
+            "bullet", "new bulleted item");
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5", "bullet@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Consolidate_KeepsOneReviewersListRestart_BesideAnotherReviewersNewList(bool restarterFirst)
+    {
+        // The same finding across reviewers: one restarts the list, another adds a list of its own, numbered 2.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var restart = ("Restarter", WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two")));
+        var added = ("Adder", WithNewList(NumberedDoc("decimal", "alpha item one", "beta item two"), "bullet", "new bulleted item"));
+
+        var result = restarterFirst ? Consolidate(original, restart, added) : Consolidate(original, added, restart);
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5", "bullet@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_LeavesTheBasesList_WhenTwoReviewersRestartItDifferently()
+    {
+        // Control for #1949: one reviewer restarts the list at 5, another at 3. The two compete, and the list stays as the
+        // base has it, as competing edits do by default.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var atFive = WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var atThree = WithNumbering(NumberedDoc("decimal", "alpha item one", "beta item two"), root =>
+            root.Element(W + "num")!.Add(new XElement(W + "lvlOverride", new XAttribute(W + "ilvl", "0"),
+                new XElement(W + "startOverride", new XAttribute(W + "val", "3")))));
+
+        var result = Consolidate(original, ("Five", atFive), ("Three", atThree));
+
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Empty(ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_LeavesAListAParagraphStyleNumbers_Whole()
+    {
+        // Control for #1949: a list whose first and last items are numbered by their paragraph style and whose middle item
+        // names the list itself. Moving only the middle item to the reviewer's restart would split the list in three.
+        static WmlDocument Doc(bool restart) => Ir.IrTestDocuments.FromParts(
+            "<w:p><w:pPr><w:pStyle w:val=\"Item\"/></w:pPr><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
+            "<w:p><w:pPr><w:pStyle w:val=\"Item\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>" +
+            "<w:p><w:pPr><w:pStyle w:val=\"Item\"/></w:pPr><w:r><w:t>gamma item three</w:t></w:r></w:p>",
+            "<w:style w:type=\"paragraph\" w:styleId=\"Item\"><w:name w:val=\"Item\"/><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>",
+            "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/></w:lvl></w:abstractNum>" +
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>" +
+            (restart ? "<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride>" : "") + "</w:num>");
+
+        var result = Consolidate(Doc(restart: false), ("Reviewer", Doc(restart: true)));
+
+        Assert.Equal(new[] { "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    /// <summary>The paragraphs' numIds, in order.</summary>
+    private static string[] NumIds(WmlDocument document) => OpenParts(document).Main.Descendants(W + "p")
+        .Select(p => (string?)p.Element(W + "pPr")?.Element(W + "numPr")?.Element(W + "numId")?.Attribute(W + "val"))
+        .OfType<string>().ToArray();
+
+    /// <summary>The document with its numbering part edited by <paramref name="edit"/>.</summary>
+    private static WmlDocument WithNumbering(WmlDocument source, System.Action<XElement> edit)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(source.DocumentByteArray);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+        {
+            var part = doc.MainDocumentPart!.NumberingDefinitionsPart!;
+            XDocument xml;
+            using (var reader = part.GetStream()) xml = XDocument.Load(reader);
+            edit(xml.Root!);
+            using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write(xml.ToString(SaveOptions.DisableFormatting));
+        }
+        return new WmlDocument("numbering.docx", stream.ToArray());
+    }
+
+    /// <summary>Two lists on two definitions alike but for their id, as Word often writes one definition per list.</summary>
+    private static WmlDocument TwoListsAlike() =>
+        WithNewList(NumberedDoc("decimal", "alpha item one", "beta item two"), "decimal", "gamma second list");
+
+    [Fact]
+    public void Consolidate_MovesNoList_WhenTheBaseHasTwoDefinitionsAlike()
+    {
+        // A review finding on the fix for #1949: the reviewer's second definition matched the base's FIRST one alike, so
+        // its list read as another instance, was copied and moved there, with a change credited to a reviewer who changed
+        // nothing, and its numbers then went on from the first list's.
+        var original = TwoListsAlike();
+
+        var result = Consolidate(original, ("Reviewer", TwoListsAlike()));
+
+        Assert.Empty(ChangeAuthors(result));
+        Assert.Equal(NumIds(original), NumIds(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsARestart_BesideAListAlikeAndAReviewerWhoChangedNothing()
+    {
+        // The same finding: one reviewer restarts the first of two lists alike, another changes nothing. Only the
+        // restarted list moves, and the reviewer who changed nothing does not cancel it.
+        var original = TwoListsAlike();
+        var restart = WithListRestartedAtFive(TwoListsAlike());
+
+        var result = Consolidate(original, ("Restarter", restart), ("Idle", TwoListsAlike()));
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5", "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "Restarter", "Restarter" }, ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsARestartOfTheSecondOfTwoListsAlike_OnItsOwnDefinition()
+    {
+        // The same finding: the restart of the second list is copied onto that list's own definition, not onto the first
+        // one alike, whose list its numbers would then go on from.
+        var original = TwoListsAlike();
+        var restart = WithNumbering(TwoListsAlike(), root =>
+            root.Elements(W + "num").Single(n => (string?)n.Attribute(W + "numId") == "2").Add(
+                new XElement(W + "lvlOverride", new XAttribute(W + "ilvl", "0"),
+                    new XElement(W + "startOverride", new XAttribute(W + "val", "5")))));
+
+        var result = Consolidate(original, ("Restarter", restart));
+
+        var accepted = RevisionProcessor.AcceptRevisions(result);
+        Assert.Equal(new[] { "decimal@-", "decimal@-", "decimal@5" }, Lists(accepted));
+        var numbering = OpenParts(accepted).Numbering.Root!;
+        string? DefinitionOf(string numId) => (string?)numbering.Elements(W + "num")
+            .Single(n => (string?)n.Attribute(W + "numId") == numId).Element(W + "abstractNumId")!.Attribute(W + "val");
+        Assert.Equal(DefinitionOf("2"), DefinitionOf(NumIds(accepted)[2]));
+    }
+
+    [Fact]
+    public void Consolidate_GivesNoListANegativeId_WhenADocumentUsesTheHighestOne()
+    {
+        // A review finding on the fix for #1949: with the highest numId a document can hold already used, the next id for
+        // a restart's copy wrapped around to a negative one.
+        static WmlDocument AtMaxId(WmlDocument source)
+        {
+            using var streamDoc = new OpenXmlMemoryStreamDocument(source);
+            using (var doc = streamDoc.GetWordprocessingDocument())
+            {
+                var main = doc.MainDocumentPart!;
+                foreach (var id in main.Document!.Body!.Descendants<NumberingId>()) id.Val = int.MaxValue;
+                foreach (var num in main.NumberingDefinitionsPart!.Numbering!.Elements<NumberingInstance>()) num.NumberID = int.MaxValue;
+                doc.Save();
+            }
+            return streamDoc.GetModifiedWmlDocument();
+        }
+        var original = AtMaxId(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var reviewer = WithListRestartedAtFive(AtMaxId(NumberedDoc("decimal", "alpha item one", "beta item two")));
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.All(OpenParts(result).Numbering.Root!.Elements(W + "num"),
+            num => Assert.True(int.Parse((string)num.Attribute(W + "numId")!) > 0));
+    }
+
+    [Fact]
+    public void Consolidate_MovesNoList_WhenTheReviewersWordWritesTheDefinitionOtherwise()
+    {
+        // Control for #1949: a newer Word writes w15:restartNumberingAfterBreak on each definition. A reviewer who saved
+        // the document with it and edited only text changed no list, and no list moves.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = WithNumbering(NumberedDoc("decimal", "alpha item one", "beta item changed"), root =>
+        {
+            foreach (var definition in root.Elements(W + "abstractNum"))
+                definition.SetAttributeValue(XName.Get("restartNumberingAfterBreak", "http://schemas.microsoft.com/office/word/2012/wordml"), "0");
+        });
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Empty(ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_LeavesAListAStyleNumbersThroughItsParent_Whole()
+    {
+        // A review finding on the fix for #1949: a style that numbers its paragraphs through the style it is based on
+        // was not seen as numbering the list, so its restart moved only the item that names the list itself.
+        static WmlDocument Doc(bool restart) => Ir.IrTestDocuments.FromParts(
+            "<w:p><w:pPr><w:pStyle w:val=\"ItemChild\"/></w:pPr><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>" +
+            "<w:p><w:pPr><w:pStyle w:val=\"ItemChild\"/></w:pPr><w:r><w:t>gamma item three</w:t></w:r></w:p>",
+            "<w:style w:type=\"paragraph\" w:styleId=\"Item\"><w:name w:val=\"Item\"/><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>" +
+            "<w:style w:type=\"paragraph\" w:styleId=\"ItemChild\"><w:name w:val=\"ItemChild\"/><w:basedOn w:val=\"Item\"/></w:style>",
+            "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/></w:lvl></w:abstractNum>" +
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>" +
+            (restart ? "<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride>" : "") + "</w:num>");
+
+        var result = Consolidate(Doc(restart: false), ("Reviewer", Doc(restart: true)));
+
+        Assert.Equal(new[] { "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_LeavesAListTheDefaultParagraphStyleNumbers_Whole()
+    {
+        // A review finding on the fix for #1949: paragraphs that name no style take the default paragraph style's
+        // numbering, which the guard did not see, so the restart moved only the item that names the list itself.
+        static WmlDocument Doc(bool restart) => Ir.IrTestDocuments.FromParts(
+            "<w:p><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>gamma item three</w:t></w:r></w:p>",
+            "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>",
+            "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/></w:lvl></w:abstractNum>" +
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>" +
+            (restart ? "<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride>" : "") + "</w:num>");
+
+        var result = Consolidate(Doc(restart: false), ("Reviewer", Doc(restart: true)));
+
+        Assert.Equal(new[] { "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsARestart_WhenOnlyAStyleNoParagraphUsesNumbersTheList()
+    {
+        // A review finding on the fix for #1949: a list counted as one a paragraph style numbers when any style named it,
+        // used or not, and so its restart was not moved.
+        static WmlDocument WithUnusedNumberingStyle(WmlDocument source)
+        {
+            using var streamDoc = new OpenXmlMemoryStreamDocument(source);
+            using (var doc = streamDoc.GetWordprocessingDocument())
+            {
+                doc.MainDocumentPart!.StyleDefinitionsPart!.Styles!.Append(new Style(new StyleName { Val = "Unused" },
+                    new StyleParagraphProperties(new NumberingProperties(new NumberingId { Val = 1 })))
+                { Type = StyleValues.Paragraph, StyleId = "Unused" });
+                doc.Save();
+            }
+            return streamDoc.GetModifiedWmlDocument();
+        }
+        var original = WithUnusedNumberingStyle(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var reviewer = WithListRestartedAtFive(WithUnusedNumberingStyle(NumberedDoc("decimal", "alpha item one", "beta item two")));
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_ReadsPastAListIdThatIsNotANumber()
+    {
+        // A review finding on the fix for #1949: the highest numId of each document was read with a cast that threw on an
+        // id that is not a number, which the numbering copy itself skips.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = WithNumbering(NumberedDoc("decimal", "alpha item one", "beta item changed"), root =>
+            root.Add(new XElement(W + "num", new XAttribute(W + "numId", "x"),
+                new XElement(W + "abstractNumId", new XAttribute(W + "val", "0")))));
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+    }
+
     /// <summary>The document with its items from <paramref name="from"/> on moved to a second <c>w:num</c> on the same
     /// definition that restarts at 5, as Word restarts a list partway down (TestFiles/DB012-Lists-With-Different-Numberings.docx
     /// has this shape).</summary>
