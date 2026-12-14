@@ -162,6 +162,51 @@ public class RedlineCliTests
     }
 
     [Fact]
+    public async Task PreserveInputRevisions_KeepsThePendingChanges_WhenOneInputWritesThemDifferently()
+    {
+        // Issue #1941: the two copies of a shared pending change were compared attribute by attribute, in document
+        // order and with their namespace declarations. The revised document's body, saved with its attributes in
+        // another order and its namespace declared again, kept neither of its two body changes, with no note.
+        var run = await Redline(Contract("Effective Date"), WrittenDifferently(Contract("Commencement Date")), "--preserve-input-revisions");
+
+        Assert.Equal(3, Authors(run.Redline).Count(a => a == "A. Counsel"));
+        Assert.Equal("", run.Stderr);
+    }
+
+    [Fact]
+    public async Task PreserveInputRevisions_DoesNotShareAPendingChange_WhoseAuthorDiffers()
+    {
+        // Control for #1941: reading past how a change is written must not make two different changes one. The
+        // revised document's insertion is credited to another author, so it is not the original's change.
+        var revised = WrittenDifferently(Contract("Commencement Date"), insertionAuthor: "B. Partner");
+
+        var run = await Redline(Contract("Effective Date"), revised, "--preserve-input-revisions");
+
+        Assert.Equal(2, Authors(run.Redline).Count(a => a == "A. Counsel")); // the body deletion and the header insertion
+        Assert.DoesNotContain("B. Partner", Authors(run.Redline));
+    }
+
+    // The document with its body saved as another XML writer might save it (IrTestDocuments.WrittenDifferently),
+    // and, when given, the body's pending insertion credited to another author.
+    private static byte[] WrittenDifferently(byte[] bytes, string? insertionAuthor = null)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(bytes);
+        if (insertionAuthor is not null)
+            using (var package = WordprocessingDocument.Open(stream, true))
+            {
+                var part = package.MainDocumentPart!;
+                XDocument xml;
+                using (var reader = part.GetStream()) xml = XDocument.Load(reader);
+                xml.Descendants(XName.Get("ins", IrTestDocuments.W)).First()
+                    .SetAttributeValue(XName.Get("author", IrTestDocuments.W), insertionAuthor);
+                using var writer = new StreamWriter(part.GetStream(FileMode.Create, FileAccess.Write));
+                writer.Write(xml.ToString(SaveOptions.DisableFormatting));
+            }
+        return IrTestDocuments.WrittenDifferently(new WmlDocument("revised.docx", stream.ToArray()), main => main).DocumentByteArray;
+    }
+
+    [Fact]
     public async Task IdenticalInputs_HaveTheirPendingChangesAccepted_AsAnyOtherPair()
     {
         // Issue #1894: identical inputs used to come back with their pending changes, which the CLI then

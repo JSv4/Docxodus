@@ -1,6 +1,9 @@
 #nullable enable
 
+using System;
 using System.IO;
+using System.Linq;
+using System.Xml.Linq;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
@@ -557,5 +560,32 @@ internal static class IrTestDocuments
             WritePartXml(main, bodyXml);
         }
         return new WmlDocument("ir-test.docx", ms.ToArray());
+    }
+
+    /// <summary>
+    /// <paramref name="source"/> with the part <paramref name="part"/> picks saved as another XML writer might save it, its
+    /// content unchanged: each element's attributes in reverse order, and the WordprocessingML namespace declared again on
+    /// every element below the root. XML gives neither the order of attributes nor where a namespace is declared any
+    /// meaning (issue #1941).
+    /// </summary>
+    internal static WmlDocument WrittenDifferently(WmlDocument source, Func<MainDocumentPart, OpenXmlPart?> part)
+    {
+        using var ms = new MemoryStream();
+        ms.Write(source.DocumentByteArray);
+        using (var wDoc = WordprocessingDocument.Open(ms, true))
+        {
+            var target = part(wDoc.MainDocumentPart!)!;
+            XDocument xml;
+            using (var reader = target.GetStream()) xml = XDocument.Load(reader);
+            foreach (var element in xml.Root!.Descendants())
+            {
+                var attributes = element.Attributes().Reverse().ToList();
+                element.RemoveAttributes();
+                element.Add(new XAttribute(XNamespace.Xmlns + "w", W), attributes);
+            }
+            using var writer = new StreamWriter(target.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write(xml.Root!.ToString(SaveOptions.DisableFormatting));
+        }
+        return new WmlDocument(source.FileName ?? "written-differently.docx", ms.ToArray());
     }
 }

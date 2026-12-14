@@ -182,6 +182,42 @@ internal static class IrHasher
     }
 
     /// <summary>
+    /// Put <paramref name="element"/>, in place, in the form two copies of the same markup share however each was written,
+    /// so <see cref="XNode.DeepEquals"/> can compare them: the indentation between elements dropped
+    /// (<see cref="RemoveInsignificantWhitespace"/>, issue #1939), and on every element the namespace declarations dropped
+    /// and the attributes put in one order, by namespace and then by name (issue #1941). XML gives attribute order and the
+    /// place a namespace is declared no meaning, and writers differ in both. Unlike <see cref="Canonicalize(XElement)"/>,
+    /// it removes nothing that has meaning: rsids, proofing marks and ids stay for the caller to strip.
+    /// </summary>
+    internal static void NormalizeForComparison(XElement element)
+    {
+        RemoveInsignificantWhitespace(element);
+        foreach (var e in element.DescendantsAndSelf())
+            if (e.HasAttributes)
+                e.ReplaceAttributes(e.Attributes().Where(a => !a.IsNamespaceDeclaration)
+                    .OrderBy(a => a.Name.NamespaceName, StringComparer.Ordinal)
+                    .ThenBy(a => a.Name.LocalName, StringComparer.Ordinal)
+                    .ToList());
+    }
+
+    /// <summary>
+    /// Whether <paramref name="left"/> and <paramref name="right"/>, markup read from two documents, are the same however
+    /// each was written: equal once copies of both take the form <see cref="NormalizeForComparison"/> gives (issue
+    /// #1941). The two are left as they are, for a caller that also writes them out. Two nulls are equal, as for
+    /// <see cref="XNode.DeepEquals"/>.
+    /// </summary>
+    internal static bool SameMarkup(XElement? left, XElement? right)
+    {
+        if (left is null || right is null)
+            return left is null && right is null;
+        var a = new XElement(left);
+        var b = new XElement(right);
+        NormalizeForComparison(a);
+        NormalizeForComparison(b);
+        return XNode.DeepEquals(a, b);
+    }
+
+    /// <summary>
     /// Whether <paramref name="element"/>'s whitespace text is indentation: it holds child elements and no text but
     /// XML whitespace (no CDATA), outside an <c>xml:space="preserve"</c> scope (<paramref name="preserve"/>, the
     /// state <see cref="PreservesSpace"/> gives it). Text in a text-only element, such as the spaces of a
