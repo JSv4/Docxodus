@@ -5202,9 +5202,11 @@ internal static partial class IrMarkupRenderer
     /// <item><b>Touches an equal region</b> (a bare endpoint exists): the bookmark is unchanged across the
     /// edit, so collapse it to a SINGLE bare start+end (lift any tracked copy out of its <c>w:ins</c>/
     /// <c>w:del</c> wrapper). It then survives BOTH accept and reject, wrapping the surviving content.</item>
-    /// <item><b>Wholly inside a rewritten / whole-block-bailed span</b> (no bare endpoint): keep BOTH tracked
-    /// copies but renumber them to unique ids. Accept drops the <c>w:del</c> copy and keeps the <c>w:ins</c>
-    /// one; reject the reverse — each resolution lands exactly one, paired, name-preserved bookmark.</item>
+    /// <item><b>Wholly inside a rewritten / whole-block-bailed span</b> (no bare endpoint): a bookmark whose deleted
+    /// and inserted copies of one paragraph stand side by side becomes one untracked bookmark
+    /// (<see cref="JoinReplacedBookmark"/>, issue #1951), as ECMA-376 keeps one bookmark of a name; any other shape keeps
+    /// BOTH tracked copies, renumbered to unique ids, so Accept drops the <c>w:del</c> copy and keeps the <c>w:ins</c>
+    /// one and reject the reverse.</item>
     /// </list>
     /// Either way the Compare output carries unique, 1:1-paired bookmarks with names intact, so every
     /// <c>REF</c>/<c>PAGEREF</c>/<c>NOTEREF</c>/<c>HYPERLINK \l</c> field and internal hyperlink anchor still
@@ -5239,8 +5241,8 @@ internal static partial class IrMarkupRenderer
         // around it moved), so it should be a single BARE pair that survives accept AND reject — collapsing the
         // del/ins copies (or recovering a side the dense-layout renderer dropped, which would otherwise leave the
         // bookmark surviving only one resolution). EXCEPTION: a whole-block-bailed paragraph (its paragraph mark
-        // is itself tracked) cannot host a bare marker that survives both — there the del copy + ins copy each
-        // survive their own resolution, so keep both and let (B) renumber them unique. A genuinely inserted /
+        // is itself tracked) cannot host a bare marker that survives both exactly: two copies side by side are folded
+        // into one paragraph around one bookmark (JoinReplacedBookmark), and other shapes keep both, for (B) to renumber unique. A genuinely inserted /
         // deleted bookmark (one source only) keeps its w:ins/w:del context untouched.
         foreach (var grp in starts.Where(s => (string?)s.Attribute(W.name) != null)
                      .GroupBy(s => (string)s.Attribute(W.name)!).ToList())
@@ -5254,7 +5256,12 @@ internal static partial class IrMarkupRenderer
             if (!common)
                 continue; // inserted/deleted: leave revision context; (B)/(C) keep ids unique + paired
             if (nameStarts.Concat(nameEnds).Any(IsInWholeBlockRevisedParagraph))
-                continue; // whole-block: del + ins copies each carry the name into their own resolution
+            {
+                // A paragraph replaced whole: its deleted and its inserted copy each carry the bookmark (issue #1951).
+                if (JoinReplacedBookmark(nameStarts, nameEnds))
+                    changed = true;
+                continue;
+            }
             if (nameStarts.Concat(nameEnds).Any(IsBlockLevelRevisionMarker))
                 continue; // a copy per side between blocks: the block placement found no boundary both share
 
@@ -5335,6 +5342,52 @@ internal static partial class IrMarkupRenderer
 
         if (changed)
             main.PutXDocument();
+    }
+
+    /// <summary>
+    /// Keep one bookmark of a name both documents have whose paragraph is replaced whole (issue #1951). The deleted and
+    /// the inserted copy of the paragraph each held it, so the redline as stored named it twice. ECMA-376 keeps the first
+    /// bookmark of a name and says the others should be ignored, so a reader following it found the bookmark in only one
+    /// view. When the two copies can stand as one paragraph (<see cref="FoldReplacedCopies"/>), as a reworded heading's
+    /// can, they are folded and one bookmark is left around both texts, from the first copy's start to the second copy's
+    /// end, untracked: Accept All keeps it around the inserted text and Reject All around the deleted text, each exactly.
+    /// Any other bookmark both documents have in the two copies is then in one paragraph edited in place, where the
+    /// caller's rule for such a paragraph keeps one of it too. Returns false, each copy keeping its bookmark, for any
+    /// other shape. Other ends in <paramref name="ends"/>, of bookmarks that only share an id, are left alone.
+    /// </summary>
+    private static bool JoinReplacedBookmark(List<XElement> starts, List<XElement> ends)
+    {
+        if (starts.Count != 2)
+            return false;
+        // Both copies still carry the id they were cloned with, so each start pairs with the end in its own paragraph.
+        var copies = starts.Select(start => (Start: start, Paragraph: start.Ancestors(W.p).FirstOrDefault()))
+            .Select(copy => (copy.Start, End: ends.FirstOrDefault(end => copy.Paragraph is not null &&
+                (string?)end.Attribute(W.id) == (string?)copy.Start.Attribute(W.id) &&
+                end.Ancestors(W.p).FirstOrDefault() == copy.Paragraph), copy.Paragraph))
+            .ToList();
+        if (copies.Any(copy => copy.End is null))
+            return false;
+        copies.Sort((a, b) => XNode.DocumentOrderComparer.Compare(a.Paragraph, b.Paragraph));
+        var (first, second) = (copies[0], copies[1]);
+        // A copy where a field spanning paragraphs opens or ends stays as it is: one paragraph would hold both copies'
+        // begins or ends, and the field pass that follows would read them as one field.
+        static bool FieldsWhole(XElement paragraph)
+        {
+            int depth = 0;
+            foreach (var type in paragraph.Descendants(W.fldChar).Select(f => (string?)f.Attribute(W.fldCharType)))
+                if ((depth += type == "begin" ? 1 : type == "end" ? -1 : 0) < 0)
+                    return false;
+            return depth == 0;
+        }
+        if (first.Paragraph == second.Paragraph || !FieldsWhole(first.Paragraph!) || !FieldsWhole(second.Paragraph!) ||
+            !FoldReplacedCopies(first.Paragraph!, second.Paragraph!))
+            return false;
+        RemoveBookmarkMarker(first.End!);
+        RemoveBookmarkMarker(second.Start);
+        LiftBookmarkBare(first.Start);
+        LiftBookmarkBare(second.End!);
+        second.End!.SetAttributeValue(W.id, (string?)first.Start.Attribute(W.id));
+        return true;
     }
 
     /// <summary>The set of body bookmark NAMES in a source IR document — scanned from each block's provenance
@@ -6108,12 +6161,12 @@ internal static partial class IrMarkupRenderer
 
     /// <summary>
     /// Make the two copies of a paragraph replaced whole one paragraph whose mark is not tracked, holding the first copy's
-    /// content and then the second's, each still tracked as it was (issue #1952). Accept All keeps the inserted copy's text
+    /// content and then the second's, each still tracked as it was (issues #1951, #1952). Accept All keeps the inserted copy's text
     /// and Reject All the deleted copy's, in one paragraph either way, as both documents have one there. Returns false,
     /// changing nothing, unless <paramref name="second"/> follows <paramref name="first"/> as a sibling past only
     /// paragraphs replaced as the first is, one copy is inserted and the other deleted, their properties are alike but for
-    /// the mark's revision, and every bookmark in each copy lies around all of its text, so that none of them moves within
-    /// the text it marks.
+    /// the mark's revision and a recorded list number, and every bookmark in each copy sits in the paragraph itself around
+    /// all of its text, so that none of them moves within the text it marks or crosses a link's or a control's edge.
     /// </summary>
     private static bool FoldReplacedCopies(XElement first, XElement second)
     {
@@ -6122,14 +6175,20 @@ internal static partial class IrMarkupRenderer
         {
             var nodes = paragraph.Descendants().ToList();
             int firstText = nodes.FindIndex(IsText), lastText = nodes.FindLastIndex(IsText);
-            return firstText < 0 || nodes.Select((e, i) => e.Name == W.bookmarkStart ? i < firstText : e.Name != W.bookmarkEnd || i > lastText)
-                .All(around => around);
+            // In the paragraph itself, perhaps in a revision of its own, not in a link or a content control in it: one
+            // bookmark from the first copy's start to the second copy's end would cross that element's edge.
+            bool InParagraph(XElement marker) => marker.Parent == paragraph ||
+                (marker.Parent!.Name == W.ins || marker.Parent.Name == W.del) && marker.Parent.Parent == paragraph;
+            return nodes.Select((e, i) => e.Name == W.bookmarkStart ? (firstText < 0 || i < firstText) && InParagraph(e)
+                : e.Name != W.bookmarkEnd || i > lastText && InParagraph(e)).All(around => around);
         }
-        // The paragraph's properties without its mark's insertion or deletion.
+        // The paragraph's properties without its mark's insertion or deletion, or the number a list paragraph showed
+        // (w:numberingChange), which the deleted copy of a numbered paragraph records and the inserted copy does not.
         static XElement Properties(XElement paragraph)
         {
             var pPr = new XElement(paragraph.Element(W.pPr) ?? new XElement(W.pPr));
             pPr.Element(W.rPr)?.Elements().Where(e => e.Name == W.ins || e.Name == W.del).Remove();
+            pPr.Element(W.numPr)?.Elements(W.numberingChange).Remove();
             if (pPr.Element(W.rPr) is { HasElements: false, HasAttributes: false } rPr)
                 rPr.Remove();
             return pPr;
