@@ -17,7 +17,7 @@
  * full fidelity, and save() is lossless for them.
  */
 
-import { DRAWING_HOST_ATTRIBUTE, paginateHtml } from "./pagination.js";
+import { DRAWING_HOST_ATTRIBUTE, HOSTS_PROMOTED_DRAWING_ATTRIBUTE, paginateHtml } from "./pagination.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
@@ -664,9 +664,23 @@ export function serializeInlineMarkdown(block: HTMLElement): string {
   // browser's bogus trailing <br> serializes as a hard break — EXCEPT the single space a user
   // types before a page-number field goes in: "Page " + PAGE must not commit as "Page". The
   // engine writes it with xml:space="preserve"; `trimBounds` counts it the same way.
-  const md = trimSpaces(merged.map(segToMarkdown).join(""));
-  const content = md.startsWith("\n") ? "  " + md : md;
-  return escapeLeadingBlockMarkers(content + (keepsTrailingSpace(block) ? " " : ""));
+  trimEdgeSpaces(merged, keepsTrailingSpace(block));
+  return escapeLeadingBlockMarkers(merged.map(segToMarkdown).join(""));
+}
+
+/**
+ * Trim, in place, the spaces the text of `segs` starts and ends with (as far as a line break), and with `keep` end it in
+ * one space. The text is trimmed, not its markdown, so emphasis keeps the spaces inside it (issue #1940): a bold empty
+ * paragraph's placeholder space, which typed text lands after, is not saved as the bold text's first character; a space
+ * before a line break stays in the emphasis it ends, where the markdown parser keeps it (it drops the plain spaces before a
+ * break); and the space kept at the end takes the formatting of the text it ends.
+ */
+function trimEdgeSpaces(segs: InlineSeg[], keep: boolean): void {
+  for (const seg of segs) if (seg.text === "\n" || (seg.text = seg.text.replace(LEADING_SPACES, ""))) break;
+  for (const seg of [...segs].reverse()) if (seg.text === "\n" || (seg.text = seg.text.replace(TRAILING_SPACES, ""))) break;
+  const last = segs[segs.length - 1];
+  if (keep && last && last.text !== "\n") last.text += " ";
+  else if (keep) segs.push({ text: " ", bold: false, italic: false, href: null });
 }
 
 /**
@@ -2123,12 +2137,13 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
  * order and text put them in `next`.
  */
 function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLElement, number, number][],
-  alive: Map<HTMLElement, HTMLElement>): [number, number, string][] | null {
+  alive: Map<HTMLElement, HTMLElement>, lead = 0): [number, number, string][] | null {
   const kept = committed.filter(([field]) => alive.has(field)).sort((a, b) => a[1] - b[1]);
   if (!kept.length) return null;
   const spans: [number, number, string][] = [];
   let from = 0, to = 0;
-  for (const part of [...kept.map(([field, at, n]) => [at, elementOffset(el, alive.get(field)!), n]), [old.length, next.length, 0]]) {
+  // `lead`: the page characters before the session's text (`paddedEdges`), which `old` and `next` leave out.
+  for (const part of [...kept.map(([field, at, n]) => [at, elementOffset(el, alive.get(field)!) - lead, n]), [old.length, next.length, 0]]) {
     const [at, now, n] = part;
     if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
     const was = old.slice(from, at), is = next.slice(to, now);
@@ -2444,25 +2459,75 @@ function trimmedSplitOffset(block: HTMLElement, domOffset: number): number {
   return Math.max(0, Math.min(domOffset - Math.min(domOffset, leading), trimmedLen));
 }
 
-/** Blocks whose text went in from their start (`commitText`), without the spaces before it, since they were drawn. */
-const committedFromStart = new WeakSet<HTMLElement>();
+/**
+ * How many characters at each end of a block's committed text (`markCommitted`) the session does not hold, where a commit
+ * that rewrote the paragraph from its start (`commitText`) dropped them: the spaces its text started and ended with, but
+ * one it kept at the end. A block drawn since has none recorded (`paddingOf`).
+ */
+const committedPadding = new WeakMap<HTMLElement, { start: number; end: number }>();
+
+/** `block`'s padding, for `holdsNoText`: as a commit recorded it (`committedPadding`), else as the block is drawn. A
+ *  paragraph the session holds empty is drawn as one placeholder no-break space; any other text, spaces included, is the
+ *  session's, the document's spaces or spaces typed since (issue #1940). */
+function paddingOf(block: HTMLElement): { start: number; end: number } {
+  return committedPadding.get(block) ?? { start: committedTexts.get(block) === "\u00a0" ? 1 : 0, end: 0 };
+}
+
+/** How many spaces `text` starts with: tabs and line breaks are text, not padding. */
+function leadingSpaceCount(text: string): number {
+  return text.length - text.replace(LEADING_SPACES, "").length;
+}
+
+/** Whether the session holds none of `block`'s committed text `old`: it is empty, or all of it padding (`paddingOf`),
+ *  as the placeholder an empty paragraph is drawn with. */
+function holdsNoText(block: HTMLElement, old: string): boolean {
+  return trimSpaces(old).length === 0 && old.length <= paddingOf(block).start;
+}
 
 /**
- * How far `block`'s DOM content text is offset from, and longer than, its committed form. Its leading spaces are left
- * out only where its text goes in from its start (`rewritesFromStart`), which drops them: a block whose committed text
- * is only spaces, as the placeholder an empty paragraph shows, and one committed that way since it was drawn. Anywhere
- * else they are the session's text, as the space after a footnote's number (issue #1925).
+ * Whether the next commit of block `el`, whose committed text is `old`, rewrites the paragraph from its start, rather than
+ * replacing spans of its text (`commitText`): the session holds none of its text (`holdsNoText`), and the paragraph holds
+ * nothing a rewrite would lose: a field (even one whose cached result is empty), a picture once its placeholder became the
+ * caret's break (`placeholderSpaceToBreak`), the head of a paragraph the page view split, or a link of the document's whose
+ * text is only white space (#1933). Every offset a command sends before that commit is measured the same way
+ * (`trimBounds`, issue #1940).
+ */
+function rewritesFromStart(el: HTMLElement, old: string): boolean {
+  const pictured = livePictures(el).length > 0 || el.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE);
+  return holdsNoText(el, old) && !liveFields(el).length && (!pictured || old.length > 0)
+    && el.dataset.docxSplitParagraph !== "true" && !holdsDocumentLink(el);
+}
+
+/** How many of the spaces `text`, `block`'s text as committed or as the page shows it, starts and ends with were dropped by
+ *  a commit that rewrote the paragraph from its start (`committedPadding`): the session's text is `text` without them. Only
+ *  what such a commit recorded: a lone no-break space a paragraph is drawn with is its placeholder only where its commit
+ *  rewrites it from its start (`rewritesFromStart`); in a paragraph whose commits go by spans it is the document's own, as
+ *  a link's text or a note reference's place in the text. */
+function paddedEdges(block: HTMLElement, text: string): { leading: number; trailing: number } {
+  const padding = committedPadding.get(block);
+  if (!padding) return { leading: 0, trailing: 0 };
+  const leading = Math.min(padding.start, leadingSpaceCount(text));
+  const rest = text.slice(leading);
+  return { leading, trailing: Math.min(padding.end, rest.length - rest.replace(TRAILING_SPACES, "").length) };
+}
+
+/**
+ * How far `block`'s DOM content text is offset from, and longer than, the text the session holds once it is committed.
+ * A block whose next commit rewrites it from its start (`rewritesFromStart`) loses the spaces its text starts and ends
+ * with, but one it keeps at the end. Any other block's commit goes by spans, and leaves out only its padding (`paddedEdges`):
+ * every other space it shows is the session's, as the space after a footnote's number (issue #1925), a paragraph of the
+ * document's spaces, spaces typed at the start of a list item, or spaces typed after a paragraph's only picture or field
+ * (issue #1940).
  */
 function trimBounds(block: HTMLElement): { leading: number; trimmedLen: number } {
   const content = blockContentText(block);
-  const fromStart = committedFromStart.has(block) || trimSpaces(committedTexts.get(block) ?? "").length === 0;
-  const leading = fromStart ? content.length - content.replace(LEADING_SPACES, "").length : 0;
-  return {
-    leading,
-    // Mirrors serializeInlineMarkdown: trailing whitespace dropped (as the placeholder space after a lone break, which
-    // the session does not hold either), plus the one trailing space a commit keeps.
-    trimmedLen: content.slice(leading).replace(TRAILING_SPACES, "").length + (keepsTrailingSpace(block) ? 1 : 0),
-  };
+  if (rewritesFromStart(block, committedTexts.get(block) ?? "")) {
+    const leading = leadingSpaceCount(content);
+    // Mirrors serializeInlineMarkdown: trailing whitespace dropped, plus the one trailing space a commit keeps.
+    return { leading, trimmedLen: content.slice(leading).replace(TRAILING_SPACES, "").length + (keepsTrailingSpace(block) ? 1 : 0) };
+  }
+  const { leading, trailing } = paddedEdges(block, content);
+  return { leading, trimmedLen: content.length - leading - trailing };
 }
 
 /**
@@ -4644,16 +4709,23 @@ export class DocxEditor {
 
   /**
    * A paragraph that shows nothing but fields renders a placeholder space after them that the session does not hold
-   * (issue #1887). It becomes the break Chromium itself holds the caret with on a line that shows nothing, which no
-   * offset or commit counts (`isPlaceholderBreak`), so the block's text is the session's from the start (issue #1886):
-   * text typed after the fields is measured right by every command before it is committed, and nothing has to take the
-   * space out by script later, which put the browser's own undo history out of step with the page.
+   * (issue #1887), as does one that shows nothing but line breaks or a floating picture (issue #1940). It becomes the
+   * break Chromium itself holds the caret with on a line that shows nothing, which no offset or commit counts
+   * (`isPlaceholderBreak`), so the block's text is the session's from the start (issue #1886): text typed after the
+   * fields, the break or the picture is measured right by every command before it is committed, its leading spaces
+   * included, and nothing has to take the space out by script later, which put the browser's own undo history out of
+   * step with the page. A paragraph that shows nothing at all keeps its placeholder: its text goes in from its start
+   * (`rewritesFromStart`), which drops it, and every offset a command sends before then is measured without it
+   * (`trimBounds`).
    */
   private placeholderSpaceToBreak(el: HTMLElement): void {
-    if (liveFields(el).length === 0) return;
-    const fullId = this.anchorIdOf(el);
+    if (!/[\u00a0 ]$/.test(stripBidi(el.textContent ?? ""))) return; // the placeholder is the last thing drawn
     const text = blockContentText(el);
-    if (!fullId || !/[\u00a0 ]$/.test(text)) return;
+    const before = text.slice(0, -1);
+    if (!/[\u00a0 ]$/.test(text) || !(liveFields(el).length > 0 || /^\n+$/.test(before)
+      || (before === "" && (livePictures(el).length > 0 || el.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE))))) return;
+    const fullId = this.anchorIdOf(el);
+    if (!fullId) return;
     let space: Text | null = null;
     const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -5271,7 +5343,7 @@ export class DocxEditor {
     try {
       // A paragraph that was empty takes its text from its start: the session's text is the page's without the
       // placeholder space before it.
-      const shift = this.rewritesFromStart(el, old, fullId) ? (next.match(LEADING_SPACES)?.[0].length ?? 0) : 0;
+      const shift = rewritesFromStart(el, old) ? leadingSpaceCount(next) : paddedEdges(el, next).leading;
       let result: EditResultLite | null = null;
       if (pictures.length) {
         result = this.removePictures(el, fullId, pictures);
@@ -5399,18 +5471,6 @@ export class DocxEditor {
         + "whose image the clipboard holds itself, as a PNG, JPEG, GIF, BMP, TIFF or WebP image" });
   }
 
-  /** Whether the text of an edit of block `el` (session block `fullId`), whose committed text is `old`, goes in from the
-   *  paragraph's start rather than as spans of its text: see `commitText`. */
-  private rewritesFromStart(el: HTMLElement, old: string, fullId: string): boolean {
-    const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
-    return trimSpaces(old).length === 0 && !liveFields(el).length
-      && (!pictured || (old.length > 0 && this.sessionTextOf(fullId) === ""))
-      && el.dataset.docxSplitParagraph !== "true"
-      // A link the document has, whose text is only white space, is the session's: the text goes in beside it, and the
-      // link stays as it is, its address never read back from the page (#1933).
-      && !holdsDocumentLink(el);
-  }
-
   /**
    * Give the session what a paste, a drop or a host's `insertHTML` brought beyond its text, once that text is committed to
    * block `fullId` (issue #1911): the bold and italic the page shows on the inserted text where the session's runs differ
@@ -5521,18 +5581,21 @@ export class DocxEditor {
     gone: [HTMLElement, number, number][]): EditResultLite | null {
     if (old === next && !gone.length) return null;
 
-    // A whitespace-only baseline means the paragraph was (or rendered as) empty, so the typed
-    // text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
+    // A baseline the session holds none of (`holdsNoText`) means the paragraph was (or rendered as)
+    // empty, so the typed text replaces it wholesale — unless it holds a field whose cached result is empty (a PAGE
     // field in a tool-generated footer) or a picture (issue #1906): that is content, and the
     // span path below keeps it while inserting the typed text beside it. A field inside a
     // rendered tracked deletion is not the paragraph's content (issue #1887). An empty split
     // head likewise needs a span insertion so the authored break and the content on later
     // pages survive. A paragraph showing only a floating picture renders the placeholder space,
-    // which the session does not hold: the text goes in at its start, and the picture stays.
+    // which the session does not hold; where it is still drawn (`placeholderSpaceToBreak` usually makes
+    // it the caret's break), the text goes in at its start, and the picture stays.
     const pictured = livePictures(el).length > 0 || this.hostsPromotedDrawing(fullId);
-    if (this.rewritesFromStart(el, old, fullId)) {
-      // The spaces before its text are then not the session's (`trimBounds`), until the block is drawn again.
-      committedFromStart.add(el);
+    if (rewritesFromStart(el, old)) {
+      // The spaces its text starts and ends with, but one kept at the end, are then not the session's (`committedPadding`),
+      // until the block is drawn again.
+      const ending = next.length - next.replace(TRAILING_SPACES, "").length;
+      committedPadding.set(el, { start: leadingSpaceCount(next), end: ending - (ending && keepsTrailingSpace(el) ? 1 : 0) });
       // A paragraph whose only text is deleted renders that placeholder too, and with the markup
       // hidden nothing on the page shows the deleted text. Tracked mode refuses the rewrite when
       // the paragraph holds a bookmark; an untracked rewrite would discard a shown deletion. The
@@ -5550,14 +5613,14 @@ export class DocxEditor {
       // Line breaks alone go in as a span insertion too: as markdown, a paragraph's only break is lost.
       const breaksOnly = /^\n+$/.test(typedText);
       if (!pictured && !besideIsland && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
-        // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step.
-        const breaks = typedText.slice(trimTrailing(typedText, "\n").length);
+        // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step. Only those
+        // the markdown sent leaves off are added: a space typed on the line after them keeps them in it (issue #1940).
+        const markdown = serializeInlineMarkdown(el);
+        const sent = trimTrailing(markdown, "  \n");
+        const breaks = "\n".repeat((markdown.length - sent.length) / 3);
         const bridge = this.exports.DocxSessionBridge;
         const tx = breaks && undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
-        let whole = this.parseEdit(
-          bridge.ReplaceText(this.handle, fullId, trimTrailing(serializeInlineMarkdown(el), "  \n")),
-          { expectRejection: true },
-        );
+        let whole = this.parseEdit(bridge.ReplaceText(this.handle, fullId, sent), { expectRejection: true });
         const held = whole.success && breaks ? this.sessionTextOf(whole.modified?.[0]?.id ?? fullId) : null;
         if (held !== null) {
           whole = this.parseEdit(bridge.ReplaceTextAtSpan(this.handle, whole.modified?.[0]?.id ?? fullId, held.length, 0, breaks),
@@ -5577,11 +5640,24 @@ export class DocxEditor {
       );
     }
 
+    // A paragraph committed from its start and not drawn again since still shows the spaces that commit dropped
+    // (`paddedEdges`): the session holds its text without them, so the edit is measured without them too (issue #1940).
+    // `lead` is where the session's text starts on the page.
+    const was = paddedEdges(el, old), now = paddedEdges(el, next), lead = now.leading;
+    if (was.leading || was.trailing || now.leading || now.trailing) {
+      old = old.slice(was.leading, old.length - was.trailing);
+      next = next.slice(now.leading, next.length - now.trailing);
+      fields = fields.map(([field, at, n]) => [field, at - was.leading, n]);
+      gone = gone.map(([field, at, n]) => [field, at - was.leading, n]);
+      if (old === next && !gone.length) return null;
+      committedPadding.set(el, { start: now.leading, end: now.trailing });
+    }
+
     // The edit as spans of the committed text, each to be replaced by text of `next`: one per part between the field
     // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
     // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
     // character of its counted text is matched with the same character beside it or typed in its place.
-    let spans = editSpans(el, old, next, fields, alive);
+    let spans = editSpans(el, old, next, fields, alive, lead);
     if (!spans) {
       const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
       const minLen = Math.min(old.length, next.length);
@@ -5595,7 +5671,7 @@ export class DocxEditor {
     if (!spans.length) return null;
 
     // One span is the commit. Several go in one undo step, the last first, so the offsets of the others still hold.
-    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, old, fields, alive, ...spans[0]);
+    if (spans.length === 1) return this.commitSpan(el, fullId, old, next, old, fields, alive, ...spans[0], spans[0][0] + lead);
     const bridge = this.exports.DocxSessionBridge;
     const tx = bridge.BeginTransaction?.(this.handle);
     let text = old, id = fullId, result: EditResultLite | null = null;
@@ -5611,7 +5687,7 @@ export class DocxEditor {
     let made = false;
     try {
       for (const [k, [start, len, middle]] of Array.from(spans.entries()).reverse()) {
-        result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle, start + live[k]);
+        result = this.commitSpan(el, id, old, next, text, fields, alive, start, len, middle, start + live[k] + lead);
         if (!result?.success) return result;
         id = result.modified?.[0]?.id ?? id;
         text = text.slice(0, start) + middle + text.slice(start + len);
