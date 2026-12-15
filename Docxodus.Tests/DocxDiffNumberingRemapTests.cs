@@ -416,6 +416,50 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "Reviewer", "Reviewer" }, ChangeAuthors(result));
     }
 
+    /// <summary><paramref name="source"/> with its body's paragraphs inside one block content control.</summary>
+    private static WmlDocument InContentControl(WmlDocument source)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(source.DocumentByteArray);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+        {
+            var body = doc.MainDocumentPart!.Document!.Body!;
+            var paragraphs = body.Elements<Paragraph>().ToList();
+            paragraphs.ForEach(p => p.Remove());
+            body.PrependChild(new SdtBlock(new SdtProperties(new Tag { Val = "clauses" }, new SdtId { Val = 9 }),
+                new SdtContentBlock(paragraphs)));
+            doc.Save();
+        }
+        return new WmlDocument(source.FileName, stream.ToArray());
+    }
+
+    [Fact]
+    public void Consolidate_KeepsAReviewersListRestart_InsideAnUnchangedContentControl()
+    {
+        // A review finding on the fix for #1949: a list whose paragraphs all sit in a block content control that neither
+        // side changed gave the comparison one unchanged wrapper and no paragraph pairs, so the restart had no list to move.
+        var original = InContentControl(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var reviewer = InContentControl(WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two")));
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
+    public void Compare_KeepsAListRestart_InsideAnUnchangedContentControl()
+    {
+        // The same pairs serve Compare (#1943): a restart there is kept too, inside a content control as outside one.
+        var original = InContentControl(NumberedDoc("decimal", "alpha item one", "beta item two"));
+        var revised = InContentControl(WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two")));
+
+        var redline = DocxDiff.Compare(original, revised);
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(redline)));
+    }
+
     [Fact]
     public void Consolidate_KeepsOneReviewersListRestart_BesideAnotherReviewersTextEdit()
     {

@@ -10741,6 +10741,14 @@ internal static partial class IrMarkupRenderer
                 foreach (var (leftRow, rightRow) in leftTable.Rows.Zip(rightTable.Rows))
                     AddRowPair(leftRow, rightRow);
             }
+            else if (left is IrSdtBlock leftSdt && right is IrSdtBlock rightSdt && IrSdtBlock.SameShell(leftSdt, rightSdt) &&
+                leftSdt.Blocks.Count == rightSdt.Blocks.Count)
+            {
+                // A content control reaches here aligned whole (equal, format-only or moved): one the diff changed
+                // in place has its own ops. Its blocks then correspond in order, as a list inside it does (issue #1949).
+                foreach (var (leftBlock, rightBlock) in leftSdt.Blocks.Zip(rightSdt.Blocks))
+                    AddBlockPair(leftBlock, rightBlock);
+            }
         }
 
         void AddRowPair(IrRow leftRow, IrRow rightRow)
