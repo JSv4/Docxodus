@@ -5237,6 +5237,11 @@ internal static partial class IrMarkupRenderer
 
         bool changed = false;
 
+        // Resolve the pairs while both revisions still identify their source. Folding one bookmark
+        // changes its end's id and removes the tracked paragraph marks. Looking up the next name by
+        // id alone can then steal that end, or an unrelated end carried from the original document.
+        var pairedStarts = BookmarkIds.PairedStarts(body);
+
         // (A) Identity-aware collapse. A bookmark present in BOTH sources is UNCHANGED by the edit (only the text
         // around it moved), so it should be a single BARE pair that survives accept AND reject — collapsing the
         // del/ins copies (or recovering a side the dense-layout renderer dropped, which would otherwise leave the
@@ -5249,12 +5254,15 @@ internal static partial class IrMarkupRenderer
         {
             var name = grp.Key;
             var nameStarts = grp.ToList();
-            var ids = new HashSet<string>(nameStarts.Select(IdOf).Where(i => i != null)!);
-            var nameEnds = ends.Where(e => IdOf(e) is { } id && ids.Contains(id)).ToList();
 
             bool common = leftNames.Contains(name) && rightNames.Contains(name);
             if (!common)
                 continue; // inserted/deleted: leave revision context; (B)/(C) keep ids unique + paired
+            // An in-place replacement can have a single start but an end on each side. Keep
+            // both candidates unless the end belongs to a different bookmark with the same id.
+            var ids = nameStarts.Select(IdOf).OfType<string>().ToHashSet();
+            var nameEnds = ends.Where(e => IdOf(e) is { } id && ids.Contains(id) &&
+                (!pairedStarts.TryGetValue(e, out var start) || (string?)start.Attribute(W.name) == name)).ToList();
             if (nameStarts.Concat(nameEnds).Any(IsInWholeBlockRevisedParagraph))
             {
                 // A paragraph replaced whole: its deleted and its inserted copy each carry the bookmark (issue #1951).
@@ -5274,7 +5282,15 @@ internal static partial class IrMarkupRenderer
             foreach (var e in nameEnds)
                 if (!ReferenceEquals(e, keepEnd)) { RemoveBookmarkMarker(e); changed = true; }
             if (LiftBookmarkBare(keepStart)) changed = true;
-            if (keepEnd != null && LiftBookmarkBare(keepEnd)) changed = true;
+            if (keepEnd != null)
+            {
+                if (LiftBookmarkBare(keepEnd)) changed = true;
+                if (IdOf(keepEnd) != IdOf(keepStart))
+                {
+                    keepEnd.SetAttributeValue(W.id, IdOf(keepStart));
+                    changed = true;
+                }
+            }
         }
 
         // (B) Renumber the remaining duplicate ids — a bookmark wholly inside a rewritten / whole-block span, and
@@ -5353,7 +5369,7 @@ internal static partial class IrMarkupRenderer
     /// end, untracked: Accept All keeps it around the inserted text and Reject All around the deleted text, each exactly.
     /// Any other bookmark both documents have in the two copies is then in one paragraph edited in place, where the
     /// caller's rule for such a paragraph keeps one of it too. Returns false, each copy keeping its bookmark, for any
-    /// other shape. Other ends in <paramref name="ends"/>, of bookmarks that only share an id, are left alone.
+    /// other shape.
     /// </summary>
     private static bool JoinReplacedBookmark(List<XElement> starts, List<XElement> ends)
     {

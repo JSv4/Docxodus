@@ -150,6 +150,24 @@ public class DocxDiffBookmarkStructureTests
     }
 
     [Fact]
+    public void Compare_HeadingRewordedWithSwappedBookmarkIds_KeepsEachRange()
+    {
+        static WmlDocument Doc(string heading, int outer, int inner) => Ir.IrTestDocuments.FromBodyXml(
+            $"<w:p><w:bookmarkStart w:id='{outer}' w:name='Outer'/><w:bookmarkStart w:id='{inner}' w:name='Inner'/>" +
+            $"<w:r><w:t>{heading}</w:t></w:r><w:bookmarkEnd w:id='{inner}'/><w:bookmarkEnd w:id='{outer}'/></w:p>" +
+            "<w:p><w:r><w:t>The clause body stays as it was.</w:t></w:r></w:p>");
+
+        var redline = DocxCompare.Compare(Doc("Delivery of the widgets", 3, 7), Doc("Acceptance testing", 7, 3));
+
+        Assert.Equal(2, BookmarkMarkers(redline).Names.Count);
+        foreach (var name in new[] { "Outer", "Inner" })
+        {
+            Assert.Equal("Acceptance testing", BookmarkedText(RevisionProcessor.AcceptRevisions(redline), name).Bookmarked);
+            Assert.Equal("Delivery of the widgets", BookmarkedText(RevisionProcessor.RejectRevisions(redline), name).Bookmarked);
+        }
+    }
+
+    [Fact]
     public void Compare_HeadingRewordedWithTwoBookmarks_KeepsEachOnceAroundEachVersion()
     {
         // #1951 with two bookmarks around the heading's whole text, a _Toc one and a _Ref one, as a heading a contents
