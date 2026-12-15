@@ -137,22 +137,12 @@ internal sealed class AutomaticParagraphSpacing
         if (_facts.TryGetValue(paragraph, out var facts)) return facts;
         if (!_automatic && !_additive || paragraph.Name != W.p) return default;
         var properties = FormattingAssembler.ResolveEffectiveParagraphProperties(_document, paragraph);
-        var listParagraph = paragraph;
-        if (_document.MainDocumentPart?.NumberingDefinitionsPart is { } numbering)
-        {
-            if (_document.MainDocumentPart.StyleDefinitionsPart != null)
-                ListItemRetriever.RetrieveListItem(_document, paragraph);
-            else
-            {
-                // styles.xml is optional. Resolve its empty cascade without adding a part
-                // or leaving partially initialized numbering annotations on the live source.
-                listParagraph = new XElement(W.p, paragraph.Element(W.pPr));
-                ListItemRetriever.InitListItemInfo(numbering.GetXDocument(), new XDocument(new XElement(W.styles)), listParagraph);
-            }
-        }
-        var item = listParagraph.Annotation<ListItemRetriever.ListItemInfo>();
+        // styles.xml is optional: the retriever reads a package without one as one defining no style (#1940).
+        if (_document.MainDocumentPart?.NumberingDefinitionsPart is not null)
+            ListItemRetriever.RetrieveListItem(_document, paragraph);
+        var item = paragraph.Annotation<ListItemRetriever.ListItemInfo>();
         var list = item is { IsListItem: true, IsZeroNumId: false } && item.NumId > 0 ? item : null;
-        var levelProperties = list?.Lvl(ListItemRetriever.GetParagraphLevel(listParagraph))?.Element(W.pPr);
+        var levelProperties = list?.Lvl(ListItemRetriever.GetParagraphLevel(paragraph))?.Element(W.pPr);
         // Borders and section breaks keep the automatic gap. Frames sit outside the text flow,
         // and a tracked paragraph mark joins or splits paragraphs, so neither has one neighbor.
         var mark = paragraph.Element(W.pPr)?.Element(W.rPr);

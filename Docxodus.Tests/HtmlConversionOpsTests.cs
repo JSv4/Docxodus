@@ -2375,6 +2375,50 @@ public class HtmlConversionOpsTests
             && !e.Ancestors().Any(a => (string?)a.Attribute("data-list-marker") == "true"))
         .Select(e => e.Value)).Trim();
 
+    /// <summary>Three items of a lettered list in a package with no styles part, which OOXML allows (issue #1940).</summary>
+    internal static byte[] BuildLetteredListWithoutStyles(params string[] items)
+    {
+        if (items.Length == 0) items = new[] { "First item", "Second item", "Third item" };
+        Wp.Paragraph Item(string text) => new(
+            new Wp.ParagraphProperties(new Wp.NumberingProperties(
+                new Wp.NumberingLevelReference { Val = 0 }, new Wp.NumberingId { Val = 1 })),
+            new Wp.Run(new Wp.Text(text)));
+        using var ms = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(ms, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.AddNewPart<DocumentSettingsPart>().Settings = new Wp.Settings();
+            main.AddNewPart<NumberingDefinitionsPart>().Numbering = new Wp.Numbering(
+                new Wp.AbstractNum(new Wp.Level(new Wp.StartNumberingValue { Val = 1 },
+                    new Wp.NumberingFormat { Val = Wp.NumberFormatValues.LowerLetter },
+                    new Wp.LevelText { Val = "%1." }) { LevelIndex = 0 }) { AbstractNumberId = 1 },
+                new Wp.NumberingInstance(new Wp.AbstractNumId { Val = 1 }) { NumberID = 1 });
+            main.Document = new Wp.Document(new Wp.Body(items.Select(Item)));
+        }
+        return ms.ToArray();
+    }
+
+    // Issue #1940: in a package with no styles part, a list item rendered on its own was numbered by the shell's recount
+    // ("a." for the third item), as the live document's counters were never computed: the list numbering read nothing
+    // without a styles part. The editor draws a list item alone after a paste, with tracked changes shown, or after it
+    // lost a note citation.
+    [Fact]
+    public void HCO107_BlockRenderNumbersAListInAPackageWithoutStyles()
+    {
+        byte[] bytes = BuildLetteredListWithoutStyles();
+        var opts = new HtmlConversionOptions { FabricateCssClasses = false, CssClassPrefix = "pt-", StampAnchors = true };
+        Assert.Equal(new[] { "a.", "b.", "c." }, XElement.Parse(HtmlConversionOps.ConvertToHtml(bytes, opts)).Descendants()
+            .Where(e => e.Attribute("data-anchor") is not null).Select(MarkerOf));
+
+        using var session = new DocxSession(bytes);
+        var third = session.Project().AnchorIndex.Single(kv => kv.Value.TextPreview.Contains("Third")).Key;
+        Assert.Equal("c.", MarkerOf(XElement.Parse(HtmlConversionOps.RenderBlockHtml(session, third, opts))));
+        Assert.Equal("c.", MarkerOf(XElement.Parse(HtmlConversionOps.RenderBlockHtml(bytes, third, opts))));
+        // Rendering reads the document: it adds no styles part to the one it renders.
+        using var saved = WordprocessingDocument.Open(new MemoryStream(session.Save()), false);
+        Assert.Null(saved.MainDocumentPart!.StyleDefinitionsPart);
+    }
+
     /// <summary>Three level-0 items then a level-1 item whose level starts at 4 with legal
     /// numbering: the desktop word processor labels the fourth "3.4".</summary>
     private static byte[] BuildDeeperItemAfterThreeList()

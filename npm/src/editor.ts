@@ -754,7 +754,14 @@ interface CrossBlockDragSelection {
 
 /** True if `block` renders as a list item (has a generated marker as its first child). */
 function isListBlock(block: HTMLElement): boolean {
-  return !!block.querySelector(":scope > [data-list-marker]");
+  return !!listMarkerOf(block);
+}
+
+/** A list item's number: the marker the converter opens the block with, or, with tracked changes shown inline, the one
+ *  inside the chrome of the tracked insertion or deletion of the item's paragraph mark, as a new item made with Enter
+ *  shows it (#1940). Null for a block that is no list item. */
+function listMarkerOf(block: Element): HTMLElement | null {
+  return block.querySelector<HTMLElement>(":scope > [data-list-marker], :scope > ins > [data-list-marker], :scope > del > [data-list-marker]");
 }
 
 /**
@@ -7377,13 +7384,43 @@ export class DocxEditor {
    * block's table cannot drop text the session never got. False when the session refused the text (the block is then
    * restored from it): the history op must not run. A header/footer band outside page view is left alone: the
    * incremental repaint after an undo does not cover the bands, so typing taken back there would stay on screen; it
-   * stays pending and its blur commits it. Page view repaints by a remount, margin stories included.
+   * stays pending and its blur commits it. Page view repaints by a remount, margin stories included. With `later`, a
+   * block drawn again for a lost note citation is drawn when the caller runs the redraw it is handed, not here.
    */
-  private flushActiveBlock(): boolean {
+  private flushActiveBlock(later?: (redraw: () => void) => void): boolean {
     const block = this.activeBlock;
     if (!block?.isConnected || (this.isBandBlock(block) && !this.options.paginated)) return true;
     const fullId = this.anchorIdOf(block);
-    return !fullId || this.syncBlock(block, fullId) !== undefined;
+    if (!fullId) return true;
+    // Typing that took a note citation off the page, which the session keeps, is committed here in place, so nothing draws
+    // the block again: it is drawn again now, as a blur's commit draws it (#1924), or every later citation takes the number
+    // and the link of the note before its own (#1940). The command that flushed acts elsewhere, so the block may change.
+    const lost = lostCitation(block);
+    if (this.syncBlock(block, fullId) === undefined) return false;
+    const redraw = () => {
+      if (!lost || !block.isConnected) return;
+      const focused = block.contains(block.ownerDocument.activeElement), active = this.activeBlock;
+      const unid = active?.getAttribute("data-anchor"), inBody = !!active && !this.isBandBlock(active);
+      const selected = focused || !active ? null : selectionSpanIn(active);
+      this.showAgain(block, undefined, focused, focused ? caretOffsetIn(block) : null);
+      // Drawn after the caller's edit and without the caret, the block does not become the active one: the block the
+      // edit left active, as a replacement it selected, is still the one Undo commits first. In page view the redraw can
+      // draw the whole page again, that block with it: a body block is found again by its anchor, as a repaint puts the
+      // caret back, and what was selected in it is selected again, where the repaint puts back only a caret. A header's
+      // or footer's block is never looked for among the body's: the page's redraw closed the story it was in. The host
+      // hears of the redraw (`showAgain`) and may move the focus to its own control: it keeps it, as after `swapBlock`.
+      if (focused || !active) return;
+      const shown = active.isConnected ? active
+        : inBody ? this.editableList().find((el) => el.getAttribute("data-anchor") === unid) : undefined;
+      if (!shown) return;
+      this.activeBlock = shown;
+      const now = shown.ownerDocument.activeElement;
+      if (selected && shown !== active && (!now || now === shown.ownerDocument.body || this.container.contains(now)))
+        selectRange(shown, selected.start, selected.length);
+    };
+    if (later) later(redraw);
+    else redraw();
+    return true;
   }
 
   // ─── Header/footer region commands (no-ops unless `headerFooter` is on) ───────────────
@@ -8014,27 +8051,54 @@ export class DocxEditor {
     replacement: string,
     options: { focus?: boolean } = {},
   ): boolean {
-    const block = match.block;
+    let block = match.block;
+    // A match whose block has left the page since it was found is stale: the block was drawn again, as a commit on leaving
+    // it draws it, so its text may no longer be the text the match's offsets name.
+    if (this.closed || !block.isConnected) return false;
+    // The match in the session's offsets, read from the drawing it was found in: the one below can be replaced.
+    const found = trimmedSpan(block, { start: match.start, length: match.length });
     // Typing still pending in another block reaches the session first, as before Undo: in page view the replacement
-    // can redraw the page (`swapBlock`), which rebuilds that block from the session.
-    if (this.closed || (this.activeBlock !== block && !this.flushActiveBlock()) || !block.isConnected) return false;
-    const unid = block.getAttribute("data-anchor");
-    if (!unid) return false;
-    let fullId = this.anchorIdOf(block);
-    if (!fullId) return false;
-    fullId = this.syncBlock(block, fullId);
-    if (!fullId) return false;
-    const span = trimmedSpan(block, { start: match.start, length: match.length });
-    if (span.length === 0) return false;
-    const res = this.parseEdit(
-      this.exports.DocxSessionBridge.ReplaceTextAtSpan(
-        this.handle, fullId, span.start, span.length, replacement,
-      ),
-    );
-    if (!res.success) return false;
-    const fresh = this.swapBlock(block, unid, res.modified?.[0], options.focus !== false);
-    if (fresh && options.focus !== false) selectRange(fresh, span.start, replacement.length);
-    return true;
+    // can redraw the page (`swapBlock`), which rebuilds that block from the session. The flush draws that block again if
+    // it lost a note citation (#1940), which in page view can redraw the whole page: a header's or footer's match would go
+    // with the story shown live there, and a story's block is not found again among the body's, so for one the block is
+    // drawn again after the replacement instead.
+    const inBand = this.isBandBlock(block);
+    let redrawLater: (() => void) | undefined;
+    if (this.activeBlock !== block && !this.flushActiveBlock(inBand ? (redraw) => { redrawLater = redraw; } : undefined)) {
+      return false;
+    }
+    try {
+      // A body paragraph the flush took off the page is found again in the block now shown for it, as `replaceAll` finds
+      // its matches again. Its text in the session is unchanged, so the match keeps its session offsets, though not its
+      // offsets in the page's text: the new drawing can lack padding the old one kept, as a commit in place keeps a
+      // placeholder space.
+      let redrawn = false;
+      if (!block.isConnected && !inBand) {
+        const anchor = block.getAttribute("data-anchor");
+        block = this.editableList().find((shown) => shown.getAttribute("data-anchor") === anchor) ?? block;
+        redrawn = true;
+      }
+      if (!block.isConnected) return false;
+      const unid = block.getAttribute("data-anchor");
+      if (!unid) return false;
+      let fullId = this.anchorIdOf(block);
+      if (!fullId) return false;
+      fullId = this.syncBlock(block, fullId);
+      if (!fullId) return false;
+      const span = redrawn ? found : trimmedSpan(block, { start: match.start, length: match.length });
+      if (span.length === 0) return false;
+      const res = this.parseEdit(
+        this.exports.DocxSessionBridge.ReplaceTextAtSpan(
+          this.handle, fullId, span.start, span.length, replacement,
+        ),
+      );
+      if (!res.success) return false;
+      const fresh = this.swapBlock(block, unid, res.modified?.[0], options.focus !== false);
+      if (fresh && options.focus !== false) selectRange(fresh, span.start, replacement.length);
+      return true;
+    } finally {
+      redrawLater?.();
+    }
   }
 
   /** Replace every occurrence; returns how many were replaced. */
@@ -8044,7 +8108,9 @@ export class DocxEditor {
     options: { matchCase?: boolean; focus?: boolean } = {},
   ): number {
     if (this.closed || !query) return 0;
-    // Group by block, in document order.
+    // Group by block, in document order, a header's or footer's blocks first: in page view a replacement in a body
+    // paragraph laid out over two pages draws the page again (`swapBlock`), which takes a story opened in place, and the
+    // matches in it, off the page, while a story's replacement draws only that story.
     const byBlock = (): EditorMatch[][] => {
       const groups = new Map<HTMLElement, EditorMatch[]>();
       for (const m of this.find(query, options)) {
@@ -8052,30 +8118,42 @@ export class DocxEditor {
         list.push(m);
         groups.set(m.block, list);
       }
-      return [...groups.values()];
+      const inStory = (list: EditorMatch[]) => Number(this.isBandBlock(list[0].block));
+      return [...groups.values()].sort((a, b) => inStory(b) - inStory(a));
     };
     let groups = byBlock();
+    // Typing pending in the active block reaches the session here, once, as it does before a single replacement, and a
+    // block it took a note citation from is drawn again only after the last replacement (#1940): drawing it first can
+    // redraw the whole page in page view, which takes a header's or footer's live story, and the matches in it, off the
+    // page; drawn between two replacements, it would be left the active block, which the loop below follows. Typing the
+    // session refuses restores the block from it (`syncBlock`), and then nothing is replaced, as Undo then does nothing.
+    let redrawLater: (() => void) | undefined;
+    if (!groups.length || !this.flushActiveBlock((redraw) => { redrawLater = redraw; })) return 0;
     let count = 0;
-    for (let i = 0; i < groups.length; i++) {
-      if (!groups[i][0].block.isConnected) {
-        // A page redraw (`swapBlock` in page view) rebuilt every block: find the rest again in the blocks now shown.
-        const left = new Set(groups.slice(i).map((list) => list[0].block.getAttribute("data-anchor")));
-        groups = [...groups.slice(0, i), ...byBlock().filter((list) => left.has(list[0].block.getAttribute("data-anchor")))];
-        if (i === groups.length) break;
-      }
-      let current: HTMLElement = groups[i][0].block;
-      // From the END, so earlier offsets stay valid.
-      for (const m of groups[i].slice().sort((a, b) => b.start - a.start)) {
-        if (!current.isConnected) break;
-        const before = current;
-        if (this.replaceMatch(
-          { block: current, start: m.start, length: m.length }, replacement, { focus: options.focus },
-        )) {
-          count++;
-          // swapBlock replaced the node; keep following it.
-          current = this.activeBlock && this.activeBlock !== before ? this.activeBlock : current;
+    try {
+      for (let i = 0; i < groups.length; i++) {
+        if (!groups[i][0].block.isConnected) {
+          // A page redraw (`swapBlock` in page view) rebuilt every block: find the rest again in the blocks now shown.
+          const left = new Set(groups.slice(i).map((list) => list[0].block.getAttribute("data-anchor")));
+          groups = [...groups.slice(0, i), ...byBlock().filter((list) => left.has(list[0].block.getAttribute("data-anchor")))];
+          if (i === groups.length) break;
+        }
+        let current: HTMLElement = groups[i][0].block;
+        // From the END, so earlier offsets stay valid.
+        for (const m of groups[i].slice().sort((a, b) => b.start - a.start)) {
+          if (!current.isConnected) break;
+          const before = current;
+          if (this.replaceMatch(
+            { block: current, start: m.start, length: m.length }, replacement, { focus: options.focus },
+          )) {
+            count++;
+            // swapBlock replaced the node; keep following it.
+            current = this.activeBlock && this.activeBlock !== before ? this.activeBlock : current;
+          }
         }
       }
+    } finally {
+      redrawLater?.();
     }
     return count;
   }
@@ -8375,10 +8453,11 @@ export class DocxEditor {
     ).filter((el) => !el.closest("[data-hf-band]"));
   }
 
+  /** `el`'s index among its story's blocks (`storyBlocks`): for a body block, without the blocks of a story page view
+   *  shows live inside a page box. A remount restores the focus by that index among the body's blocks, so counting such a
+   *  story's blocks in it put the caret as many blocks on. */
   private blockIndex(el: HTMLElement): number {
-    return Array.from(
-      this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'),
-    ).indexOf(el);
+    return this.storyBlocks(el).indexOf(el);
   }
 
   /**
@@ -8433,11 +8512,11 @@ export class DocxEditor {
    *  remount guard). */
   private static domKindOf(el: HTMLElement): string {
     if (el.tagName === "TABLE") return "tbl";
-    return el.querySelector(":scope > [data-list-marker]") ? "li" : "p";
+    return listMarkerOf(el) ? "li" : "p";
   }
 
   private static listMarkerText(el: Element | null): string | null {
-    const m = el?.querySelector(":scope > [data-list-marker]");
+    const m = el ? listMarkerOf(el) : null;
     return m ? m.textContent : null;
   }
 

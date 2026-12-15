@@ -184,6 +184,46 @@ public class ListItemRetrieverTests
     }
 
     [Fact]
+    public void RetrieveListItem_PackageWithoutStylesPart_NumbersItsLists()
+    {
+        // Issue #1940: word/styles.xml is optional in OOXML. The retriever returned null for every paragraph of a package
+        // without it, as if it held no list.
+        using var doc = WordprocessingDocument.Open(new MemoryStream(HtmlConversionOpsTests.BuildLetteredListWithoutStyles()), false);
+        var paragraphs = doc.MainDocumentPart!.GetXDocument().Descendants(W.p).ToList();
+
+        Assert.Equal(new[] { "a.", "b.", "c." }, paragraphs.Select(p => ListItemRetriever.RetrieveListItem(doc, p)));
+        Assert.Null(doc.MainDocumentPart!.StyleDefinitionsPart);
+    }
+
+    [Fact]
+    public void MarkdownProjection_PackageWithoutStylesPart_NumbersItsLists()
+    {
+        // #1940: the projection's list markers come from the same numbering; without a styles part they were bullets.
+        using var session = new DocxSession(HtmlConversionOpsTests.BuildLetteredListWithoutStyles());
+
+        var markdown = session.Project().Markdown;
+
+        Assert.Contains("a. First item", markdown);
+        Assert.Contains("c. Third item", markdown);
+    }
+
+    [Fact]
+    public void Compare_PackageWithoutStylesPart_TracksTheNumbersAnInsertedItemMoves()
+    {
+        // #1940: a comparison records the old number of each item an inserted one renumbers (w:numberingChange), read from
+        // the same numbering; in a package without a styles part it read none and recorded nothing.
+        var original = new WmlDocument("original.docx", HtmlConversionOpsTests.BuildLetteredListWithoutStyles());
+        var revised = new WmlDocument("revised.docx",
+            HtmlConversionOpsTests.BuildLetteredListWithoutStyles("New item", "First item", "Second item", "Third item"));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        using var doc = WordprocessingDocument.Open(new MemoryStream(redline.DocumentByteArray), false);
+        Assert.Equal(new[] { "a.", "b.", "c." }, doc.MainDocumentPart!.GetXDocument().Descendants(W.numberingChange)
+            .Select(change => (string?)change.Attribute(W.original)));
+    }
+
+    [Fact]
     public void RetrieveListItem_EmptyNumberingPart_IsNotAListItem()
     {
         var bytes = BuildList(numbering: null, (NumId: 1, Ilvl: 0));
