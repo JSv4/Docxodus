@@ -841,6 +841,22 @@ public class BodyFieldSpanDiffTests
         Assert.Equal(0, open);
     }
 
+    [Fact]
+    public void Compare_FieldSeparatorAndResultInOneRun_KeepBothResults()
+    {
+        static WmlDocument Doc(string text) => IrTestDocuments.FromBodyXml(
+            "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> DOCVARIABLE Clause </w:instrText></w:r>" +
+            $"<w:r><w:fldChar w:fldCharType='separate'/><w:t>{text}</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>The rest of the result.</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>" + P(Tail));
+        var original = Doc("Delivery of the widgets");
+        var revised = Doc("Acceptance testing");
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "result in separator run");
+        AssertStoredFieldsWhole(redline);
+    }
+
     [Theory]
     [InlineData(true, "first entry reworded")]
     [InlineData(false, "first entry reworded")]

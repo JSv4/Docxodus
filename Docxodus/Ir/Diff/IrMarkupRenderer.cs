@@ -6184,9 +6184,18 @@ internal static partial class IrMarkupRenderer
             opener.AddRange(inserted[1..^1].Select(run => new XElement(run)));
         else
             opener.AddRange(deleted[1..^1].Concat(inserted[1..^1]).Select(run => new XElement(run.Parent!)));
-        opener.Add(new XElement(inserted[^1]));
+        // A separator may share its run with the first part of the result. Share just the
+        // separator and leave the result in its own revision, or Reject All gets the new text.
+        var separator = new XElement(inserted[^1]);
+        separator.Element(W.fldChar)!.ElementsAfterSelf().Remove();
+        opener.Add(separator);
         foreach (var run in inserted.Concat(deleted))
-            run.Parent!.Remove();
+        {
+            if (run.Element(W.fldChar) is { } field && field.ElementsAfterSelf().Any())
+                field.Remove();
+            else
+                run.Parent!.Remove();
+        }
         if (first.Element(W.pPr) is { } pPr)
             pPr.AddAfterSelf(opener);
         else
@@ -6199,7 +6208,8 @@ internal static partial class IrMarkupRenderer
         paragraph.Element(W.pPr)?.Element(W.rPr)?.Elements().FirstOrDefault(e => e.Name == W.ins || e.Name == W.del)?.Name;
 
     /// <summary>The runs <paramref name="paragraph"/> starts with that open a field ending in a later paragraph: its
-    /// begin, instruction and separate characters, each in a run alone in its own <paramref name="revision"/>
+    /// begin and instruction runs, then a separator possibly followed by result content in the same run.
+    /// Each run is in its own <paramref name="revision"/>
     /// (<c>w:ins</c> or <c>w:del</c>), as a paragraph replaced whole is drawn. Null for any other start.</summary>
     private static List<XElement>? OpeningFieldRuns(XElement paragraph, XName revision)
     {
@@ -6208,9 +6218,12 @@ internal static partial class IrMarkupRenderer
         {
             if (child.Name != revision || child.Elements().Count() != 1 || child.Element(W.r) is not { } run)
                 return null;
-            var type = (string?)run.Element(W.fldChar)?.Attribute(W.fldCharType);
-            if (runs.Count == 0 ? type != "begin"
-                : type is null ? run.Element(W.instrText) is null && run.Element(W.delInstrText) is null : type != "separate")
+            var content = run.Elements().Where(e => e.Name != W.rPr).ToList();
+            if (content.Count == 0)
+                return null;
+            var type = content[0].Name == W.fldChar ? (string?)content[0].Attribute(W.fldCharType) : null;
+            if (runs.Count == 0 ? type != "begin" || content.Count != 1
+                : type != "separate" && !content.All(e => e.Name == W.instrText || e.Name == W.delInstrText))
                 return null;
             runs.Add(run);
             if (type == "separate")
