@@ -278,7 +278,9 @@ const budgetsKiB = {
   // over that: 178.414/178.379/157.240 KiB. All three gates are raised the same way.
   // Keeping a replacement selected when the page is drawn again after it (#1940) adds 22/26/29 gzip bytes over that:
   // 178.436/178.404/157.269 KiB. Only the editor's gate is raised, the same way; the embed's and the IIFE's still hold.
-  'embed.bundle.js': 178.5,
+  // Leaving the focus where the host moved it when that replacement is selected again (#1940) adds 35/33/36 gzip bytes
+  // over that: 178.470/178.437/157.304 KiB. Only this gate is raised, the same way; the IIFE's and the editor's still hold.
+  'embed.bundle.js': 178.6,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).

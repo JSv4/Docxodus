@@ -7407,13 +7407,16 @@ export class DocxEditor {
       // edit left active, as a replacement it selected, is still the one Undo commits first. In page view the redraw can
       // draw the whole page again, that block with it: a body block is found again by its anchor, as a repaint puts the
       // caret back, and what was selected in it is selected again, where the repaint puts back only a caret. A header's
-      // or footer's block is never looked for among the body's: the page's redraw closed the story it was in.
+      // or footer's block is never looked for among the body's: the page's redraw closed the story it was in. The host
+      // hears of the redraw (`showAgain`) and may move the focus to its own control: it keeps it, as after `swapBlock`.
       if (focused || !active) return;
       const shown = active.isConnected ? active
         : inBody ? this.editableList().find((el) => el.getAttribute("data-anchor") === unid) : undefined;
       if (!shown) return;
       this.activeBlock = shown;
-      if (selected && shown !== active) selectRange(shown, selected.start, selected.length);
+      const now = shown.ownerDocument.activeElement;
+      if (selected && shown !== active && (!now || now === shown.ownerDocument.body || this.container.contains(now)))
+        selectRange(shown, selected.start, selected.length);
     };
     if (later) later(redraw);
     else redraw();

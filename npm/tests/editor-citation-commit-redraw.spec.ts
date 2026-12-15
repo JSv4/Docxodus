@@ -57,7 +57,7 @@ async function open(page: Page, bytes: Uint8Array, paginated = false, headerFoot
     document.body.appendChild(container);
     w.failures = [];
     w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus,
-      { paginated, headerFooter, onEditFailed: (failure: unknown) => w.failures.push(failure) });
+      { paginated, headerFooter, onEdit: (edit: unknown) => w.onEdit?.(edit), onEditFailed: (failure: unknown) => w.failures.push(failure) });
     w.block = (text: string) => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
       .find((block) => (block.textContent ?? '').includes(text));
   }, { bytes: Array.from(bytes), paginated, headerFooter });
@@ -312,6 +312,24 @@ for (const paginated of [false, true]) {
       .toEqual({ typed: 'Q2', saved: [paginated ? 'Lead [1] tail|More' : 'Lead [1] tail', 'Then[2]'] });
   });
 }
+
+test('page view: after a word deletion holding a citation, a host that takes the focus as it hears of replaceAll keeps it', async ({ page }) => {
+  // The page drawn again after the last replacement is an edit the host hears of; a host that moves the focus to its own
+  // input then keeps it, as after any other edit (`swapBlock`), and the replacement is not selected again over it (a
+  // review finding on the fix for #1940). The row above is the control: with no host moving the focus, it is.
+  await open(page, docx(`<w:p>${run('Lead Vis')}${citation(1)}${run('it tail')}${pageBreak}${run('More')}</w:p>`
+    + `<w:p>${run('Next')}${citation(2)}</w:p>`), true);
+  await deleteCitedWord(page);
+  const focus = await page.evaluate(() => {
+    const w = window as any;
+    const input = document.body.appendChild(document.createElement('input'));
+    input.id = 'host-input';
+    w.onEdit = () => input.focus();
+    w.editor.replaceAll('Next', 'Then');
+    return document.activeElement?.id;
+  });
+  expect({ focus, saved: await savedTexts(page) }).toEqual({ focus: 'host-input', saved: ['Lead [1] tail|More', 'Then[2]'] });
+});
 
 /** Type `text` into the empty paragraph, committing it in place with Ctrl+Y (`commit`) so the page keeps it as typed,
  *  the placeholder space of the empty paragraph before it; then delete the word holding the first citation. */
