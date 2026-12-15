@@ -276,6 +276,8 @@ const budgetsKiB = {
   // A review of that fix (a stale match refused, a replacement in a header opened in place made before the page is drawn
   // again and replaceAll's made there first, the caret put back by the body's own block index) adds 155/154/145 gzip bytes
   // over that: 178.414/178.379/157.240 KiB. All three gates are raised the same way.
+  // Keeping a replacement selected when the page is drawn again after it (#1940) adds 22/26/29 gzip bytes over that:
+  // 178.436/178.404/157.269 KiB. Only the editor's gate is raised, the same way; the embed's and the IIFE's still hold.
   'embed.bundle.js': 178.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
@@ -351,7 +353,8 @@ const budgetsKiB = {
   // A block drawn again when a command commits typing that took a note citation (#1940): see the embed budget.
   // A tracked list item's number found inside its revision chrome (#1940): see the embed budget.
   // The review of the block drawn again for a lost citation (#1940): see the embed budget.
-  'editor.bundle.js': 157.3,
+  // A replacement kept selected when the page is drawn again after it (#1940): see the embed budget.
+  'editor.bundle.js': 157.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

@@ -7401,15 +7401,19 @@ export class DocxEditor {
       if (!lost || !block.isConnected) return;
       const focused = block.contains(block.ownerDocument.activeElement), active = this.activeBlock;
       const unid = active?.getAttribute("data-anchor"), inBody = !!active && !this.isBandBlock(active);
+      const selected = focused || !active ? null : selectionSpanIn(active);
       this.showAgain(block, undefined, focused, focused ? caretOffsetIn(block) : null);
       // Drawn after the caller's edit and without the caret, the block does not become the active one: the block the
       // edit left active, as a replacement it selected, is still the one Undo commits first. In page view the redraw can
       // draw the whole page again, that block with it: a body block is found again by its anchor, as a repaint puts the
-      // caret back (a header's or footer's is never looked for among the body's).
+      // caret back, and what was selected in it is selected again, where the repaint puts back only a caret. A header's
+      // or footer's block is never looked for among the body's: the page's redraw closed the story it was in.
       if (focused || !active) return;
       const shown = active.isConnected ? active
         : inBody ? this.editableList().find((el) => el.getAttribute("data-anchor") === unid) : undefined;
-      if (shown) this.activeBlock = shown;
+      if (!shown) return;
+      this.activeBlock = shown;
+      if (selected && shown !== active) selectRange(shown, selected.start, selected.length);
     };
     if (later) later(redraw);
     else redraw();

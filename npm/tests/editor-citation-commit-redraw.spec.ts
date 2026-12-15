@@ -295,19 +295,21 @@ test('after a word deletion holding a citation, a replacement elsewhere that tak
 });
 
 for (const paginated of [false, true]) {
-  test(`${paginated ? 'page view' : 'flow view'}: after a word deletion holding a citation, replaceAll leaves its last replacement the block Ctrl+Z commits first`, async ({ page }) => {
-    // The paragraph is drawn again after the last replacement, which holds the caret: drawn unfocused, it must not become
-    // the active block, or Ctrl+Z commits it instead of the typing over the replacement and takes back an older edit. In
-    // page view, where the paragraph runs onto the next page, drawing it again redraws the page and the replacement with
-    // it (review findings on the fix for #1940).
+  test(`${paginated ? 'page view' : 'flow view'}: after a word deletion holding a citation, replaceAll leaves its last replacement selected and the block Ctrl+Z commits first`, async ({ page }) => {
+    // The paragraph is drawn again after the last replacement, which is selected: drawn unfocused, it must not become the
+    // active block, or Ctrl+Z commits it instead of the typing over the replacement and takes back an older edit. In page
+    // view, where the paragraph runs onto the next page, drawing it again redraws the page and the replacement with it,
+    // which keeps its selection, so typing replaces it (review findings on the fix for #1940).
     const more = paginated ? pageBreak + run('More') : '';
     await open(page, docx(`<w:p>${run('Lead Vis')}${citation(1)}${run('it tail')}${more}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`),
       paginated);
     await deleteCitedWord(page);
     await page.evaluate(() => (window as any).editor.replaceAll('Next', 'Then'));
     await page.keyboard.type('Q');
+    const typed = await page.evaluate(() => (window as any).block('Q')?.textContent);
     await page.keyboard.press('Control+z');
-    expect(await savedTexts(page)).toEqual([paginated ? 'Lead [1] tail|More' : 'Lead [1] tail', 'Then[2]']);
+    expect({ typed, saved: await savedTexts(page) })
+      .toEqual({ typed: 'Q2', saved: [paginated ? 'Lead [1] tail|More' : 'Lead [1] tail', 'Then[2]'] });
   });
 }
 
