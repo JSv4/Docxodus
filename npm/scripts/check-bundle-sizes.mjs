@@ -280,8 +280,6 @@ const budgetsKiB = {
   // 178.436/178.404/157.269 KiB. Only the editor's gate is raised, the same way; the embed's and the IIFE's still hold.
   // Leaving the focus where the host moved it when that replacement is selected again (#1940) adds 35/33/36 gzip bytes
   // over that: 178.470/178.437/157.304 KiB. Only this gate is raised, the same way; the IIFE's and the editor's still hold.
-  // again, the caret put back by the body's own block index) adds 110/109/102 gzip bytes over that: 178.370/178.335/157.198
-  // KiB. All three gates are raised the same way.
   // The caret kept on its side of content that holds no caret (a tracked deletion, a note citation) and End past a tab
   // (#1940) add 249/280/273 gzip bytes over that: 178.713/178.710/157.570 KiB. Raised the same way.
   'embed.bundle.js': 178.8,

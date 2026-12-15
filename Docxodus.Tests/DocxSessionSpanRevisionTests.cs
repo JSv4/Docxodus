@@ -697,6 +697,18 @@ public class DocxSessionSpanRevisionTests
     }
 
     [Fact]
+    public void InsertionBesideTwoCitationsInOneRun_DoesNotPassEither()
+    {
+        var pair = Citation();
+        pair.Add(new XElement(W.footnoteReference, new XAttribute(W.id, 2)));
+        var (session, p) = Open(TrackedChangeMode.Accept, "Pat", Run("Lead"), pair, Run(" rest"));
+
+        Assert.True(session.ReplaceTextAtSpan(p, 4, 0, "X", DeletedTextSide.After).Success);
+
+        Assert.Equal("LeadX^fn^fn rest", Flat(session, p));
+    }
+
+    [Fact]
     public void Control_ADeletionBeforeANoteCitation_TakesTheSideAndTheCitationStays()
     {
         // The side passes a citation only when it is the only such content at the offset: here a deletion comes first,
