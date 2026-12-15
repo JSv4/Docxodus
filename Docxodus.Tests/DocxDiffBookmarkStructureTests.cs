@@ -432,6 +432,22 @@ public class DocxDiffBookmarkStructureTests
     }
 
     [Fact]
+    public void Compare_OriginalBookmarkIdReusedByUnchangedBookmark_RejectRestoresBothRanges()
+    {
+        static WmlDocument Doc(int shared, string other, int id) => Ir.IrTestDocuments.FromBodyXml(
+            $"<w:p><w:bookmarkStart w:id='{shared}' w:name='Shared'/><w:r><w:t>Alpha</w:t></w:r><w:bookmarkEnd w:id='{shared}'/>" +
+            $"<w:bookmarkStart w:id='{id}' w:name='{other}'/><w:r><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id='{id}'/></w:p>");
+
+        var redline = DocxCompare.Compare(Doc(1, "Old", 2), Doc(2, "New", 3));
+
+        AssertBookmarksWhole(redline);
+        var rejected = RevisionProcessor.RejectRevisions(redline);
+        Assert.Equal("Alpha", BookmarkedText(rejected, "Shared").Bookmarked);
+        Assert.Equal("Beta", BookmarkedText(rejected, "Old").Bookmarked);
+        Assert.Equal("Alpha", BookmarkedText(RevisionProcessor.AcceptRevisions(redline), "Shared").Bookmarked);
+    }
+
+    [Fact]
     public void Compare_BookmarksRenamedAcrossEachOther_KeepEachTheirOwnRange()
     {
         // Control for #1953: the original bookmarks "Alpha beta" and the revised document "beta gamma", under the same id.
