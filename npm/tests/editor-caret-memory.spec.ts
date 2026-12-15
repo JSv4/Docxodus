@@ -371,18 +371,21 @@ test('Enter at the end, then Ctrl+Z, keeps the caret at the end', async ({ page 
 });
 
 for (const tracked of [false, true]) {
-  test(`the block handle leaves a hanging list number clear (tracked mark: ${tracked})`, async ({ page }) => {
+  test(`the block handle leaves a hanging list number clear (tracked number: ${tracked})`, async ({ page }) => {
     // The handle shown on hover sat left of the paragraph's box, over the number hanging there: a click on the number
     // opened the block's move menu, and the text typed next was not saved.
     const first = item('First item text');
     const mark = `<w:rPr><w:ins w:id="8" ${REV}/></w:rPr>`;
     await open(page, p('Before') + (tracked ? first.replace('</w:pPr>', mark + '</w:pPr>') : first)
       + item('Second item text') + p('After'), { blockDrag: true, trackedChanges: tracked ? 1 : 0 });
-    if (tracked) expect(await page.locator('ins > [data-list-marker]').count()).toBe(1);
-    const marker = await page.evaluate(() => {
-      const r = (window as any).blocks()[1].querySelector('[data-list-marker]')!.getBoundingClientRect();
+    // The inserted item itself cannot be moved. The following item can, and its new
+    // number is shown as an insertion because the item before it was inserted.
+    const marker = await page.evaluate((tracked) => {
+      const block: HTMLElement = (window as any).blocks()[tracked ? 2 : 1];
+      const number = block.querySelector(tracked ? 'ins > [data-list-marker]' : '[data-list-marker]')!;
+      const r = number.getBoundingClientRect();
       return { left: r.left, right: r.right, x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
+    }, tracked);
     await page.mouse.move(marker.x + 60, marker.y);    // over the item's text: the handle comes up
     await tick(page);
     await page.mouse.move(marker.x, marker.y);
@@ -398,7 +401,8 @@ for (const tracked of [false, true]) {
     await page.mouse.click(marker.x, marker.y);
     await tick(page);
     await page.keyboard.type('z');
-    expect(await saved(page)).toEqual({ paragraphs: ['Before', 'zFirst item text', 'Second item text', 'After'], failures: 0 });
+    const items = tracked ? ['First item text', 'zSecond item text'] : ['zFirst item text', 'Second item text'];
+    expect(await saved(page)).toEqual({ paragraphs: ['Before', ...items, 'After'], failures: 0 });
   });
 }
 
