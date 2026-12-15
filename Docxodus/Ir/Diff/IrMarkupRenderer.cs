@@ -10645,7 +10645,7 @@ internal static partial class IrMarkupRenderer
     /// reject restores the left definition.  Deleted/move-from paragraphs and archived <c>*Change</c> payloads
     /// remain left-sourced.  Covers the main document, headers, footers, footnotes, and endnotes.
     /// </summary>
-    private static void RebindRightNumberingReferences(
+    internal static void RebindRightNumberingReferences(
         MainDocumentPart main, Dictionary<int, int> numIdMap, RenderState state)
     {
         if (numIdMap.Count == 0)
@@ -10711,7 +10711,17 @@ internal static partial class IrMarkupRenderer
     /// <see cref="PackageMerge.CopyMissingNumberingFromOneDocToAnother"/>).
     /// </summary>
     private static IReadOnlyCollection<(int FromNumId, int ToNumId)> CollectAlignedNumIdPairs(
-        IrEditScript script, RenderState state)
+        IrEditScript script, RenderState state) =>
+        CollectAlignedNumIdPairs(state.Left, state.Right, script.Operations,
+            (script.NoteOps?.Select(n => n.Ops) ?? []).Concat(script.HeaderFooterOps?.Select(s => s.Ops) ?? []));
+
+    /// <summary>The (right numId, left numId) pairs of the paragraphs <paramref name="operations"/> and each list
+    /// of <paramref name="scopeOperations"/> align between <paramref name="leftDocument"/> and
+    /// <paramref name="rightDocument"/>, as <see cref="CollectAlignedNumIdPairs(IrEditScript, RenderState)"/> describes:
+    /// also one reviewer's comparison with the base in a consolidate (issue #1949).</summary>
+    internal static IReadOnlyCollection<(int FromNumId, int ToNumId)> CollectAlignedNumIdPairs(
+        IrDocument leftDocument, IrDocument rightDocument, IEnumerable<IrEditOp> operations,
+        IEnumerable<IEnumerable<IrEditOp>> scopeOperations)
     {
         var pairs = new HashSet<(int FromNumId, int ToNumId)>();
 
@@ -10731,6 +10741,14 @@ internal static partial class IrMarkupRenderer
                 foreach (var (leftRow, rightRow) in leftTable.Rows.Zip(rightTable.Rows))
                     AddRowPair(leftRow, rightRow);
             }
+            else if (left is IrSdtBlock leftSdt && right is IrSdtBlock rightSdt && IrSdtBlock.SameShell(leftSdt, rightSdt) &&
+                leftSdt.Blocks.Count == rightSdt.Blocks.Count)
+            {
+                // A content control reaches here aligned whole (equal, format-only or moved): one the diff changed
+                // in place has its own ops. Its blocks then correspond in order, as a list inside it does (issue #1949).
+                foreach (var (leftBlock, rightBlock) in leftSdt.Blocks.Zip(rightSdt.Blocks))
+                    AddBlockPair(leftBlock, rightBlock);
+            }
         }
 
         void AddRowPair(IrRow leftRow, IrRow rightRow)
@@ -10744,9 +10762,9 @@ internal static partial class IrMarkupRenderer
         {
             if (leftAnchor is null || rightAnchor is null)
                 return;
-            state.Left.AnchorIndex.TryGetValue(leftAnchor, out var left);
-            state.Right.AnchorIndex.TryGetValue(rightAnchor, out var right);
-            AddBlockPair(left, right);
+            leftDocument.AnchorIndex.TryGetValue(leftAnchor, out var leftBlock);
+            rightDocument.AnchorIndex.TryGetValue(rightAnchor, out var rightBlock);
+            AddBlockPair(leftBlock, rightBlock);
         }
 
         Dictionary<string, IrRow> RowsByAnchor(IrDocument doc, string? tableAnchor)
@@ -10763,8 +10781,8 @@ internal static partial class IrMarkupRenderer
         {
             // Row anchors are not block anchors (no AnchorIndex entry); resolve them inside the
             // two table pair members. Moved rows pair by group id, like blocks.
-            var leftRows = RowsByAnchor(state.Left, leftTableAnchor);
-            var rightRows = RowsByAnchor(state.Right, rightTableAnchor);
+            var leftRows = RowsByAnchor(leftDocument, leftTableAnchor);
+            var rightRows = RowsByAnchor(rightDocument, rightTableAnchor);
             var movedSources = new Dictionary<int, string>();
             var movedDests = new Dictionary<int, string>();
             void AddRowAnchorPair(string? leftAnchor, string? rightAnchor)
@@ -10861,13 +10879,9 @@ internal static partial class IrMarkupRenderer
                     AddAnchorPair(source, dest);
         }
 
-        WalkOps(script.Operations);
-        if (script.NoteOps is { } noteOps)
-            foreach (var noteDiff in noteOps)
-                WalkOps(noteDiff.Ops);
-        if (script.HeaderFooterOps is { } headerFooterOps)
-            foreach (var storyDiff in headerFooterOps)
-                WalkOps(storyDiff.Ops);
+        WalkOps(operations);
+        foreach (var scope in scopeOperations)
+            WalkOps(scope);
         return pairs;
     }
 
