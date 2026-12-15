@@ -273,7 +273,10 @@ const budgetsKiB = {
   // way.
   // A tracked list item's number found inside its revision chrome (#1940) adds 30/34/37 gzip bytes over that:
   // 178.263/178.229/157.099 KiB. This gate is raised the same way; the IIFE's and the editor's still hold.
-  'embed.bundle.js': 178.4,
+  // A review of that fix (a stale match refused, a replacement in a header opened in place made before the page is drawn
+  // again and replaceAll's made there first, the caret put back by the body's own block index) adds 155/154/145 gzip bytes
+  // over that: 178.414/178.379/157.240 KiB. All three gates are raised the same way.
+  'embed.bundle.js': 178.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -316,7 +319,8 @@ const budgetsKiB = {
   // The review of the late changes to #1927 and #1928 (above).
   // A block drawn again when a command commits typing that took a note citation (#1940, above).
   // A tracked list item's number found inside its revision chrome (#1940, above).
-  'embed.iife.js': 178.3,
+  // The review of the block drawn again for a lost citation (#1940, above).
+  'embed.iife.js': 178.5,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -346,7 +350,8 @@ const budgetsKiB = {
   // The review of the late changes to #1927 and #1928: see the embed budget.
   // A block drawn again when a command commits typing that took a note citation (#1940): see the embed budget.
   // A tracked list item's number found inside its revision chrome (#1940): see the embed budget.
-  'editor.bundle.js': 157.2,
+  // The review of the block drawn again for a lost citation (#1940): see the embed budget.
+  'editor.bundle.js': 157.3,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

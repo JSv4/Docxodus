@@ -15,8 +15,9 @@ const note = (id: number, text: string) =>
   `<w:footnote w:id="${id}"><w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r>${run(` ${text}`)}</w:p></w:footnote>`;
 const item = (content: string) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${content}</w:p>`;
 
-/** `paragraphs` as a document body, with a lettered list (numId 1) and two notes; the styles part only with `styles`. */
-function docx(paragraphs: string, styles = true): Uint8Array {
+/** `paragraphs` as a document body, with a lettered list (numId 1) and two notes; the styles part only with `styles`, and
+ *  with `header` a default header holding that text. */
+function docx(paragraphs: string, styles = true, header = ''): Uint8Array {
   const type = (part: string, kind: string) =>
     `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>`;
   const rel = (id: string, kind: string, target: string) => `<Relationship Id="${id}" Type="${R_NS}/${kind}" Target="${target}"/>`;
@@ -24,12 +25,14 @@ function docx(paragraphs: string, styles = true): Uint8Array {
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
       + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
       + '<Default Extension="xml" ContentType="application/xml"/>' + type('document', 'document.main')
-      + (styles ? type('styles', 'styles') : '') + type('numbering', 'numbering') + type('footnotes', 'footnotes') + '</Types>',
+      + (styles ? type('styles', 'styles') : '') + type('numbering', 'numbering') + type('footnotes', 'footnotes')
+      + (header ? type('header1', 'header') : '') + '</Types>',
     '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rDoc', 'officeDocument', 'word/document.xml')}</Relationships>`,
     'word/_rels/document.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
       + (styles ? rel('rStyles', 'styles', 'styles.xml') : '') + rel('rNum', 'numbering', 'numbering.xml')
-      + rel('rNotes', 'footnotes', 'footnotes.xml') + '</Relationships>',
-    'word/document.xml': `<w:document xmlns:w="${W_NS}"><w:body>${paragraphs}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>`
+      + rel('rNotes', 'footnotes', 'footnotes.xml') + (header ? rel('rHdr', 'header', 'header1.xml') : '') + '</Relationships>',
+    'word/document.xml': `<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:body>${paragraphs}<w:sectPr>`
+      + (header ? '<w:headerReference w:type="default" r:id="rHdr"/>' : '') + '<w:pgSz w:w="12240" w:h="15840"/>'
       + '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>',
     'word/numbering.xml': `<w:numbering xmlns:w="${W_NS}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>`
       + '<w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>'
@@ -39,43 +42,45 @@ function docx(paragraphs: string, styles = true): Uint8Array {
       + '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
       + `${note(1, 'First note.')}${note(2, 'Second note.')}</w:footnotes>`,
   };
+  if (header) parts['word/header1.xml'] = `<w:hdr xmlns:w="${W_NS}"><w:p>${run(header)}</w:p></w:hdr>`;
   if (styles)
     parts['word/styles.xml'] = `<w:styles xmlns:w="${W_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`;
   return storedZip(Object.entries(parts).map(([name, value]) => ({ name, data: xml(value) })));
 }
 
-async function open(page: Page, bytes: Uint8Array, paginated = false) {
+async function open(page: Page, bytes: Uint8Array, paginated = false, headerFooter = false) {
   await page.goto('/test-harness.html');
   await page.waitForFunction(() => (window as any).DocxodusReady === true, { timeout: 30000 });
-  await page.evaluate(({ bytes, paginated }) => {
+  await page.evaluate(({ bytes, paginated, headerFooter }) => {
     const w = window as any;
     const container = document.createElement('div');
     document.body.appendChild(container);
     w.failures = [];
     w.editor = w.Docxodus.DocxEditor.open(container, new Uint8Array(bytes), w.Docxodus,
-      { paginated, onEditFailed: (failure: unknown) => w.failures.push(failure) });
+      { paginated, headerFooter, onEditFailed: (failure: unknown) => w.failures.push(failure) });
     w.block = (text: string) => Array.from(container.querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'))
       .find((block) => (block.textContent ?? '').includes(text));
-  }, { bytes: Array.from(bytes), paginated });
+  }, { bytes: Array.from(bytes), paginated, headerFooter });
   if (paginated) await page.waitForFunction(() => (window as any).block('Lead') !== undefined);
 }
 
-/** Leave the focused block, then the saved body paragraphs: text, `|` for a break, `[n]` for a note citation. */
-async function savedTexts(page: Page): Promise<string[]> {
+/** Leave the focused block, then the saved paragraphs of `story` (the body's, or `hdr` a header's): text, `|` for a break,
+ *  `[n]` for a note citation. */
+async function savedTexts(page: Page, story = 'body'): Promise<string[]> {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  return page.evaluate(() => {
+  return page.evaluate((story) => {
     const w = window as any;
     const session = w.Docxodus.openTypedSession(w.editor.save());
     try {
       const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-      return Object.keys(session.project().anchorIndex).filter((id) => /^(p|li):body:/.test(id)).map((id) =>
+      return Object.keys(session.project().anchorIndex).filter((id) => new RegExp(`^(p|li):${story}`).test(id)).map((id) =>
         Array.from(new DOMParser().parseFromString(session.raw.getXml(id), 'application/xml').getElementsByTagNameNS(W, '*'))
           .map((el) => el.localName === 't' ? el.textContent : el.localName === 'br' ? '|'
             : el.localName === 'footnoteReference' ? `[${el.getAttributeNS(W, 'id')}]` : '').join(''));
     } finally {
       session.close();
     }
-  });
+  }, story);
 }
 
 /** A caret `offset` characters into the text node holding `nodeText`, in the block holding `text`. */
@@ -99,6 +104,13 @@ async function deleteCitedWord(page: Page) {
   await caret(page, 'Lead', 'it tail', 'it'.length);
   await page.keyboard.press('Control+Backspace');
 }
+
+/** Open page 1's header in place, as a click there does: its story is then shown live, and `find` searches it. */
+const openHeaderInPlace = (page: Page) => page.evaluate(() => {
+  const area = document.querySelector('.page-header') as HTMLElement;
+  const rect = area.getBoundingClientRect();
+  area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: rect.left + 30, clientY: rect.top + 8 }));
+});
 
 const citationsIn = (page: Page, text: string) =>
   page.evaluate((text) => (window as any).block(text).querySelectorAll('a.footnote-ref').length, text);
@@ -197,6 +209,72 @@ test('control: page view, after a deletion that keeps the citation, a replacemen
   expect({ replaced, saved: await savedTexts(page) }).toEqual({ replaced: true, saved: ['Lead Vis[1]it |More', 'Then[2]'] });
 });
 
+test('page view: after a word deletion holding a citation in a paragraph with a page break, a replacement in the header is made', async ({ page }) => {
+  // Drawing the page again for the lost citation would take the header's live story off it, and the match with it: a
+  // header's block is not found again among the body's. The paragraph is drawn again after the replacement instead, with
+  // the caret where it was (a review finding on the fix for #1940).
+  await open(page, docx(`<w:p>${run('Lead Vis')}${citation(1)}${run('it tail')}${pageBreak}${run('More')}</w:p>`
+    + `<w:p>${run('Next')}${citation(2)}</w:p>`, true, 'Draft copy'), true, true);
+  await openHeaderInPlace(page);
+  await deleteCitedWord(page);
+  const replaced = await page.evaluate(() => {
+    const w = window as any;
+    return w.editor.replaceMatch(w.editor.find('Draft')[0], 'Final', { focus: false });
+  });
+  const leadCitations = await citationsIn(page, 'Lead');
+  await page.keyboard.type('Z');
+  const saved = { header: await savedTexts(page, 'hdr'), body: await savedTexts(page), notes: await savedTexts(page, 'fn') };
+  expect({ replaced, leadCitations, ...saved }).toEqual({ replaced: true, leadCitations: 1, header: ['Final copy'],
+    body: ['Lead Z[1] tail|More', 'Next[2]'], notes: [' First note.', ' Second note.'] });
+});
+
+for (const [name, body] of [['in the header', 'Next'], ['in the body and the header', 'Draft next']] as const) {
+  test(`page view: after a word deletion holding a citation in a paragraph with a page break, replaceAll replaces ${name}`, async ({ page }) => {
+    // Every match is replaced before the paragraph is drawn again: drawing it first would take the header's live story,
+    // and the matches in it, off the page, and drawing it between two matches would leave the paragraph the active block,
+    // which `replaceAll` follows into the next match's offsets (a review finding on the fix for #1940).
+    await open(page, docx(`<w:p>${run('Lead Vis')}${citation(1)}${run('it tail')}${pageBreak}${run('More')}</w:p>`
+      + `<w:p>${run(body)}${citation(2)}</w:p>`, true, 'Draft and Draft'), true, true);
+    await openHeaderInPlace(page);
+    await deleteCitedWord(page);
+    const count = await page.evaluate(() => (window as any).editor.replaceAll('Draft', 'Final', { focus: false }));
+    const leadCitations = await citationsIn(page, 'Lead');
+    const saved = { header: await savedTexts(page, 'hdr'), body: await savedTexts(page), notes: await savedTexts(page, 'fn') };
+    expect({ count, leadCitations, ...saved }).toEqual({
+      count: body === 'Next' ? 2 : 3, leadCitations: 1, header: ['Final and Final'],
+      body: ['Lead [1] tail|More', `${body.replace('Draft', 'Final')}[2]`], notes: [' First note.', ' Second note.'],
+    });
+  });
+}
+
+test('page view: replaceAll replaces in a header opened in place when a body match is in a paragraph running onto the next page', async ({ page }) => {
+  // The header's matches are replaced first: the body replacement in a paragraph laid out over two pages redraws the
+  // page, which takes the header's live story, and the matches in it, off the page (a review finding on the fix for #1940).
+  await open(page, docx(`<w:p>${run('Lead Draft')}${pageBreak}${run('More')}</w:p><w:p>${run('Beta')}</w:p>`, true, 'Draft copy'),
+    true, true);
+  await openHeaderInPlace(page);
+  const count = await page.evaluate(() => (window as any).editor.replaceAll('Draft', 'Final', { focus: false }));
+  expect({ count, header: await savedTexts(page, 'hdr'), body: await savedTexts(page) })
+    .toEqual({ count: 2, header: ['Final copy'], body: ['Lead Final|More', 'Beta'] });
+});
+
+test('a match found before its paragraph was edited, and drawn again on leaving it, replaces nothing', async ({ page }) => {
+  // The match's block left the page with the commit, and its offsets name text the paragraph no longer holds: it is
+  // refused, rather than found again by its anchor as a block the replacement's own flush drew again is (a review finding
+  // on the fix for #1940).
+  await open(page, docx(`<w:p>${run('Lead')}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`));
+  await page.evaluate(() => { (window as any).stale = (window as any).editor.find('Next')[0]; });
+  await caret(page, 'Next', 'Next', 0);
+  for (let i = 0; i < 'Next'.length; i++) await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.type('Else');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const result = await page.evaluate(() => {
+    const w = window as any;
+    return { gone: !w.stale.block.isConnected, replaced: w.editor.replaceMatch(w.stale, 'Then', { focus: false }) };
+  });
+  expect({ ...result, saved: await savedTexts(page) }).toEqual({ gone: true, replaced: false, saved: ['Lead', 'Else[2]'] });
+});
+
 test('after a word deletion holding a citation, Ctrl+Y with nothing to redo keeps the caret: text typed next goes there', async ({ page }) => {
   await open(page, docx(`<w:p>${run('Lead Vis')}${citation(1)}${run('it tail')}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`));
   await deleteCitedWord(page);
@@ -215,6 +293,23 @@ test('after a word deletion holding a citation, a replacement elsewhere that tak
   await page.keyboard.type('Q');
   expect(await savedTexts(page)).toEqual(['Lead [1] tail', 'Q[2]']);
 });
+
+for (const paginated of [false, true]) {
+  test(`${paginated ? 'page view' : 'flow view'}: after a word deletion holding a citation, replaceAll leaves its last replacement the block Ctrl+Z commits first`, async ({ page }) => {
+    // The paragraph is drawn again after the last replacement, which holds the caret: drawn unfocused, it must not become
+    // the active block, or Ctrl+Z commits it instead of the typing over the replacement and takes back an older edit. In
+    // page view, where the paragraph runs onto the next page, drawing it again redraws the page and the replacement with
+    // it (review findings on the fix for #1940).
+    const more = paginated ? pageBreak + run('More') : '';
+    await open(page, docx(`<w:p>${run('Lead Vis')}${citation(1)}${run('it tail')}${more}</w:p><w:p>${run('Next')}${citation(2)}</w:p>`),
+      paginated);
+    await deleteCitedWord(page);
+    await page.evaluate(() => (window as any).editor.replaceAll('Next', 'Then'));
+    await page.keyboard.type('Q');
+    await page.keyboard.press('Control+z');
+    expect(await savedTexts(page)).toEqual([paginated ? 'Lead [1] tail|More' : 'Lead [1] tail', 'Then[2]']);
+  });
+}
 
 /** Type `text` into the empty paragraph, committing it in place with Ctrl+Y (`commit`) so the page keeps it as typed,
  *  the placeholder space of the empty paragraph before it; then delete the word holding the first citation. */
@@ -265,3 +360,18 @@ test('page view: replaceAll in typed text committed in place, after the page was
   expect({ count, saved: await savedTexts(page) })
     .toEqual({ count: 2, saved: ['Lead [1] tail|More', 'foo bar QUX', 'Next[2] QUX end'] });
 });
+
+for (const headerOpen of [false, true]) {
+  test(`page view${headerOpen ? ', with the header open in place' : ' (control)'}: Enter in a paragraph running onto the next page puts the caret in the new paragraph`, async ({ page }) => {
+    // Enter draws the page again and puts the caret back by its index among the body's blocks, which a header open in
+    // the page is not one of: counted when the index was taken, it put the caret one block on. The same count put the
+    // caret in a note after a replacement in the header drew a paragraph again (a review finding on the fix for #1940).
+    await open(page, docx(`<w:p>${run('Lead one')}${pageBreak}${run('More')}</w:p><w:p>${run('Beta')}</w:p>`, true, 'Draft copy'),
+      true, true);
+    if (headerOpen) await openHeaderInPlace(page);
+    await caret(page, 'Lead', 'Lead one', 'Lead'.length);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Z');
+    expect(await savedTexts(page)).toEqual(['Lead', 'Z one|More', 'Beta']);
+  });
+}
