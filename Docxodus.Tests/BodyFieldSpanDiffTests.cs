@@ -810,4 +810,202 @@ public class BodyFieldSpanDiffTests
         var known = inputs.SelectMany(Errors).ToHashSet(StringComparer.Ordinal);
         Assert.All(Errors(redline), e => Assert.Contains(e, known));
     }
+
+    /// <summary>The contents of <see cref="Contents"/> at the start of the body, without its title, its table-of-contents
+    /// field opened at <paramref name="levels"/> heading levels; its begin, instruction and separate characters in a
+    /// paragraph of their own before the first entry when <paramref name="openerOwnParagraph"/>, as some tools write it,
+    /// rather than opening the first entry as Word does.</summary>
+    private static WmlDocument ContentsDoc(string[] entries, string levels, bool openerOwnParagraph)
+    {
+        const string opener = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" +
+            "<w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h \\z \\u </w:instrText></w:r>" +
+            "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>";
+        var contents = Contents(FieldEnd.OwnParagraph, entries)[P("Contents").Length..];
+        Assert.StartsWith(opener, contents, StringComparison.Ordinal);
+        if (openerOwnParagraph)
+            contents = contents.Replace(opener, opener + "</w:p><w:p>", StringComparison.Ordinal);
+        return IrTestDocuments.FromBodyXml(contents.Replace("\\o \"1-3\"", $"\\o \"{levels}\"", StringComparison.Ordinal) + P(Tail));
+    }
+
+    /// <summary>The redline as stored, every insertion and deletion still in it, holds whole fields: walking the body's
+    /// field characters in document order, an end never closes a field that has not begun, and every field that begins
+    /// ends. A reader showing all markup lays the document out from this form (issue #1952).</summary>
+    private static void AssertStoredFieldsWhole(WmlDocument redline)
+    {
+        var open = 0;
+        foreach (var type in Body(redline.DocumentByteArray).Descendants(W.fldChar).Select(f => (string?)f.Attribute(W.fldCharType)))
+        {
+            if (type == "begin") open++;
+            else if (type == "end") Assert.True(--open >= 0, "a field end closes no field");
+        }
+        Assert.Equal(0, open);
+    }
+
+    [Fact]
+    public void Compare_FieldSeparatorAndResultInOneRun_KeepBothResults()
+    {
+        static WmlDocument Doc(string text) => IrTestDocuments.FromBodyXml(
+            "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> DOCVARIABLE Clause </w:instrText></w:r>" +
+            $"<w:r><w:fldChar w:fldCharType='separate'/><w:t>{text}</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>The rest of the result.</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>" + P(Tail));
+        var original = Doc("Delivery of the widgets");
+        var revised = Doc("Acceptance testing");
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "result in separator run");
+        AssertStoredFieldsWhole(redline);
+    }
+
+    [Theory]
+    [InlineData(true, "first entry reworded")]
+    [InlineData(false, "first entry reworded")]
+    [InlineData(true, "contents levels changed")]
+    [InlineData(false, "contents levels changed")]
+    [InlineData(true, "both")]
+    [InlineData(false, "both")]
+    public void Compare_ContentsOpeningParagraphReplaced_StoresTheFieldOnce(bool openerOwnParagraph, string edit)
+    {
+        // Issue #1952: a paragraph that opens the contents field and is replaced whole, its deleted and its inserted
+        // copy side by side, gave the stored redline two begin and two separate characters for the field and one end,
+        // shared, so it held a field that never ends. The copies now share one begin and one separate character, with
+        // only a changed instruction tracked. The paragraph replaced is the field's own (here, unchanged, it was taken
+        // for an empty one) or the first entry, which opens the field in Word's own table of contents.
+        string[] three = { "Scope", "Term", "Fees" };
+        var original = ContentsDoc(three, "1-3", openerOwnParagraph);
+        var revised = ContentsDoc(edit == "contents levels changed" ? three : new[] { "Definitions and interpretation", "Term", "Fees" },
+            edit == "first entry reworded" ? "1-3" : "1-2", openerOwnParagraph);
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, edit);
+        // The report's own shape: the field's paragraph, the same in both documents, stays one unchanged paragraph.
+        if (openerOwnParagraph && edit == "first entry reworded")
+            Assert.DoesNotContain(Body(redline.DocumentByteArray).Elements(W.p).First().Descendants(),
+                e => e.Name == W.ins || e.Name == W.del);
+    }
+
+    [Theory]
+    [InlineData("contents levels changed")]
+    [InlineData("both")]
+    public void Compare_ContentsOwnOpeningParagraphReplaced_StaysOneParagraph(string edit)
+    {
+        // A review finding on the fix for #1952: with the begin, instruction and separate characters in a paragraph of their
+        // own and the instruction changed, the shared opener went into the first copy and left the second copy an empty
+        // paragraph with a tracked mark, which a reader can keep as an empty line on Accept or Reject. The two copies,
+        // alike but for the instruction, are one paragraph now, its mark untracked and the instruction change tracked in it.
+        string[] three = { "Scope", "Term", "Fees" };
+        var original = ContentsDoc(three, "1-3", openerOwnParagraph: true);
+        var revised = ContentsDoc(edit == "both" ? new[] { "Definitions and interpretation", "Term", "Fees" } : three, "1-2",
+            openerOwnParagraph: true);
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        static bool MarkTracked(XElement p) => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true;
+        var paragraphs = Body(redline.DocumentByteArray).Elements(W.p).ToList();
+        var opener = paragraphs.First(p => p.Descendants(W.fldChar).Any(f => (string?)f.Attribute(W.fldCharType) == "begin"));
+        Assert.False(MarkTracked(opener));
+        Assert.Contains(opener.Descendants(), e => e.Name == W.delInstrText);
+        Assert.DoesNotContain(paragraphs, p => MarkTracked(p) && !p.Elements().Any(e => e.Name != W.pPr));
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, edit);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Consolidate_ContentsOpeningParagraphReplaced_StoresTheFieldOnce(bool openerOwnParagraph)
+    {
+        // #1952 through Consolidate: a reviewer rewords the first entry and changes the contents' levels.
+        string[] three = { "Scope", "Term", "Fees" };
+        var original = ContentsDoc(three, "1-3", openerOwnParagraph);
+        var revised = ContentsDoc(new[] { "Definitions and interpretation", "Term", "Fees" }, "1-2", openerOwnParagraph);
+
+        var redline = DocxCompare.Consolidate(original, [new DocxDiffReviewer { Document = revised, Author = "Reviewer" }]);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "consolidate");
+    }
+
+    /// <summary>Word's table of contents (its first entry opens the field) ending in its last entry, at
+    /// <paramref name="levels"/> heading levels.</summary>
+    private static WmlDocument LastEntryContents(string[] entries, string levels = "1-3") => IrTestDocuments.FromBodyXml(
+        Contents(FieldEnd.LastEntry, entries).Replace("\\o \"1-3\"", $"\\o \"{levels}\"", StringComparison.Ordinal) + P(Tail));
+
+    [Theory]
+    [InlineData("first entry reworded")]
+    [InlineData("first and last entries reworded")]
+    [InlineData("both of two entries reworded")]
+    [InlineData("every entry replaced")]
+    [InlineData("levels changed, last entry reworded")]
+    public void Compare_ContentsEndingInTheirLastEntry_StoreWholeFields(string edit)
+    {
+        // Review findings on the fix for #1952: when the last entry, which holds the field's end, was replaced too, each
+        // copy of the field already ended in its own copy, and sharing the begin left two ends for one begin. The copies
+        // share a begin only when the field ends once.
+        var (left, right, levels) = edit switch
+        {
+            "first entry reworded" => (new[] { "Scope", "Term", "Fees" }, new[] { "Definitions and interpretation", "Term", "Fees" }, "1-3"),
+            "first and last entries reworded" => (new[] { "Scope", "Term", "Fees" },
+                new[] { "Definitions and interpretation", "Term", "Payment of the purchase price" }, "1-3"),
+            "both of two entries reworded" => (new[] { "Scope", "Term" }, new[] { "Definitions and interpretation", "Payment of the purchase price" }, "1-3"),
+            "every entry replaced" => (new[] { "Scope", "Term", "Fees" }, new[] { "Alpha bravo charlie", "Delta echo foxtrot", "Golf hotel india" }, "1-3"),
+            _ => (new[] { "Scope", "Term", "Fees" }, new[] { "Scope", "Term", "Payment of the purchase price" }, "1-2"),
+        };
+        var original = LastEntryContents(left);
+        var revised = LastEntryContents(right, levels);
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, edit);
+    }
+
+    [Fact]
+    public void Consolidate_ContentsWithEveryEntryReplaced_StoreWholeFields()
+    {
+        // The same finding through Consolidate.
+        var original = LastEntryContents(new[] { "Scope", "Term", "Fees" });
+        var revised = LastEntryContents(new[] { "Alpha bravo charlie", "Delta echo foxtrot", "Golf hotel india" });
+
+        var redline = DocxCompare.Consolidate(original, [new DocxDiffReviewer { Document = revised, Author = "Reviewer" }]);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "consolidate");
+    }
+
+    [Fact]
+    public void Compare_ContentsInAContentControlReplacedWhole_KeepsEachControlsFieldInIt()
+    {
+        // A review finding on the fix for #1952: paragraphs were paired across containers, so the deleted control's opening
+        // paragraph and the inserted control's first paragraph shared one begin, left in the deleted control: Accept All
+        // kept a stray begin before the control, whose first entry had lost its own.
+        static WmlDocument InControl(string[] entries, string levels) => IrTestDocuments.FromBodyXml(
+            "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>" +
+            Contents(FieldEnd.OwnParagraph, entries)[P("Contents").Length..].Replace("\\o \"1-3\"", $"\\o \"{levels}\"", StringComparison.Ordinal) +
+            "</w:sdtContent></w:sdt>" + P(Tail));
+        var original = InControl(new[] { "Scope", "Term", "Fees" }, "1-3");
+        var revised = InControl(new[] { "Definitions and interpretation", "Term", "Fees" }, "1-2");
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "content control");
+    }
+
+    [Fact]
+    public void Compare_ContentsLastEntryReworded_StoresTheFieldOnce_WhenItEndsInAParagraphOfItsOwn()
+    {
+        // The closing side of #1952: the paragraph holding only the field's end, unchanged, was taken for an empty one
+        // and replaced beside the reworded entry before it, giving the stored field two ends.
+        string[] three = { "Scope", "Term", "Fees" };
+        var original = Doc(FieldEnd.OwnParagraph, three);
+        var revised = Doc(FieldEnd.OwnParagraph, new[] { "Scope", "Term", "Payment of the purchase price" });
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "last entry reworded");
+    }
 }
