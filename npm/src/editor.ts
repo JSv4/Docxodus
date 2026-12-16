@@ -813,6 +813,8 @@ const NOTE_NUMBER_SELECTOR = ".footnote-number, .endnote-number";
  * runs hold `w:t`, as Word writes it, or `w:delText` (issue #1282), so the editor does as well.
  */
 const RENDERED_TEXT_DELETION_SELECTOR = 'del[class*="-del"], del[class*="move-from"]';
+/** A note citation as the page draws it: the number of a footnote or an endnote. */
+const NOTE_CITATION_SELECTOR = "a.footnote-ref, a.endnote-ref";
 /** The pilcrow the renderer draws at the end of a paragraph whose mark is a pending deletion. */
 const DELETED_PARAGRAPH_MARK_SELECTOR = 'span[class*="para-mark-del"]';
 const RENDERED_DELETION_SELECTOR = RENDERED_TEXT_DELETION_SELECTOR + ", " + DELETED_PARAGRAPH_MARK_SELECTOR;
@@ -1175,6 +1177,42 @@ function collapseAtContentOffset(block: HTMLElement, selection: Selection, offse
   // uses for an empty line supplies one; atomText excludes this placeholder from saved text.
   if (node === block && at === block.childNodes.length) block.append(block.ownerDocument.createElement("br"));
   selection.collapse(node, at);
+}
+
+/**
+ * End moves the caret to its line's end as the browser does, and on across the tabs the browser stops before there (issue
+ * #1940): the text before a tab is drawn in a layout wrapper with the tab's empty box, End does not leave the wrapper, and
+ * the caret stayed before the tab, so text typed then went in before it, even with more text after the tab on that line.
+ * While the caret stops right before a tab on its own line, it crosses the tab and the browser ends the line again from
+ * there: the line's end is still the browser's own, also at a soft wrap, where the caret stays drawn at the end of the
+ * line and not at the start of the next.
+ */
+function moveToLineEnd(block: HTMLElement, ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ev.key !== "End" || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
+  const selection = block.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  ev.preventDefault();
+  selection.modify("move", "forward", "lineboundary");
+  const text = blockContentText(block);
+  // Each character's box, a field atom's own when the character is inside one; a tab's box is drawn with no height.
+  const box = (offset: number) => contentRangeIn(block, offset, 1)?.getClientRects()[0] ?? fieldBox(block, offset, false);
+  const sameLine = (a: DOMRect | null | undefined, b: DOMRect | null | undefined) => !!a && !!b
+    && (a.top + a.bottom) / 2 >= b.top - 1 && (a.top + a.bottom) / 2 <= b.bottom + 1;
+  for (let at = caretOffsetIn(block); at !== null && text[at] === "\t";) {
+    // The tab is on the caret's line, the line of the character before the caret, unless the caret starts a line.
+    if (at > 0 && text[at - 1] !== "\n" && !sameLine(box(at), box(at - 1))) break;
+    collapseAtContentOffset(block, selection, at + 1);
+    const crossed = selection.getRangeAt(0).cloneRange();
+    selection.modify("move", "forward", "lineboundary");
+    const next = caretOffsetIn(block);
+    // Past a tab that ends the block there is no line end to go to, and the browser's step goes back before the tab.
+    if (next === null || next <= at) {
+      selection.removeAllRanges();
+      selection.addRange(crossed);
+      break;
+    }
+    at = next;
+  }
 }
 
 /**
@@ -2207,13 +2245,39 @@ function caretOffsetIn(block: HTMLElement): number | null {
 }
 
 /**
+ * The content of `block` that takes no room in its text and holds no caret, in document order: a tracked deletion shown
+ * inline, a picture, a field that shows no text, a note citation. One offset in the text names every side of such
+ * content, so the side the caret is on is told by these elements (`deletedTextSideOf`, `islandsAt`).
+ */
+function islandsIn(block: HTMLElement): Element[] {
+  const pictures = new Set(livePictures(block));
+  const blankFields = new Set<Element>(liveFields(block).filter((field) => !stripBidi(fieldText(field)).length));
+  return Array.from(block.querySelectorAll(
+    `${RENDERED_TEXT_DELETION_SELECTOR}, ${NOTE_CITATION_SELECTOR}, ${EMBEDDED_OBJECT_SELECTOR}, [data-field]`,
+  )).filter((island) => island.matches(RENDERED_TEXT_DELETION_SELECTOR) || pictures.has(island) || blankFields.has(island)
+    // A deleted citation is part of its deletion.
+    || (island.matches(NOTE_CITATION_SELECTOR) && !island.parentElement?.closest(RENDERED_TEXT_DELETION_SELECTOR)));
+}
+
+/**
  * Which side of content that takes no room in the content offsets the text the user typed sits on, for an insertion of
  * `length` characters at content offset `start` of the block's current text: a rendered tracked deletion (issue #1290),
- * a picture or a field that counts no text (issue #1898), each of which the session's `deletedTextSide` places beside.
+ * a picture or a field that counts no text (issue #1898), a note citation (issue #1940), each of which the session's
+ * `deletedTextSide` places beside.
  * The offset alone names both sides of such content, and the commit runs on blur, when the caret is gone; where the
  * typed characters landed in the DOM still says. Undefined when none touches the insertion, or one touches each side.
  */
 function deletedTextSideOf(block: HTMLElement, start: number, length: number): "before" | "after" | undefined {
+  // A note citation shows its number, and the session passes one only as the first thing at an offset: it decides only
+  // where nothing else that takes no room touches the typed text (issue #1940).
+  const islands = islandsIn(block);
+  const citations = islands.filter((island) => island.matches(NOTE_CITATION_SELECTOR));
+  return sideOf(block, islands.filter((island) => !citations.includes(island)), start, length)
+    ?? sideOf(block, citations, start, length);
+}
+
+/** The side `deletedTextSideOf` reads from the content `noRoom`. */
+function sideOf(block: HTMLElement, noRoom: Element[], start: number, length: number): "before" | "after" | undefined {
   let before = false;
   let after = false;
   // Content at the typed text's edge decides. Failing that, whitespace may separate the content from the typed text: an
@@ -2223,11 +2287,6 @@ function deletedTextSideOf(block: HTMLElement, start: number, length: number): "
   let atEdgeAfter = false;
   const text = blockContentText(block);
   const blank = (from: number, to: number) => from <= to && trimSpaces(text.slice(from, to)).length === 0;
-  const noRoom = [
-    ...Array.from(block.querySelectorAll(RENDERED_TEXT_DELETION_SELECTOR)),
-    ...livePictures(block),
-    ...liveFields(block).filter((field) => !stripBidi(fieldText(field)).length),
-  ];
   for (const node of noRoom) {
     const parent = node.parentNode;
     if (!parent) continue;
@@ -2604,33 +2663,38 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
   sel.addRange(range);
 }
 
-/** Whether the collapsed caret in `block` is right before a tracked deletion shown inline, with no text between. */
-function caretBeforeDeletion(block: HTMLElement): boolean {
+/** What Enter just before it moves into the new paragraph with the text after it, and what the caret goes before at the
+ *  start of a block that starts with it (`placeCaretAtStart`): a tracked deletion shown inline, a note citation. */
+const LEADING_ISLAND_SELECTOR = `${RENDERED_TEXT_DELETION_SELECTOR}, ${NOTE_CITATION_SELECTOR}`;
+
+/** Whether the collapsed caret in `block` is right before a tracked deletion shown inline or a note citation, with no
+ *  text between. */
+function caretBeforeIsland(block: HTMLElement): boolean {
   const selection = block.ownerDocument.defaultView?.getSelection();
   if (!selection?.isCollapsed || !selection.rangeCount) return false;
   const { startContainer: node, startOffset: offset } = selection.getRangeAt(0);
   if (!block.contains(node) || (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset)))) return false;
   const next = nodeAfter(block, node, offset);
-  return !!(next?.nodeType === 1 ? next as Element : next?.parentElement)?.closest(RENDERED_TEXT_DELETION_SELECTOR);
+  return !!(next?.nodeType === 1 ? next as Element : next?.parentElement)?.closest(LEADING_ISLAND_SELECTOR);
 }
 
 /**
- * Place the caret at the start of `block`'s text before the tracked deletion it starts with, as Word does after Enter
- * just before the deletion (issue #1926): offset 0 alone does not tell that side from the other, and in a block whose
- * text is all deleted it named the block's end. A list item's number stays before it. Where something that takes no
- * place in the text comes first (a picture, a field that shows nothing), or the deletion is inside an insertion, whose
- * start the session cannot put text before, the caret goes to offset 0 as before.
+ * Place the caret at the start of `block`'s text before the tracked deletion or the note citation it starts with, as
+ * Word does after Enter just before it (issues #1926, #1940): offset 0 alone does not tell that side from the other, and
+ * in a block whose text is all deleted it named the block's end. A list item's number stays before it. Where something
+ * that takes no place in the text comes first (a picture, a field that shows nothing), or the deletion or citation is
+ * inside an insertion, whose start the session cannot put text before, the caret goes to offset 0 as before.
  */
 function placeCaretAtStart(block: HTMLElement): void {
-  const deletion = block.querySelector(RENDERED_TEXT_DELETION_SELECTOR);
-  const parent = deletion?.parentNode;
+  const island = block.querySelector(LEADING_ISLAND_SELECTOR);
+  const parent = island?.parentNode;
   const selection = block.ownerDocument.defaultView?.getSelection();
-  const before = (other: Element) => !!(other.compareDocumentPosition(deletion!) & Node.DOCUMENT_POSITION_FOLLOWING);
-  if (!deletion || !parent || !selection || !block.isConnected || deletion.closest("ins")
-    || contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, deletion)) !== 0
+  const before = (other: Element) => !!(other.compareDocumentPosition(island!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (!island || !parent || !selection || !block.isConnected || island.closest("ins")
+    || contentOffsetOf(block, parent, Array.prototype.indexOf.call(parent.childNodes, island)) !== 0
     || livePictures(block).some(before) || liveFields(block).some(before)) return placeCaretAtOffset(block, 0);
   block.focus();
-  if (!holdCaretBeforeIsland(block, selection, parent, Array.prototype.indexOf.call(parent.childNodes, deletion)))
+  if (!holdCaretBeforeIsland(block, selection, parent, Array.prototype.indexOf.call(parent.childNodes, island)))
     placeCaretAtOffset(block, 0);
 }
 
@@ -2680,34 +2744,34 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
   return range;
 }
 
-/** The pictures of `block` at the collapsed `caret`'s offset, and how many of them stand before it. A picture takes no
- *  place in the text, so that offset alone does not tell which side of one the caret is on. The offsets are the
- *  session's: the spaces the page shows before the text that the session does not hold (`trimBounds`) are left out. */
-function picturesAt(block: HTMLElement, caret: Range): { here: Element[]; before: number } {
+/** The islands of `block` (`islandsIn`: shown deletions, pictures, fields that show no text, note citations) at the
+ *  collapsed `caret`'s offset, and how many of them stand before it. They take no place in the text, so that offset
+ *  alone does not tell which side of one the caret is on. The offsets are the session's: the spaces the page shows
+ *  before the text that the session does not hold (`trimBounds`) are left out. */
+function islandsAt(block: HTMLElement, caret: Range): { here: Element[]; before: number } {
   const { leading } = trimBounds(block);
   const unpadded = (offset: number) => Math.max(0, offset - leading);
   const at = unpadded(contentOffsetOf(block, caret.startContainer, caret.startOffset));
-  const here = livePictures(block).filter((picture) => unpadded(elementOffset(block, picture)) === at);
-  return { here, before: here.filter((picture) => caret.comparePoint(picture, 0) < 0).length };
+  const here = islandsIn(block).filter((island) => unpadded(elementOffset(block, island)) === at);
+  return { here, before: here.filter((island) => caret.comparePoint(island, 0) < 0).length };
 }
 
-/** How many of `block`'s pictures at the collapsed `caret`'s offset stand before it (`picturesAt`). */
-function picturesBefore(block: HTMLElement, caret: Range): number {
-  return picturesAt(block, caret).before;
+/** How many of `block`'s islands at the collapsed `caret`'s offset stand before it (`islandsAt`). */
+function islandsBefore(block: HTMLElement, caret: Range): number {
+  return islandsAt(block, caret).before;
 }
 
-/** Put the collapsed caret of `block` at content offset `at`; given `pictures` (`picturesBefore`), with that many of the
- *  pictures there before it. The offset names every side of the pictures at it, and offset 0 lands after a picture the
- *  paragraph starts with: a caret that lands with another count moves just after the last of its pictures, or before
- *  the first when it had none. One that lands right stays, so nothing else at the offset, such as a shown deletion, is
- *  crossed. */
-function placeCaretPast(block: HTMLElement, at: number, pictures?: number): void {
+/** Put the collapsed caret of `block` at content offset `at`; given `islands` (`islandsBefore`), with that many of the
+ *  islands there before it. The offset names every side of the islands at it, and offset 0 lands after a picture the
+ *  paragraph starts with: a caret that lands with another count moves just after the last of its islands, or before
+ *  the first when it had none. One that lands right stays, so nothing else at the offset is crossed. */
+function placeCaretPast(block: HTMLElement, at: number, islands?: number): void {
   selectRange(block, at, 0);
   const selection = block.ownerDocument.defaultView?.getSelection();
-  if (pictures === undefined || !selection?.rangeCount) return;
-  const { here, before } = picturesAt(block, selection.getRangeAt(0));
-  const picture = before === pictures ? undefined : pictures ? here[pictures - 1] : here[0];
-  if (picture) selection.collapse(picture.parentNode!, Array.prototype.indexOf.call(picture.parentNode!.childNodes, picture) + (pictures ? 1 : 0));
+  if (islands === undefined || !selection?.rangeCount) return;
+  const { here, before } = islandsAt(block, selection.getRangeAt(0));
+  const island = before === islands ? undefined : islands ? here[islands - 1] : here[0];
+  if (island) selection.collapse(island.parentNode!, Array.prototype.indexOf.call(island.parentNode!.childNodes, island) + (islands ? 1 : 0));
 }
 
 /** Restore a content-text selection spanning [start, start+length) within `el` (skips markers). */
@@ -2939,10 +3003,10 @@ export class DocxEditor {
   private lastSelection: { unid: string; span: { start: number; length: number } } | null = null;
 
   /** Where a collapsed caret last sat in an editable block, its content offset in that block as the page showed it then
-   *  and the pictures at that offset it was after (`picturesBefore`), for the same controls: a format they apply to the
+   *  and the islands at that offset it was after (`islandsBefore`), for the same controls: a format they apply to the
    *  whole paragraph puts the caret back there (`showFormatted`), read through that block, which a commit on blur may
    *  have drawn again since. */
-  private lastCaret: { unid: string; offset: number; pictures: number; block: HTMLElement } | null = null;
+  private lastCaret: { unid: string; offset: number; islands: number; block: HTMLElement } | null = null;
 
   /**
    * Stable bookmark for a selection spanning independent editable blocks. Native controls such as
@@ -3149,7 +3213,7 @@ export class DocxEditor {
       const unid = block.getAttribute("data-anchor");
       if (unid && block.contains(range.startContainer))
         this.lastCaret = { unid, offset: contentOffsetOf(block, range.startContainer, range.startOffset),
-          pictures: picturesBefore(block, range), block };
+          islands: islandsBefore(block, range), block };
       return;
     }
     if (
@@ -4794,6 +4858,7 @@ export class DocxEditor {
     moveAcrossDirectionMarks(el, ev);
     deleteAcrossDirectionMarks(el, ev);
     moveAcrossTab(el, ev);
+    moveToLineEnd(el, ev);
     // Common formatting / history shortcuts.
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
       const k = ev.key.toLowerCase();
@@ -5024,9 +5089,9 @@ export class DocxEditor {
   private splitAtCaret(el: HTMLElement): void {
     if (this.refusesText(el)) return;
     const rawOffset = caretOffsetIn(el);
-    // The session moves a tracked deletion at the split into the new paragraph, whichever side of it the caret was on:
-    // the caret goes back to that side (issue #1926).
-    const beforeDeletion = caretBeforeDeletion(el);
+    // The session moves a tracked deletion or a note citation at the split into the new paragraph, whichever side of it
+    // the caret was on: the caret goes back to that side (issues #1926, #1940).
+    const beforeIsland = caretBeforeIsland(el);
     const unid = el.getAttribute("data-anchor");
     if (rawOffset == null || !unid) return;
     let fullId = this.anchorIdOf(el);
@@ -5055,7 +5120,7 @@ export class DocxEditor {
       const band = this.region?.bandOf(el);
       this.refreshAfter(el, idx + 1, false);
       const created = band ? band.querySelector<HTMLElement>(`[data-hf-anchor="${second.id}"]`) : this.activeBlock;
-      if (created && beforeDeletion) placeCaretAtStart(created);
+      if (created && beforeIsland) placeCaretAtStart(created);
       else if (created && band) placeCaretAtOffset(created, 0);
       this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
       return;
@@ -5080,7 +5145,7 @@ export class DocxEditor {
     this.wireBlock(firstEl);
     this.wireBlock(secondEl);
     if (inBand) this.region!.afterStoryEdit(secondEl);
-    if (beforeDeletion) placeCaretAtStart(secondEl);
+    if (beforeIsland) placeCaretAtStart(secondEl);
     else placeCaretAtOffset(secondEl, 0);
     this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
   }
@@ -5475,15 +5540,16 @@ export class DocxEditor {
       // break or inline formatting.
       const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
       const typed = trimSpaces(next) + (keepsTrailingSpace(el) ? " " : "");
-      // The side of a shown deletion the text was typed on. A whole-paragraph rewrite would put
-      // it after the deletion whichever side that was, so plain text goes in as a span insertion
-      // on its own side; a line break or inline formatting still needs the rewrite.
+      // The side of a shown deletion, or of other content that holds no caret (`islandsIn`), the
+      // text was typed on. A whole-paragraph rewrite would put it after the deletion whichever side
+      // that was, so plain text goes in as a span insertion on its own side; a line break or inline
+      // formatting still needs the rewrite.
       const typedText = typed.replace(TRAILING_SPACES, "");
       const side = deletedTextSideOf(el, next.indexOf(typedText), typedText.length);
-      const besideShownDeletion = side !== undefined && holdsOnlyPlainText(el);
+      const besideIsland = side !== undefined && holdsOnlyPlainText(el);
       // Line breaks alone go in as a span insertion too: as markdown, a paragraph's only break is lost.
       const breaksOnly = /^\n+$/.test(typedText);
-      if (!pictured && !besideShownDeletion && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
+      if (!pictured && !besideIsland && !breaksOnly && (tracked || !el.querySelector(RENDERED_TEXT_DELETION_SELECTOR))) {
         // So are the breaks the text ends with (issue #1928): they go in after the rest, in the same undo step.
         const breaks = typedText.slice(trimTrailing(typedText, "\n").length);
         const bridge = this.exports.DocxSessionBridge;
@@ -6282,7 +6348,8 @@ export class DocxEditor {
     // The block left commits as it loses the focus, which can draw the page again.
     target.focus({ preventScroll: true });
     const now = target.isConnected ? target : this.editableList().find((block) => block.getAttribute("data-anchor") === unid);
-    // At offset 0 the caret goes before a tracked deletion the text starts with, as at the start of the line.
+    // At offset 0 the caret goes before a tracked deletion or a note citation the text starts with, as at the start of
+    // the line.
     if (now) offset === 0 ? placeCaretAtStart(now) : placeCaretAtOffset(now, offset);
     return true;
   }
@@ -6793,17 +6860,17 @@ export class DocxEditor {
     const kept = !span && live === null && this.lastCaret?.unid === unid ? this.lastCaret : null;
     // Past the spaces the page shows before the text that the session does not hold (`trimBounds`), but not clamped at
     // the text's end as an offset sent to the session is: every space the paragraph ends with may be its own, and the
-    // redraw puts an offset past its end at its end. Then past the pictures at that offset the caret was after.
+    // redraw puts an offset past its end at its end. Then past the islands at that offset the caret was after.
     const unpadded = (from: HTMLElement, offset: number) => Math.max(0, offset - trimBounds(from).leading);
     const caret = live !== null ? unpadded(block, live) : kept ? unpadded(kept.block, kept.offset) : null;
     const selection = block.ownerDocument.defaultView?.getSelection();
-    const pictures = live !== null && selection?.rangeCount ? picturesBefore(block, selection.getRangeAt(0)) : kept?.pictures ?? 0;
+    const islands = live !== null && selection?.rangeCount ? islandsBefore(block, selection.getRangeAt(0)) : kept?.islands ?? 0;
     let fresh: HTMLElement | null;
     if (this.affectsList(res) || force) {
       this.refreshAfter(block, this.blockIndex(block), false, remount);
       fresh = this.activeBlock;
-      if (fresh && caret !== null) placeCaretPast(fresh, caret, pictures);
-    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret, true, pictures);
+      if (fresh && caret !== null) placeCaretPast(fresh, caret, islands);
+    } else fresh = this.swapBlock(block, unid, res.modified?.[0], true, caret, true, islands);
     if (fresh && span) selectRange(fresh, span.start, span.length);
     else if (caret === null) fresh?.focus();
   }
@@ -8324,11 +8391,11 @@ export class DocxEditor {
   }
 
   /** Re-render one block from the live session by EditResult ref, swapping it in place; with `caret`, a caret offset in
-   *  its text (past the first `pictures` of the pictures there, `placeCaretPast`), the caret goes there before the host
+   *  its text (past the first `islands` of the islands there, `placeCaretPast`), the caret goes there before the host
    *  hears of the edit, so a host that moves the focus keeps it. Without `announce`, the host does not hear of it here:
    *  the edit is a flush the command announces itself (`syncBlock`). */
   private swapBlock(oldEl: HTMLElement, oldUnid: string, ref?: AnchorRef, focus = true, caret: number | null = null,
-    announce = true, pictures?: number): HTMLElement | null {
+    announce = true, islands?: number): HTMLElement | null {
     const inBand = this.isBandBlock(oldEl);
     const anchorId = ref?.id ?? this.anchorIdOf(oldEl);
     const newUnid = ref?.unid ?? oldUnid;
@@ -8337,7 +8404,7 @@ export class DocxEditor {
     if (fresh && this.remountSplitParagraph(oldEl, fresh, focus ? oldEl : null)) {
       // Unfocused, the block is still the one edited (`replaceAll` follows it), not the one the caret was in.
       if (!focus) this.activeBlock = this.editableList().find((block) => block.getAttribute("data-anchor") === newUnid) ?? null;
-      if (caret !== null && this.activeBlock) placeCaretPast(this.activeBlock, caret, pictures);
+      if (caret !== null && this.activeBlock) placeCaretPast(this.activeBlock, caret, islands);
       if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
       return this.activeBlock;
     }
@@ -8355,7 +8422,7 @@ export class DocxEditor {
     // The throwaway render numbers citation markers from 1 — repair in place.
     this.maybeRenumberNotes(fresh);
     if (inBand) this.region!.afterStoryEdit(fresh);
-    if (caret !== null) placeCaretPast(fresh, caret, pictures);
+    if (caret !== null) placeCaretPast(fresh, caret, islands);
     if (announce) this.options.onEdit?.({ anchorId, unid: newUnid });
     return fresh;
   }

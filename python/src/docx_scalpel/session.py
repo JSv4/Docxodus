@@ -1673,7 +1673,8 @@ class DocxSession:
 
         ``deleted_text_side`` places a zero-length insertion immediately before or after
         content at the offset that takes no room in the offsets (tracked deleted text, a
-        picture, a field that counts no text); omit it for the default placement. A
+        picture, a field that counts no text, or a note citation alone at the offset); omit
+        it for the default placement. A
         ``w:tab`` takes one offset, ``"\\t"``: a span covering it removes it, and a
         ``"\\t"`` in ``replace`` is written as a ``w:tab``. Returns an ordinary edit
         result; use execute_batch for a package-hashed receipt.

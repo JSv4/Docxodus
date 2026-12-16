@@ -1221,7 +1221,7 @@ public static partial class DocxSessionBridge
     /// id + Span coordinates) instead of every occurrence of its text. <paramref name="deletedTextSide"/>
     /// ("before" | "after"; empty or omitted for the engine's own placement) puts a zero-length
     /// insertion beside content that takes no room in the offsets (tracked deleted text, a picture,
-    /// a field that counts no text) on the side the caret was on.
+    /// a field that counts no text, a note citation alone at the offset) on the side the caret was on.
     /// </summary>
     [JSExport]
     public static string ReplaceTextAtSpan(
