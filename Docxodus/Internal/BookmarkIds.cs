@@ -114,6 +114,11 @@ internal static class BookmarkIds
         return changed;
     }
 
+    /// <summary>Match ends before normalization moves markers or changes their revision side. Two
+    /// drafts can use the same numeric id for different names, even in the same paragraph.</summary>
+    internal static Dictionary<XElement, XElement> PairedStarts(XElement root) =>
+        Pair(root).Where(b => b.Start != null && b.End != null).ToDictionary(b => b.End!, b => b.Start!);
+
     /// <summary>The bookmarks under <paramref name="root"/> in document order of their first marker; a start
     /// without an end, or an end without a start, is a bookmark of its own.</summary>
     private static List<Bookmark> Pair(XElement root)
