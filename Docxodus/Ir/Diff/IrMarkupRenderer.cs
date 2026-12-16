@@ -5505,6 +5505,8 @@ internal static partial class IrMarkupRenderer
                 var markers = sources.SelectMany(p => p.Descendants().Where(e => OwnMarker(e, p))).ToList();
                 whole = markers.Where(e => e.Name == W.bookmarkStart).Select(e => (string?)e.Attribute(W.id))
                     .Intersect(markers.Where(e => e.Name == W.bookmarkEnd).Select(e => (string?)e.Attribute(W.id))).ToHashSet();
+                if (whole.Count == 0)
+                    continue;
             }
             for (int i = 0; i < targets.Count; i++)
             {
@@ -5519,8 +5521,13 @@ internal static partial class IrMarkupRenderer
                     state.ReviewerBookmarkNamesById[reviewer.Reviewer] = startNames;
                 }
                 state.AuthorOverride = reviewer.Author ?? savedAuthor;
-                var physical = reviewerParagraph.Annotation<IrSourceContent>() is null ? null : targets[i].Annotation<CopyBoundaries>();
-                var widths = physical is null ? null : reviewerParagraph.Annotation<IrSourceContent>()!.PlacementWidths();
+                var content = reviewerParagraph.Annotation<IrSourceContent>();
+                var physical = content is null ? null : targets[i].Annotation<CopyBoundaries>();
+                // Compare copies the revised paragraph. Bind it to the original's positions so a bookmark
+                // immediately before or after a tab stays on that side when the deletion is rejected.
+                if (kind == RevKind.Del && content is not null && content.Entries.Any(e => e.Source.Name != W.t))
+                    physical = CopyBoundaries.BindOriginalView(reviewerParagraph, targets[i], content);
+                var widths = physical is null ? null : content!.PlacementWidths();
                 int offset = 0;
                 foreach (var child in reviewerParagraph.Descendants())
                 {

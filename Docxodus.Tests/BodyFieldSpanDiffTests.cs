@@ -841,6 +841,21 @@ public class BodyFieldSpanDiffTests
         Assert.Equal(0, open);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Compare_OriginalOnlyBookmarkBesideTab_RejectRestoresItsSideOfTheTab(bool after)
+    {
+        var original = MarkerDoc(after
+            ? Para(R("Alpha"), Tab, BookmarkStart("bk"), R("beta"), BookmarkEnd)
+            : Para(BookmarkStart("bk"), R("Alpha"), BookmarkEnd, Tab, R("beta")));
+        var revised = MarkerDoc(Para(R("Alpha"), Tab, R("beta")));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertShapesSurviveRoundTrip(original, revised, redline, "original bookmark beside tab", markers: true);
+    }
+
     [Fact]
     public void Compare_FieldSeparatorAndResultInOneRun_KeepBothResults()
     {
