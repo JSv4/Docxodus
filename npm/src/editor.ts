@@ -3011,8 +3011,10 @@ export class DocxEditor {
   /** The column a run of ArrowUp/ArrowDown steps keeps (issue #1940): the caret's x where the run began, the point the last
    *  step left the caret at, and that point's x then (`left`), so a caret moved since, or a page laid out anew (a zoom, a
    *  resize), starts a new run (`verticalColumn`). `node` is null just after a step the browser takes itself, between the
-   *  lines of one paragraph, until the point it lands at is read (`followVerticalGoal`, or the next step). */
-  private verticalGoal: { x: number; node: Node | null; offset: number; left: number } | null = null;
+   *  lines of one paragraph, until the point it lands at is read (`followVerticalGoal`, or the next step). Keep the
+   *  key event until then because a host can still cancel the step as the event bubbles. */
+  private verticalGoal: { x: number; node: Node; offset: number; left: number }
+    | { x: number; node: null; key: KeyboardEvent } | null = null;
 
   /**
    * Stable bookmark for a selection spanning independent editable blocks. Native controls such as
@@ -4872,7 +4874,7 @@ export class DocxEditor {
       && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.isComposing;
     if (!vertical) this.verticalGoal = null;
     if (this.crossBlockKey(el, ev) || this.moveCaretAcrossBlocks(el, ev)) return;
-    if (vertical) this.keepColumnThroughBrowserStep(el);
+    if (vertical) this.keepColumnThroughBrowserStep(el, ev);
     moveAcrossDirectionMarks(el, ev);
     deleteAcrossDirectionMarks(el, ev);
     moveAcrossTab(el, ev);
@@ -6386,18 +6388,18 @@ export class DocxEditor {
     const here = caretRect(from)?.left;
     const goal = this.verticalGoal;
     if (!goal || here === undefined) return here;
-    if (goal.node === null) return goal.x;    // the browser's own step, just taken, is where the run left the caret
+    if (goal.node === null) return goal.key.defaultPrevented ? here : goal.x;
     return goal.node === from.node && goal.offset === from.offset && Math.abs(here - goal.left) < 1 ? goal.x : here;
   }
 
   /** Keep the run's column through a vertical step the browser takes itself, between the lines of one paragraph (issue
    *  #1940): the browser keeps a column only within the paragraph, so a short line there would narrow the run. Where the
    *  step lands is read when the selection changes (`followVerticalGoal`). */
-  private keepColumnThroughBrowserStep(el: HTMLElement): void {
+  private keepColumnThroughBrowserStep(el: HTMLElement, key: KeyboardEvent): void {
     const sel = el.ownerDocument.defaultView?.getSelection();
     const x = sel?.isCollapsed && sel.focusNode && el.contains(sel.focusNode)
       ? this.verticalColumn({ node: sel.focusNode, offset: sel.focusOffset }) : undefined;
-    this.verticalGoal = x === undefined ? null : { x, node: null, offset: 0, left: Number.NaN };
+    this.verticalGoal = x === undefined ? null : { x, node: null, key };
   }
 
   /** On a selection change: a run of vertical steps keeps its column only while the caret stays where the last step left
@@ -6409,7 +6411,7 @@ export class DocxEditor {
     if (!sel.isCollapsed || !node || !this.editableBlockOf(node)) {
       this.verticalGoal = null;
     } else if (goal.node === null) {
-      const left = caretRect({ node, offset: sel.focusOffset })?.left;
+      const left = goal.key.defaultPrevented ? undefined : caretRect({ node, offset: sel.focusOffset })?.left;
       this.verticalGoal = left === undefined ? null : { x: goal.x, node, offset: sel.focusOffset, left };
     } else if (goal.node !== node || goal.offset !== sel.focusOffset) {
       this.verticalGoal = null;

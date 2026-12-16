@@ -213,6 +213,32 @@ for (const key of ['ArrowDown', 'ArrowUp'] as const) {
   });
 }
 
+test('a host moving the caret after cancelling ArrowDown starts a new column', async ({ page }) => {
+  await open(page, `<w:p>${run(long)}<w:r><w:br/></w:r>${run('ab')}</w:p>` + p(long));
+  await caretIn(page, 0, column);
+  const start = await caretAt(page);
+  // The host sees the key after the editor has prepared for a native step within the paragraph.
+  await page.evaluate(() => window.addEventListener('keydown', e => e.preventDefault(), { once: true }));
+  await page.keyboard.press('ArrowDown');
+  await tick(page);
+  expect(await caretAt(page)).toEqual(start);
+  await page.evaluate(() => {
+    const walker = document.createTreeWalker((window as any).blocks()[0], NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (walker.currentNode.textContent === 'ab') return window.getSelection()!.collapse(walker.currentNode, 1);
+    }
+    throw new Error('Missing second line');
+  });
+  await tick(page);
+  const moved = await caretAt(page);
+  expect(moved.x).toBeLessThan(start.x - 50);
+  await page.keyboard.press('ArrowDown');
+  await tick(page);
+  const end = await caretAt(page);
+  expect(end.block).toBe(1);
+  expect(Math.abs(end.x - moved.x)).toBeLessThanOrEqual(8);
+});
+
 test('a host moving the caret after the browser\'s own step starts a new column', async ({ page }) => {
   // The point the browser's step lands at becomes the run's place; a selection the host makes after it ends the run.
   await open(page, p(long) + `<w:p>${run(long)}<w:r><w:br/></w:r>${run('ab')}</w:p>` + p(long));

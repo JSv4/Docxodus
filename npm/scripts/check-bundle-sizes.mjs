@@ -283,7 +283,7 @@ const budgetsKiB = {
   // The caret kept on its side of content that holds no caret (a tracked deletion, a note citation) and End past a tab
   // (#1940) add 249/280/273 gzip bytes over that: 178.713/178.710/157.570 KiB. Raised the same way.
   // Arrow navigation, caret restoration on undo and a drag handle clear of tracked and plain list
-  // markers (#1940) bring embed/IIFE/editor to 179.301/179.299/158.190 KiB. Round up to the next
+  // markers (#1940) bring embed/IIFE/editor to 179.306/179.304/158.195 KiB. Round up to the next
   // 0.1 KiB with at least 0.05 KiB to spare.
   'embed.bundle.js': 179.4,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
