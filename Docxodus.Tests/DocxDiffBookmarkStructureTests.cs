@@ -366,6 +366,192 @@ public class DocxDiffBookmarkStructureTests
         Assert.Equal("Delivery of the widgets", BookmarkedText(RevisionProcessor.RejectRevisions(redline), "_RefClause").Bookmarked);
     }
 
+    /// <summary>A contents entry linking to each heading, then the headings, each bookmarked with its name; the
+    /// second heading's run carries <paramref name="secondRunProperties"/> and reads <paramref name="secondHeading"/>.</summary>
+    private static WmlDocument ContentsDoc(string[] names, string secondHeading = "Term of the agreement", string secondRunProperties = "")
+    {
+        string[] headings = { "Scope of the services", secondHeading };
+        var body = new System.Text.StringBuilder();
+        for (int i = 0; i < names.Length; i++)
+            body.Append($"<w:p><w:hyperlink w:anchor=\"{names[i]}\" w:history=\"1\"><w:r><w:t xml:space=\"preserve\">{headings[i]} </w:t></w:r>")
+                .Append("<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>")
+                .Append($"<w:r><w:instrText xml:space=\"preserve\"> PAGEREF {names[i]} \\h </w:instrText></w:r>")
+                .Append("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:hyperlink></w:p>");
+        for (int i = 0; i < names.Length; i++)
+            body.Append($"<w:p><w:bookmarkStart w:id=\"{i + 1}\" w:name=\"{names[i]}\"/><w:r>{(i == 1 ? $"<w:rPr>{secondRunProperties}</w:rPr>" : "")}")
+                .Append($"<w:t>{(i == 1 ? secondHeading : headings[i])}</w:t></w:r><w:bookmarkEnd w:id=\"{i + 1}\"/></w:p>")
+                .Append($"<w:p><w:r><w:t>Body of section {i + 1}.</w:t></w:r></w:p>");
+        return Ir.IrTestDocuments.FromBodyXml(body.ToString());
+    }
+
+    [Theory]
+    [InlineData("heading unchanged")]
+    [InlineData("heading reformatted")]
+    [InlineData("heading edited in place")] // the edited heading's markers come from both copies; the first heading's from the carry
+    public void Compare_ContentsRebuiltWithNewBookmarkNames_RejectRestoresTheOriginals(string headingEdit)
+    {
+        // Issue #1953: Word renames a heading's _Toc bookmark each time it rebuilds the table of contents. The heading was
+        // equal (bookmarks take no room in the text), so only the revised copy went into the redline and its original
+        // bookmark was lost: the deleted copy of the contents, and Reject All, pointed at bookmarks the document no longer
+        // had. The original's bookmark now goes back into the heading as a deletion.
+        var original = ContentsDoc(new[] { "_Toc100", "_Toc101" });
+        var revised = ContentsDoc(new[] { "_Toc200", "_Toc201" },
+            headingEdit == "heading edited in place" ? "Term of this agreement" : "Term of the agreement",
+            headingEdit == "heading reformatted" ? "<w:b/>" : "");
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        Assert.Equal(Projection(revised), Projection(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Equal(Projection(original), Projection(RevisionProcessor.RejectRevisions(redline)));
+        // The redline as stored names each bookmark once and has every bookmark its links name.
+        var names = BookmarkMarkers(redline).Names;
+        Assert.Equal(names.Count, names.Distinct().Count());
+        Assert.DoesNotContain("dangling", Projection(redline));
+    }
+
+    /// <summary>For each of the redline and its two resolutions: every bookmark start has its end, every end its start,
+    /// and no name is declared twice, in the body and its notes.</summary>
+    private static void AssertBookmarksWhole(WmlDocument redline)
+    {
+        foreach (var doc in new[] { redline, RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline) })
+        {
+            using var ms = new MemoryStream(doc.DocumentByteArray);
+            using var w = WordprocessingDocument.Open(ms, false);
+            var parts = new OpenXmlPart?[] { w.MainDocumentPart, w.MainDocumentPart?.FootnotesPart }.OfType<OpenXmlPart>();
+            var names = new List<string>();
+            foreach (var part in parts)
+            {
+                var root = part.RootElement!;
+                var starts = root.Descendants<BookmarkStart>().Select(b => b.Id?.Value).ToList();
+                var ends = root.Descendants<BookmarkEnd>().Select(b => b.Id?.Value).ToList();
+                Assert.Equal(starts.OrderBy(i => i), ends.OrderBy(i => i));
+                names.AddRange(root.Descendants<BookmarkStart>().Select(b => b.Name?.Value ?? ""));
+            }
+            Assert.Equal(names.Count, names.Distinct().Count());
+        }
+    }
+
+    [Fact]
+    public void Compare_OriginalBookmarkIdReusedByUnchangedBookmark_RejectRestoresBothRanges()
+    {
+        static WmlDocument Doc(int shared, string other, int id) => Ir.IrTestDocuments.FromBodyXml(
+            $"<w:p><w:bookmarkStart w:id='{shared}' w:name='Shared'/><w:r><w:t>Alpha</w:t></w:r><w:bookmarkEnd w:id='{shared}'/>" +
+            $"<w:bookmarkStart w:id='{id}' w:name='{other}'/><w:r><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id='{id}'/></w:p>");
+
+        var redline = DocxCompare.Compare(Doc(1, "Old", 2), Doc(2, "New", 3));
+
+        AssertBookmarksWhole(redline);
+        var rejected = RevisionProcessor.RejectRevisions(redline);
+        Assert.Equal("Alpha", BookmarkedText(rejected, "Shared").Bookmarked);
+        Assert.Equal("Beta", BookmarkedText(rejected, "Old").Bookmarked);
+        Assert.Equal("Alpha", BookmarkedText(RevisionProcessor.AcceptRevisions(redline), "Shared").Bookmarked);
+    }
+
+    [Fact]
+    public void Compare_BookmarksRenamedAcrossEachOther_KeepEachTheirOwnRange()
+    {
+        // Control for #1953: the original bookmarks "Alpha beta" and the revised document "beta gamma", under the same id.
+        // The carried bookmark and the revised one cross; each keeps its own range in its own view.
+        static WmlDocument Doc(bool original) => Ir.IrTestDocuments.FromBodyXml(
+            "<w:p>" + (original ? "<w:bookmarkStart w:id=\"1\" w:name=\"Old\"/>" : "") + "<w:r><w:t xml:space=\"preserve\">Alpha </w:t></w:r>" +
+            (original ? "" : "<w:bookmarkStart w:id=\"1\" w:name=\"New\"/>") + "<w:r><w:t>beta</w:t></w:r>" +
+            (original ? "<w:bookmarkEnd w:id=\"1\"/>" : "") + "<w:r><w:t xml:space=\"preserve\"> gamma</w:t></w:r>" +
+            (original ? "" : "<w:bookmarkEnd w:id=\"1\"/>") + "</w:p><w:p><w:r><w:t>Another paragraph.</w:t></w:r></w:p>");
+
+        var redline = DocxCompare.Compare(Doc(true), Doc(false));
+
+        AssertBookmarksWhole(redline);
+        Assert.Equal("beta gamma", BookmarkedText(RevisionProcessor.AcceptRevisions(redline), "New").Bookmarked);
+        Assert.Equal("Alpha beta", BookmarkedText(RevisionProcessor.RejectRevisions(redline), "Old").Bookmarked);
+    }
+
+    [Fact]
+    public void Compare_BookmarkInATextBoxRenamed_IsCarriedOnce()
+    {
+        // A review finding on the fix for #1953: the carry walked a paragraph's descendants, so a bookmark in a text box
+        // in an unchanged paragraph was carried into the paragraph and into the text box's own paragraph too.
+        static WmlDocument Doc(string box, string after) => Ir.IrTestDocuments.FromBodyXmlWithDrawingNamespaces(
+            "<w:p><w:r><w:t xml:space=\"preserve\">Host text </w:t></w:r><w:r><w:pict><v:shape style=\"width:100pt;height:40pt\"><v:textbox><w:txbxContent>" +
+            $"<w:p><w:bookmarkStart w:id=\"5\" w:name=\"{box}\"/><w:r><w:t>Box text</w:t></w:r><w:bookmarkEnd w:id=\"5\"/></w:p>" +
+            "</w:txbxContent></v:textbox></v:shape></w:pict></w:r><w:r><w:t xml:space=\"preserve\">after </w:t></w:r>" +
+            $"<w:bookmarkStart w:id=\"6\" w:name=\"{after}\"/><w:r><w:t>word</w:t></w:r><w:bookmarkEnd w:id=\"6\"/></w:p>" +
+            "<w:p><w:r><w:t>Another paragraph.</w:t></w:r></w:p>");
+
+        var redline = DocxCompare.Compare(Doc("OldBox", "OldAfter"), Doc("NewBox", "NewAfter"));
+
+        AssertBookmarksWhole(redline);
+        // A bookmark after the text box goes back where it was: a review finding on the fix's first rework placed it as
+        // many characters early as the text box holds.
+        Assert.Equal("word", BookmarkedText(RevisionProcessor.RejectRevisions(redline), "OldAfter").Bookmarked);
+    }
+
+    [Fact]
+    public void Compare_BookmarkAroundATableRenamed_IsNotCarriedHalf()
+    {
+        // A review finding on the fix for #1953: a bookmark opening before a table and closing in its cell had only its
+        // end carried, under the original's id, which the revised bookmark also had, and the id pass then paired each start
+        // with the other's end: the revised bookmark was left unclosed after Accept All.
+        static WmlDocument Doc(string name) => Ir.IrTestDocuments.FromBodyXml(
+            $"<w:bookmarkStart w:id=\"1\" w:name=\"{name}\"/><w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>" +
+            "<w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>" +
+            "<w:p><w:r><w:t>Cell text.</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>After the table.</w:t></w:r></w:p>");
+        var revised = Doc("New");
+
+        var redline = DocxCompare.Compare(Doc("Old"), revised);
+
+        AssertBookmarksWhole(redline);
+        Assert.Equal(Projection(revised), Projection(RevisionProcessor.AcceptRevisions(redline)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Compare_KeepingTheRevisedDocumentsPendingChange_NeverMisplacesTheOriginalsBookmark(bool deletion)
+    {
+        // A review finding on the fix for #1953: with PreserveInputRevisions, the revised copy of an unchanged paragraph
+        // can hold a pending change of its own. Its two views then differ from the original's text, so a carried bookmark
+        // placed by the original's text offsets landed on the wrong words in Reject All. Such a paragraph is not carried
+        // into; where a bookmark is carried, it covers the word it marked.
+        const string pending = "w:id=\"90\" w:author=\"Earlier\" w:date=\"2020-01-01T00:00:00Z\"";
+        static string Paragraph(string lead, string name) =>
+            $"<w:p>{lead}<w:r><w:t xml:space=\"preserve\">and </w:t></w:r><w:bookmarkStart w:id=\"6\" w:name=\"{name}\"/>" +
+            "<w:r><w:t>word</w:t></w:r><w:bookmarkEnd w:id=\"6\"/><w:r><w:t xml:space=\"preserve\"> tail</w:t></w:r></w:p>";
+        var original = Ir.IrTestDocuments.FromBodyXml(Paragraph(
+            deletion ? "<w:r><w:t xml:space=\"preserve\">Lead </w:t></w:r>" : "<w:r><w:t xml:space=\"preserve\">Lead inserted </w:t></w:r>", "OldName"));
+        var revised = Ir.IrTestDocuments.FromBodyXml(Paragraph("<w:r><w:t xml:space=\"preserve\">Lead </w:t></w:r>" + (deletion
+            ? $"<w:del {pending}><w:r><w:delText xml:space=\"preserve\">gone </w:delText></w:r></w:del>"
+            : $"<w:ins {pending}><w:r><w:t xml:space=\"preserve\">inserted </w:t></w:r></w:ins>"), "NewName"));
+
+        var redline = DocxDiff.Compare(original, revised, new DocxDiffSettings { PreserveInputRevisions = true });
+
+        var rejected = RevisionProcessor.RejectRevisions(redline);
+        if (BookmarkMarkers(rejected).Names.Contains("OldName"))
+            Assert.Equal("word", BookmarkedText(rejected, "OldName").Bookmarked);
+        Assert.Equal("word", BookmarkedText(RevisionProcessor.AcceptRevisions(redline), "NewName").Bookmarked);
+        AssertBookmarksWhole(redline);
+    }
+
+    [Fact]
+    public void Compare_BookmarkNameTheRevisedDocumentUsesInANote_IsNotCarried()
+    {
+        // A review finding on the fix for #1953: only the revised body's names were checked, so a name the revised document
+        // uses in a footnote was carried into the body as well, and the redline declared it twice.
+        const string separators = "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>" +
+            "<w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>";
+        var original = Ir.IrTestDocuments.FromParts(
+            "<w:p><w:bookmarkStart w:id=\"1\" w:name=\"Shared\"/><w:r><w:t>Bookmarked words.</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>" +
+            "<w:p><w:r><w:t xml:space=\"preserve\">See the note </w:t></w:r><w:r><w:footnoteReference w:id=\"1\"/></w:r></w:p>",
+            footnotesInnerXml: separators + "<w:footnote w:id=\"1\"><w:p><w:r><w:t>The note as it was.</w:t></w:r></w:p></w:footnote>");
+        var revised = Ir.IrTestDocuments.FromParts(
+            "<w:p><w:r><w:t>Bookmarked words.</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t xml:space=\"preserve\">See the note </w:t></w:r><w:r><w:footnoteReference w:id=\"1\"/></w:r></w:p>",
+            footnotesInnerXml: separators + "<w:footnote w:id=\"1\"><w:p><w:bookmarkStart w:id=\"2\" w:name=\"Shared\"/><w:r><w:t>The note rewritten.</w:t></w:r><w:bookmarkEnd w:id=\"2\"/></w:p></w:footnote>");
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertBookmarksWhole(redline);
+    }
+
     // ---- bookmark/reference projection ----------------------------------------------------------
 
     /// <summary>
