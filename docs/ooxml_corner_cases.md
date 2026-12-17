@@ -398,6 +398,31 @@ same list compared with a copy a newer Word re-saved had two definitions that di
 list-agreement test use, drops the attribute when it is off and writes it as `1` when it is on (`1`, `true` and
 `on` are one value). Only the comparison form changes; a copied definition keeps the markup its document wrote.
 
+#### Other list markup that changes no numbers
+
+The same comparison form also leaves out markup that writers add or drop on re-save without changing a number. Each
+entry is a reading of ECMA-376 Part 1 (or, for the list type, of how Docxodus numbers lists after Word), not checked
+against Word:
+
+| Markup | Reading |
+|---|---|
+| `w:lvl/@w:tentative` | 17.9.6: a level saved but not used in the document; a consumer may redefine it without changing the content |
+| `w:lvl/@w:tplc` | 17.9.6: where an application's user interface shows the level, interpreted by the application |
+| `w:lvlJc w:val="left"` or `"start"` | the alignment a level has with no `w:lvlJc` |
+| `w:suff w:val="tab"` | the suffix a level has with no `w:suff` |
+| `w:multiLevelType` other than `singleLevel` | only a single-level list numbers differently: each item takes the first level, as `ListItemRetriever` reads it |
+
+With a reviewer's change to a list's definition now kept in `Consolidate` (#1955), any of these, written in one copy
+and not the other, would otherwise read as a change to the list: on its own it moved every item to a copy of the
+definition, and beside another reviewer's restart the two "changes" competed and the restart was lost. A
+single-level list, a centred number and a space after the number are still changes. Markup this list does not cover
+(a level's indentation or number font written differently, for example) still reads as one.
+
+Tests: `ListWrittenWithMarkupThatChangesNoNumbers_IsNoChangeToTheList`,
+`Consolidate_KeepsARestart_BesideACopyWhoseListIsWrittenOtherwise`,
+`Consolidate_KeepsARestart_BesideAReviewerWhoFirstUsesALevelTheOriginalMarkedUnused`,
+`ListWrittenToNumberOtherwise_IsAChangeToTheList`.
+
 ---
 
 ## Footnotes
