@@ -227,7 +227,7 @@ internal static class IrCompositeMarkupRenderer
                     styleIdRemap.ApplyToChildrenAddedSince(main.NumberingDefinitionsPart, numberingBeforeCopy);
                     RenumberOwnLists(main, state.ParagraphSources, r,
                         numIdMap.Where(m => ownLists.Contains(m.Key)).ToDictionary(m => m.Key, m => m.Value));
-                    listChanges.Add((r, ListsChangedInPlace(numIdMap, main.NumberingDefinitionsPart?.GetXDocument(), aligned)));
+                    listChanges.Add((r, ListsChangedInPlace(numIdMap, aligned)));
                     var commentsBeforeMerge = StyleIdRemap.ChildrenSnapshot(main.WordprocessingCommentsPart);
                     IrMarkupRenderer.MergeRightCommentDefinitions(main, wDocRev.MainDocumentPart, streamDoc, revStream);
                     styleIdRemap.ApplyToChildrenAddedSince(main.WordprocessingCommentsPart, commentsBeforeMerge);
@@ -271,22 +271,17 @@ internal static class IrCompositeMarkupRenderer
     }
 
     /// <summary>
-    /// The lists a reviewer restarted (issue #1949), each base numId with the copy of the reviewer's instance. Word's "Set
-    /// Numbering Value" restarts one list with a <c>w:lvlOverride</c> on its own <c>w:num</c>, leaving its definition and
-    /// its paragraphs as they were, so the copy of the reviewer's numbering adds the restarted instance under a fresh id
+    /// The lists a reviewer changed in place, each base numId with the copy of the reviewer's instance: a restart (issue
+    /// #1949), as Word's "Set Numbering Value" writes one with a <c>w:lvlOverride</c> on the list's own <c>w:num</c>, or a
+    /// change to the list's definition, such as its numbers turned into bullets (issue #1955). Either leaves the list's
+    /// paragraphs on the same numId, so the copy of the reviewer's numbering adds the changed instance under a fresh id
     /// (<paramref name="numIdMap"/>) and no paragraph names it. A copy counts only when the reviewer's comparison aligns
-    /// paragraphs on the same numId on both sides (<paramref name="aligned"/>: a list the reviewer added is not the
-    /// base's), and the copy shares the base list's definition: a definition the reviewer's document writes otherwise is
-    /// not moved to (issue #1955).
+    /// paragraphs on the same numId on both sides (<paramref name="aligned"/>): a list the reviewer added is not the
+    /// base's. A definition written otherwise but alike, as a newer Word re-saves one, makes no copy.
     /// </summary>
-    private static Dictionary<int, int> ListsChangedInPlace(Dictionary<int, int> numIdMap, XDocument? numbering,
-        IReadOnlyCollection<(int FromNumId, int ToNumId)>? aligned)
-    {
-        if (numIdMap.Count == 0 || aligned is null || numbering is null)
-            return new();
-        return numIdMap.Where(m => aligned.Contains((m.Key, m.Key)) && PackageMerge.ShareDefinition(numbering, m.Key, m.Value))
-            .ToDictionary(m => m.Key, m => m.Value);
-    }
+    private static Dictionary<int, int> ListsChangedInPlace(Dictionary<int, int> numIdMap,
+        IReadOnlyCollection<(int FromNumId, int ToNumId)>? aligned) =>
+        aligned is null ? new() : numIdMap.Where(m => aligned.Contains((m.Key, m.Key))).ToDictionary(m => m.Key, m => m.Value);
 
     /// <summary>The story parts whose paragraphs a consolidate renders: the body, the notes, the headers and footers.</summary>
     private static IEnumerable<OpenXmlPart> Stories(MainDocumentPart main) =>
@@ -349,13 +344,14 @@ internal static class IrCompositeMarkupRenderer
     }
 
     /// <summary>
-    /// Move the paragraphs of each list reviewers restarted (<paramref name="changes"/>, from
-    /// <see cref="ListsChangedInPlace"/>) to the restarted instance, as <c>Compare</c> does: those still on the list's
+    /// Move the paragraphs of each list reviewers changed in place (<paramref name="changes"/>, from
+    /// <see cref="ListsChangedInPlace"/>) to the changed instance, as <c>Compare</c> does: those still on the list's
     /// numId move to the copy, with a <c>w:pPrChange</c> back to the base's list credited to the reviewer where the
-    /// paragraph records no other, so Accept All shows the restart and Reject All the base's numbering. Reviewers who
-    /// restarted a list alike move it once, as the first of them; reviewers who restarted it differently leave it as the
-    /// base has it (their competing restarts are not reported as a conflict: issue #1955). A list a paragraph style in use
-    /// numbers stays too: moving only the paragraphs that name it themselves would split it.
+    /// paragraph records no other, so Accept All shows the change and Reject All the base's numbering. Reviewers who
+    /// changed a list alike move it once, as the first of them; reviewers who changed it differently leave it as the
+    /// base has it, and their competing changes are not reported as a conflict, since the merger, which records them,
+    /// does not see list definitions (a documented limitation, issue #1955). A list a paragraph style in use numbers
+    /// stays too: moving only the paragraphs that name it themselves would split it.
     /// </summary>
     private static void MoveListsChangedInPlace(MainDocumentPart main, List<(int Reviewer, Dictionary<int, int> Copies)> changes,
         IReadOnlyList<string> authors, IrMarkupRenderer.RenderState state)

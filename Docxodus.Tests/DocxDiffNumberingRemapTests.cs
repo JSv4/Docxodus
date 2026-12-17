@@ -1092,4 +1092,66 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal("1440", (string?)OpenParts(RevisionProcessor.AcceptRevisions(DocxDiff.Consolidate(original, reviewers))).Main
             .Descendants(W + "p").Last().Element(W + "pPr")!.Element(W + "ind")!.Attribute(W + "left"));
     }
+
+    [Fact]
+    public void Consolidate_KeepsAReviewersChangeToAListsDefinition()
+    {
+        // Issue #1955: a reviewer turned the list's numbers into bullets by changing its definition, leaving its items
+        // on the same list, a change Compare tracks. The changed definition was copied under a new w:num no paragraph
+        // named, and the original's numbering was kept with no change recorded.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = NumberedDoc("bullet", "alpha item one", "beta item two");
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "bullet@-", "bullet@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
+        Assert.Equal(new[] { "Reviewer", "Reviewer" }, ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsAChangedListApart_WhenItsNewDefinitionIsAlikeAnotherListOfTheOriginal()
+    {
+        // Issue #1955: a reviewer turns the original's lettered list into a decimal one, alike the original's other list.
+        // The copy took the changed definition for that other list's, so after Accept All the two lists shared one count.
+        static WmlDocument TwoLists(string firstFormat) => Ir.IrTestDocuments.FromParts(
+            ListItem("first list one", 1) + ListItem("first list two", 1) + "<w:p><w:r><w:t>middle text</w:t></w:r></w:p>" +
+            ListItem("second list one", 2) + ListItem("second list two", 2),
+            numberingInnerXml: ListDefinition(0, firstFormat) + ListDefinition(1, "decimal") +
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>");
+        var reviewer = TwoLists("decimal");
+
+        var result = Consolidate(TwoLists("lowerLetter"), ("Reviewer", reviewer));
+
+        Assert.Equal(Labels(reviewer), Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_ChangesAListsDefinitionOnce_WhenTwoReviewersChangeItAlike()
+    {
+        // Control for #1955: two reviewers turn the list into bullets alike. It is one change, credited to the first.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+
+        var result = Consolidate(original, ("First", NumberedDoc("bullet", "alpha item one", "beta item two")),
+            ("Second", NumberedDoc("bullet", "alpha item one", "beta item two")));
+
+        Assert.Equal(new[] { "bullet@-", "bullet@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "First", "First" }, ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_CreditsNoListChange_ToACopyANewerWordOnlyResaved()
+    {
+        // Control for #1955: a copy a newer Word re-saved writes the restart-after-break setting switched off on the
+        // list's definition and changes no list. Now that a reviewer's change to a list's definition is kept, that
+        // re-save must still read as none.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = WithRestartAfterBreak(NumberedDoc("decimal", "alpha item one", "beta item changed"), "0");
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Empty(ChangeAuthors(result));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Single(OpenParts(result).Numbering.Root!.Elements(W + "num"));
+    }
 }
