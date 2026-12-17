@@ -408,7 +408,7 @@ against Word:
 |---|---|
 | `w:lvl/@w:tentative` | 17.9.6: a level saved but not used in the document; a consumer may redefine it without changing the content |
 | `w:lvl/@w:tplc` | 17.9.6: where an application's user interface shows the level, interpreted by the application |
-| `w:lvlJc w:val="left"` or `"start"` | the alignment a level has with no `w:lvlJc` |
+| `w:lvlJc w:val="left"` or `"start"` | the alignment a level has with no `w:lvlJc`. In a right-to-left list this assumes `left`, as the transitional schema writes it, means the logical start, as `start` does; that reading was not checked in Word, and Docxodus renders `left`, `start` and no `w:lvlJc` alike |
 | `w:suff w:val="tab"` | the suffix a level has with no `w:suff` |
 | `w:multiLevelType` other than `singleLevel` | only a single-level list numbers differently: each item takes the first level, as `ListItemRetriever` reads it |
 
