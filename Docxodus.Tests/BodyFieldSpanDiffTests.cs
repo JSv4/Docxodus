@@ -1170,6 +1170,34 @@ public class BodyFieldSpanDiffTests
         AssertFieldsSurviveRoundTrip(baseline, merged, redline, "consolidate");
     }
 
+    [Theory]
+    [InlineData(FieldEnd.OwnParagraph, "", true)]
+    [InlineData(FieldEnd.LastEntry, "", true)]
+    [InlineData(FieldEnd.OwnParagraph, " PAGE ", true)]
+    [InlineData(FieldEnd.LastEntry, "", false)]
+    public void Compare_ContentsTitleAndFirstEntryReworded_StoresTheFieldOnce(FieldEnd end, string titleField, bool firstEntryReworded)
+    {
+        // Found while fixing #1956, the opening side's counterpart of the last two entries reworded: the title above the
+        // contents and the first entry, which opens the field, are both reworded, so the title's deleted copy stood
+        // between the first entry's two copies and each kept its begin. The title's copy now goes before them, a field of
+        // its own in the title included. With the title alone reworded (the control) the field is one already.
+        string Title(string text) => titleField.Length == 0 ? P(text)
+            : $"<w:p><w:r><w:t xml:space=\"preserve\">{text} </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" +
+              $"<w:r><w:instrText xml:space=\"preserve\">{titleField}</w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>" +
+              "<w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        WmlDocument Titled(string title, string[] entries) =>
+            IrTestDocuments.FromBodyXml(Title(title) + Contents(end, entries)[P("Contents").Length..] + P(Tail));
+        var original = Titled("Contents", new[] { "Scope", "Term", "Fees" });
+        var revised = Titled("Index of the clauses that follow",
+            new[] { firstEntryReworded ? "Definitions and interpretation" : "Scope", "Term", "Fees" });
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "title and first entry reworded");
+    }
+
     [Fact]
     public void Consolidate_TwoReviewersRewordTheLastEntry_StoreOneFieldEnd()
     {

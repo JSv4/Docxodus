@@ -6182,7 +6182,8 @@ internal static partial class IrMarkupRenderer
     /// whose first entry was reworded, or whose levels changed. The first copy now starts with the one begin and
     /// separate, untracked, and the second copy loses its own; an instruction both copies hold is untracked too, and a
     /// changed one stays tracked, old then new. A copy's text between them stays as it was. The two copies are paired only
-    /// as siblings with nothing between them but paragraphs replaced the same way as the first, so the view that drops
+    /// as siblings with nothing between them but paragraphs replaced whole, and those replaced the other way are moved
+    /// before the first copy, so that only paragraphs replaced as the first is stand between and the view that drops
     /// the first copy drops all of it: accepting or rejecting removes the first copy's paragraph mark and its remaining
     /// characters run on into the second copy, ahead of that copy's text. When that leaves the second copy empty, the two
     /// are folded into one paragraph (<see cref="FoldReplacedCopies"/>), whose mark both views keep. They are shared only when the stored form has
@@ -6199,10 +6200,17 @@ internal static partial class IrMarkupRenderer
             var kind = WholeBlockRevision(first);
             if (kind is null || first.Parent is not { } container || OpeningFieldRuns(first, kind) is null)
                 continue;
-            // The other copy: the next sibling replaced the other way, past siblings replaced as the first is.
+            // The other copy: the first paragraph after it in their run of paragraphs replaced whole that is replaced the
+            // other way and opens a field too. Paragraphs replaced the other way between them, as the copy of a title above
+            // the contents reworded too (issue #1956), go before the first copy once the copies are shared: no view keeps
+            // both, so neither sees them reordered. One holding a field that opens or ends elsewhere, or text its mark does not
+            // track (its mark joining it to the next paragraph), keeps the copies as they are.
             var other = kind == W.ins ? W.del : W.ins;
-            var second = first.ElementsAfterSelf().SkipWhile(e => e.Name == W.p && WholeBlockRevision(e) == kind).FirstOrDefault();
-            if (second?.Name != W.p || WholeBlockRevision(second) != other || OpeningFieldRuns(second, other) is null)
+            if (ReplacedRunFrom(first).Skip(1).FirstOrDefault(p => WholeBlockRevision(p) == other && OpeningFieldRuns(p, other) is not null)
+                is not { } second)
+                continue;
+            var between = first.ElementsAfterSelf().TakeWhile(e => e != second).Where(e => WholeBlockRevision(e) == other).ToList();
+            if (between.Any(p => !IsWholeCopy(p, other) || IrReader.UnmatchedFieldCharacterTypes(p.Descendants(W.fldChar)).Any()))
                 continue;
             // Every copy in the run of paragraphs replaced whole from the first copy on. The one opener holds the deleted
             // copy's instruction and the first inserted copy's that differs from it, if any; a copy with a third instruction,
@@ -6215,6 +6223,11 @@ internal static partial class IrMarkupRenderer
             copies = copies.Where(runs => Instruction(runs) == Instruction(deleted) || Instruction(runs) == Instruction(inserted)).ToList();
             if (!DropsUnmatchedFieldCharacters(container, copies.Skip(1).Select(runs => runs[0])))
                 continue;
+            foreach (var paragraph in between)
+            {
+                paragraph.Remove();
+                first.AddBeforeSelf(paragraph);
+            }
             ShareFieldOpener(first, inserted, deleted, copies);
             // A paragraph holding only the opener, as when the field opens a paragraph of its own, leaves its second copy
             // empty: one paragraph then stands for both, rather than an empty one a reader keeps on Accept or Reject.
@@ -6402,20 +6415,23 @@ internal static partial class IrMarkupRenderer
         return changed;
     }
 
-    /// <summary>The run that ends a copy of a paragraph replaced whole with the end character of a field begun in an
-    /// earlier paragraph (<see cref="TrackedFieldEnd"/>), or null. A copy holds every run of the paragraph in the
-    /// revision its mark carries; a paragraph whose tracked mark joins it to the next one, text inserted in it being kept
-    /// there, is not one.</summary>
+    /// <summary>The run that ends a copy of a paragraph replaced whole (<see cref="IsWholeCopy"/>) with the end
+    /// character of a field begun in an earlier paragraph (<see cref="TrackedFieldEnd"/>), or null.</summary>
     private static XElement? ClosingFieldRun(XElement paragraph)
     {
         if (WholeBlockRevision(paragraph) is not { } revision || TrackedFieldEnd(paragraph.LastNode as XElement) is not { } run ||
-            run.Parent!.Name != revision ||
-            !paragraph.Descendants(W.r).All(r => r.Ancestors().TakeWhile(a => a != paragraph).Any(a => a.Name == revision)))
+            run.Parent!.Name != revision || !IsWholeCopy(paragraph, revision))
             return null;
         // Its own field ends here, opened in an earlier paragraph: one end more than begins, the fields nested in it closed.
         var types = paragraph.Descendants(W.fldChar).Select(f => (string?)f.Attribute(W.fldCharType)).ToList();
         return types.Count(t => t == "end") > types.Count(t => t == "begin") ? run : null;
     }
+
+    /// <summary>Whether every run of <paramref name="paragraph"/> is in <paramref name="revision"/>, the one its mark
+    /// carries: a copy of a paragraph replaced whole. A paragraph whose tracked mark joins it to the next one, text
+    /// inserted in it being kept there, is not one.</summary>
+    private static bool IsWholeCopy(XElement paragraph, XName revision) =>
+        paragraph.Descendants(W.r).All(r => r.Ancestors().TakeWhile(a => a != paragraph).Any(a => a.Name == revision));
 
     /// <summary>The run in <paramref name="wrapper"/>, a <c>w:ins</c> or <c>w:del</c>, when that run is all it holds and
     /// holds only a field's end character; null otherwise.</summary>
