@@ -1116,14 +1116,25 @@ public class BodyFieldSpanDiffTests
         // style changed as well, so one paragraph would need a tracked property change of its own; or the paragraph after
         // the contents was reworded too, and the deleted copy's mark joins it to that paragraph, whose new text it holds.
         // Each copy keeps its end, and Accept All and Reject All stay exact.
-        var original = IrTestDocuments.FromBodyXml(LastEntryStyled(new[] { "Scope", "Term", "Fees" }, "TOC1") + P(Tail));
-        var revised = IrTestDocuments.FromBodyXml(edit == "last entry restyled"
+        const string styles = "<w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/></w:style>" +
+            "<w:style w:type=\"paragraph\" w:styleId=\"TOC2\"><w:name w:val=\"toc 2\"/></w:style>";
+        var original = IrTestDocuments.FromBodyAndStylesXml(LastEntryStyled(new[] { "Scope", "Term", "Fees" }, "TOC1") + P(Tail), styles);
+        var revised = IrTestDocuments.FromBodyAndStylesXml(edit == "last entry restyled"
             ? LastEntryStyled(new[] { "Scope", "Term", "Payment of the purchase price" }, "TOC2") + P(Tail)
-            : LastEntryStyled(new[] { "Scope", "Term", "Payment of the purchase price" }, "TOC1") + P("Wholly different closing words."));
+            : LastEntryStyled(new[] { "Scope", "Term", "Payment of the purchase price" }, "TOC1") + P("Wholly different closing words."), styles);
 
         var redline = DocxCompare.Compare(original, revised);
 
         AssertFieldsSurviveRoundTrip(original, revised, redline, edit);
+        Assert.Equal(2, Body(redline.DocumentByteArray).Descendants(W.p).Count(p => p.Elements().LastOrDefault() is { } last &&
+            (last.Name == W.ins || last.Name == W.del) && last.Descendants(W.fldChar).Any(f => (string?)f.Attribute(W.fldCharType) == "end")));
+        static string LastEntryStyle(byte[] bytes) => (string?)Body(bytes).Elements(W.p).Last(p => p.Descendants(W.instrText).Any())
+            .Element(W.pPr)?.Element(W.pStyle)?.Attribute(W.val) ?? "";
+        if (edit == "last entry restyled")
+        {
+            Assert.Equal("TOC2", LastEntryStyle(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+            Assert.Equal("TOC1", LastEntryStyle(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        }
     }
 
     [Fact]
@@ -1196,6 +1207,72 @@ public class BodyFieldSpanDiffTests
         AssertStoredFieldsWhole(redline);
         AssertNoFieldFindings(redline);
         AssertFieldsSurviveRoundTrip(original, revised, redline, "title and first entry reworded");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compare_ContentsLastTwoEntriesAndTheParagraphAfterReworded_KeepsEachSidesFieldCharacters(bool inTableCell)
+    {
+        // A review finding on #1956: with the last two entries and the paragraph after the contents reworded, the deleted
+        // copy of the entry before the last holds the following paragraph's inserted text, its mark joining it on. The two
+        // copies of the last entry, that paragraph between them, were folded into one paragraph, and Accept All moved the
+        // inserted text into the last entry. A paragraph whose mark does not track all its text stops the fold.
+        string Wrap(string body) => inTableCell
+            ? "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"9000\"/></w:tblGrid><w:tr><w:tc>" + body + "</w:tc></w:tr></w:tbl>"
+            : body;
+        var original = IrTestDocuments.FromBodyXml(Wrap(Contents(FieldEnd.LastEntry, new[] { "Scope", "Term", "Fees" }) + P(Tail)));
+        var revised = IrTestDocuments.FromBodyXml(Wrap(
+            Contents(FieldEnd.LastEntry, new[] { "Scope", "Duration and renewal of it", "Payment of the purchase price" }) +
+            P("Wholly different closing words.")));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "last two entries and the paragraph after reworded");
+    }
+
+    [Fact]
+    public void Compare_ContentsRewordedBeforeAFiguresTable_StoresEachFieldWhole()
+    {
+        // A review finding on #1956: every entry of the contents was reworded, and the first entry of a table of figures
+        // right after them too. All those copies stood in one run of replaced paragraphs, and the contents' opener took
+        // the figures field's copy for one of its own. Only the copies of one opener, side by side, are shared.
+        static string Figures(string[] entries) => Contents(FieldEnd.LastEntry, entries)[P("Contents").Length..]
+            .Replace("TOC \\o \"1-3\" \\h \\z \\u", "TOC \\h \\z \\c \"Figure\"", StringComparison.Ordinal);
+        static WmlDocument Doc(string[] contents, string[] figures) => IrTestDocuments.FromBodyXml(
+            Contents(FieldEnd.LastEntry, contents)[P("Contents").Length..] + Figures(figures) + P(Tail));
+        var original = Doc(new[] { "Scope", "Term", "Fees" }, new[] { "Figure one", "Figure two" });
+        var revised = Doc(new[] { "Definitions and interpretation", "Duration and renewal of it", "Payment of the purchase price" },
+            new[] { "Plan of the premises", "Figure two" });
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "contents and the first figure reworded");
+    }
+
+    [Fact]
+    public void Consolidate_ReviewerAddsAParagraphAfterTheRewordedLastEntry_KeepsItOutsideTheContents()
+    {
+        // A review finding on #1956: two reviewers reword the last entry and one adds a paragraph after the contents. The
+        // copies are drawn deleted original, first reviewer's, the new paragraph, second reviewer's. Taking the first
+        // reviewer's end away put the new paragraph inside the contents field in Accept All, where updating the field would
+        // delete it. A copy gives up its end only when nothing but other copies stands between it and the one end.
+        var baseline = LastEntryContents(new[] { "Scope", "Term", "Fees" });
+        var first = IrTestDocuments.FromBodyXml(Contents(FieldEnd.LastEntry, new[] { "Scope", "Term", "Payment of the purchase price" })[P("Contents").Length..] +
+            P("Inserted after the contents by one.") + P(Tail));
+        var second = LastEntryContents(new[] { "Scope", "Term", "Costs borne by the buyer" });
+
+        var redline = DocxCompare.Consolidate(baseline,
+            [new DocxDiffReviewer { Document = first, Author = "One" }, new DocxDiffReviewer { Document = second, Author = "Two" }]);
+
+        var accepted = Body(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray));
+        var added = accepted.Descendants(W.p).Single(p => p.Value.Contains("Inserted after the contents", StringComparison.Ordinal));
+        var open = accepted.Descendants(W.fldChar).Where(f => XNode.DocumentOrderComparer.Compare(f, added) < 0)
+            .Sum(f => (string?)f.Attribute(W.fldCharType) switch { "begin" => 1, "end" => -1, _ => 0 });
+        Assert.True(open <= 0, "the paragraph a reviewer added after the contents is inside the contents field");
+        Assert.True(FieldShapeMismatch(DocxDiffOps.RejectRevisions(redline.DocumentByteArray), baseline.DocumentByteArray, "reject", false).Length == 0);
     }
 
     [Fact]
