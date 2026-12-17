@@ -1023,4 +1023,169 @@ public class BodyFieldSpanDiffTests
         AssertStoredFieldsWhole(redline);
         AssertFieldsSurviveRoundTrip(original, revised, redline, "last entry reworded");
     }
+
+    // ---- a replaced paragraph ending the contents field (issue #1956) ------------------------------------------------
+
+    /// <summary>A table of contents ending in its last entry, as <see cref="LastEntryContents"/> has it, in the
+    /// <paramref name="shape"/> named: its field opened in the first entry, as Word writes it, or in a paragraph of its own;
+    /// the contents in a table cell; or nothing after them in the body.</summary>
+    private static WmlDocument EndingInLastEntry(string[] entries, string shape)
+    {
+        const string separate = "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>";
+        var contents = Contents(FieldEnd.LastEntry, entries)[P("Contents").Length..];
+        if (shape == "opener in its own paragraph")
+        {
+            var afterOpener = contents.IndexOf(separate, StringComparison.Ordinal) + separate.Length;
+            contents = contents[..afterOpener] + "</w:p><w:p>" + contents[afterOpener..];
+        }
+        return IrTestDocuments.FromBodyXml(shape switch
+        {
+            "table cell" => "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"9000\"/></w:tblGrid><w:tr><w:tc>" + contents +
+                "</w:tc></w:tr></w:tbl>" + P(Tail),
+            "end of the body" => contents,
+            _ => contents + P(Tail),
+        });
+    }
+
+    /// <summary>The deliverable verifier finds no field whose characters are missing or out of order.</summary>
+    private static void AssertNoFieldFindings(WmlDocument redline) =>
+        Assert.DoesNotContain(Docxodus.Verification.DeliverableVerifier.VerifyDeliverable(redline).Findings,
+            finding => finding.Code.StartsWith("structure.field_", StringComparison.Ordinal));
+
+    [Theory]
+    [InlineData("opener in the first entry", "last entry reworded")]
+    [InlineData("opener in its own paragraph", "last entry reworded")]
+    [InlineData("opener in the first entry", "last two entries reworded")]
+    [InlineData("table cell", "last entry reworded")]
+    [InlineData("table cell", "last two entries reworded")]
+    [InlineData("end of the body", "last entry reworded")]
+    public void Compare_ContentsLastEntryReplaced_StoresTheFieldEndOnce(string shape, string edit)
+    {
+        // Issue #1956: the last entry of contents that end in it, replaced whole, kept the field's end in both its deleted and
+        // its inserted copy, so the redline as stored held two ends for the field's one begin. The copies are now one
+        // paragraph ending in one end. With the last two entries reworded, the other entry's deleted copy stands between
+        // the two; in a table cell or at the end of the body, whose last paragraph mark cannot be tracked, the copies are
+        // drawn in one paragraph already.
+        var original = EndingInLastEntry(new[] { "Scope", "Term", "Fees" }, shape);
+        var revised = EndingInLastEntry(edit == "last entry reworded"
+            ? new[] { "Scope", "Term", "Payment of the purchase price" }
+            : new[] { "Scope", "Duration and renewal of the agreement", "Payment of the purchase price" }, shape);
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, $"{shape}, {edit}");
+    }
+
+    [Fact]
+    public void Compare_WordAuthoredContentsLastEntryReplaced_StoresTheFieldEndOnce()
+    {
+        // #1956 in the table of contents Word wrote, its field ending in its last entry: that entry's heading reworded
+        // beyond an edit in place, with Word's own runs, run properties and markers around the field.
+        var original = WordContentsAtBodyLevel(FieldEnd.LastEntry);
+        var revised = WordContentsAtBodyLevel(FieldEnd.LastEntry, entries =>
+        {
+            var texts = entries[^1].Descendants(W.t).Where(t => t.Value.Trim().Length > 0).ToList();
+            texts[0].Value = "Wholly different closing heading";
+            texts.Skip(1).Take(texts.Count - 2).ToList().ForEach(t => t.Value = "");
+        });
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "Word's last entry reworded");
+    }
+
+    /// <summary>The paragraphs of contents ending in their last entry, as <see cref="LastEntryContents"/> has them, the last
+    /// entry's paragraph in <paramref name="lastStyle"/>.</summary>
+    private static string LastEntryStyled(string[] entries, string lastStyle)
+    {
+        var lastEntry = $"<w:p><w:hyperlink w:anchor=\"_Toc{entries[^1].Split(' ')[0]}\"";
+        return Contents(FieldEnd.LastEntry, entries)[P("Contents").Length..].Replace(lastEntry,
+            lastEntry.Replace("<w:p>", $"<w:p><w:pPr><w:pStyle w:val=\"{lastStyle}\"/></w:pPr>", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("last entry restyled")]
+    [InlineData("paragraph after the contents reworded")]
+    public void Compare_ContentsLastEntryRewordedBesideAnotherChange_KeepsEachSidesFieldCharacters(string edit)
+    {
+        // Controls for #1956, in which the two copies of the reworded last entry are not made one paragraph. Its paragraph
+        // style changed as well, so one paragraph would need a tracked property change of its own; or the paragraph after
+        // the contents was reworded too, and the deleted copy's mark joins it to that paragraph, whose new text it holds.
+        // Each copy keeps its end, and Accept All and Reject All stay exact.
+        var original = IrTestDocuments.FromBodyXml(LastEntryStyled(new[] { "Scope", "Term", "Fees" }, "TOC1") + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(edit == "last entry restyled"
+            ? LastEntryStyled(new[] { "Scope", "Term", "Payment of the purchase price" }, "TOC2") + P(Tail)
+            : LastEntryStyled(new[] { "Scope", "Term", "Payment of the purchase price" }, "TOC1") + P("Wholly different closing words."));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertFieldsSurviveRoundTrip(original, revised, redline, edit);
+    }
+
+    [Fact]
+    public void Compare_ContentsFirstAndRestyledLastEntriesReworded_StoreWholeFields()
+    {
+        // A control for #1956: with the first entry replaced too, each copy of the field begins and ends in copies of its
+        // own, so the stored form is whole as it is. Its begin is not shared, for the restyled last entry's copies cannot be
+        // made one paragraph to share its end.
+        var original = IrTestDocuments.FromBodyXml(LastEntryStyled(new[] { "Scope", "Term", "Fees" }, "TOC1") + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(
+            LastEntryStyled(new[] { "Definitions and interpretation", "Term", "Payment of the purchase price" }, "TOC2") + P(Tail));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "first and restyled last entries reworded");
+    }
+
+    [Theory]
+    [InlineData(FieldEnd.OwnParagraph, "1-3", "1-3")]
+    [InlineData(FieldEnd.LastEntry, "1-3", "1-3")]
+    [InlineData(FieldEnd.OwnParagraph, "1-2", "1-3")]
+    [InlineData(FieldEnd.OwnParagraph, "1-3", "1-2")]
+    public void Consolidate_TwoReviewersRewordTheFirstEntry_StoreOneContentsField(FieldEnd end, string firstLevels, string secondLevels)
+    {
+        // Issue #1956: Consolidate draws the first entry, which opens the contents field, once deleted and once inserted for
+        // each reviewer who reworded it. Only the first inserted copy gave up its begin to the one they share, so the redline
+        // as stored held a field that never ends, and Accept All two contents fields. Every further copy gives it up now. A
+        // reviewer who also changed the contents' levels, the first or the second, has that change kept, the other
+        // reviewer's copy holding the original instruction.
+        WmlDocument WithLevels(string[] entries, string levels) => IrTestDocuments.FromBodyXml(
+            Contents(end, entries).Replace("\\o \"1-3\"", $"\\o \"{levels}\"", StringComparison.Ordinal) + P(Tail));
+        var baseline = WithLevels(new[] { "Scope", "Term", "Fees" }, "1-3");
+        var first = WithLevels(new[] { "Coverage of the agreement", "Term", "Fees" }, firstLevels);
+        var second = WithLevels(new[] { "Purpose and reach", "Term", "Fees" }, secondLevels);
+        var merged = WithLevels(new[] { "Coverage of the agreement", "Purpose and reach", "Term", "Fees" },
+            firstLevels == "1-3" ? secondLevels : firstLevels);
+
+        var redline = DocxCompare.Consolidate(baseline,
+            [new DocxDiffReviewer { Document = first, Author = "One" }, new DocxDiffReviewer { Document = second, Author = "Two" }]);
+
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(baseline, merged, redline, "consolidate");
+    }
+
+    [Fact]
+    public void Consolidate_TwoReviewersRewordTheLastEntry_StoreOneFieldEnd()
+    {
+        // Issue #1956 through Consolidate: the last entry, which ends the field, is drawn once deleted and once inserted for
+        // each reviewer who reworded it. The deleted copy and the last reviewer's are one paragraph ending in the one end,
+        // and the other reviewer's copy gives up its own.
+        var baseline = LastEntryContents(new[] { "Scope", "Term", "Fees" });
+        var first = LastEntryContents(new[] { "Scope", "Term", "Payment of the purchase price" });
+        var second = LastEntryContents(new[] { "Scope", "Term", "Costs borne by the buyer" });
+        var merged = LastEntryContents(new[] { "Scope", "Term", "Payment of the purchase price", "Costs borne by the buyer" });
+
+        var redline = DocxCompare.Consolidate(baseline,
+            [new DocxDiffReviewer { Document = first, Author = "One" }, new DocxDiffReviewer { Document = second, Author = "Two" }]);
+
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(baseline, merged, redline, "consolidate");
+    }
 }
