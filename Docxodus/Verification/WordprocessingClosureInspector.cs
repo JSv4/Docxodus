@@ -774,7 +774,9 @@ internal static class WordprocessingClosureInspector
                         VerificationFindingSeverity.Error,
                         "A simple field has no instruction.",
                         "Add a valid w:instr instruction or replace the field with ordinary content.", null);
-                if (IsElement(element, "instrText") && fieldStack.Count > 0
+                // A field deleted with change tracking holds its instruction in w:delInstrText
+                // (ECMA-376 §17.16.13), as Word writes it: that is an instruction too (issue #1954).
+                if ((IsElement(element, "instrText") || IsElement(element, "delInstrText")) && fieldStack.Count > 0
                     && !fieldStack.Peek().Separated && !string.IsNullOrWhiteSpace(element.Value))
                 {
                     var field = fieldStack.Pop();

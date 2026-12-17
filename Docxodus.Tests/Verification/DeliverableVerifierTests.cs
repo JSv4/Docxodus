@@ -173,6 +173,69 @@ public sealed class DeliverableVerifierTests
         Assert.Contains(result.Findings, finding => finding.Code == "workflow.content_control_placeholder");
     }
 
+    /// <summary>
+    /// A field deleted with change tracking holds its instruction in <c>w:delInstrText</c> (ECMA-376 §17.16.13),
+    /// which is how Word, and every redline that deletes a cross-reference or a contents entry, writes it. The
+    /// verifier read only <c>w:instrText</c>, so it took every deleted field for one with no instruction (issue #1954).
+    /// The controls keep the finding for a deleted field that really has no instruction, or only spaces.
+    /// </summary>
+    [Theory]
+    [InlineData("deleted field", "<w:delInstrText xml:space=\"preserve\"> PAGEREF _Toc1 \\h </w:delInstrText>", false)]
+    [InlineData("instruction changed with tracking",
+        "<w:delInstrText xml:space=\"preserve\"> REF _Ref1 \\h </w:delInstrText></w:r></w:del>" +
+        "<w:ins w:id=\"9\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r>" +
+        "<w:instrText xml:space=\"preserve\"> REF _Ref2 \\h </w:instrText></w:r></w:ins>" +
+        "<w:del w:id=\"10\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:t/>", false)]
+    [InlineData("control: deleted field with no instruction", "<w:t/>", true)]
+    [InlineData("control: deleted field whose instruction is only spaces",
+        "<w:delInstrText xml:space=\"preserve\">   </w:delInstrText>", true)]
+    public void A_tracked_deleted_field_reads_its_instruction_from_delInstrText(
+        string shape, string instructionRunContent, bool flagged)
+    {
+        static string Deleted(int id, string runContent) =>
+            $"<w:del w:id=\"{id}\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r>{runContent}</w:r></w:del>";
+        var document = IrTestDocuments.FromBodyXml(
+            "<w:p><w:r><w:t xml:space=\"preserve\">See page </w:t></w:r>" +
+            Deleted(1, "<w:fldChar w:fldCharType=\"begin\"/>") +
+            Deleted(2, instructionRunContent) +
+            Deleted(3, "<w:fldChar w:fldCharType=\"separate\"/>") +
+            Deleted(4, "<w:delText>3</w:delText>") +
+            Deleted(5, "<w:fldChar w:fldCharType=\"end\"/>") + "</w:p>");
+
+        var result = DeliverableVerifier.VerifyDeliverable(document.DocumentByteArray);
+
+        Assert.Equal(flagged, result.Findings.Any(finding => finding.Code == "structure.field_instruction_missing"));
+        Assert.DoesNotContain(result.Findings, finding => finding.Code == "structure.field_sequence_invalid");
+        Assert.True(result.AnalysisCompleted, shape);
+    }
+
+    /// <summary>
+    /// The redline of two documents that differ only by a paragraph holding a <c>PAGEREF</c> field passes the
+    /// verifier's field checks: the deleted field's instruction is read from <c>w:delInstrText</c> (issue #1954).
+    /// </summary>
+    [Fact]
+    public void A_redline_that_deletes_a_field_has_no_field_instruction_finding()
+    {
+        const string kept = "<w:p><w:r><w:t>Intro text stays.</w:t></w:r></w:p>";
+        const string tail = "<w:p><w:r><w:t>Tail stays.</w:t></w:r></w:p>";
+        var original = IrTestDocuments.FromBodyXml(kept +
+            "<w:p><w:r><w:t xml:space=\"preserve\">See page </w:t></w:r>" +
+            "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" +
+            "<w:r><w:instrText xml:space=\"preserve\"> PAGEREF _Toc1 \\h </w:instrText></w:r>" +
+            "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>3</w:t></w:r>" +
+            "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>" + tail);
+        var revised = IrTestDocuments.FromBodyXml(kept + tail);
+
+        var redline = DocxCompare.Compare(original, revised);
+        var result = DeliverableVerifier.VerifyDeliverable(redline);
+
+        using var zip = new ZipArchive(new MemoryStream(redline.DocumentByteArray), ZipArchiveMode.Read);
+        using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
+        var body = XDocument.Parse(reader.ReadToEnd());
+        Assert.Contains(body.Descendants(XName.Get("delInstrText", W)), e => e.Value.Contains("PAGEREF"));
+        Assert.DoesNotContain(result.Findings, finding => finding.Code.StartsWith("structure.field_", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Placeholder_policy_and_report_only_mode_are_explicit()
     {
