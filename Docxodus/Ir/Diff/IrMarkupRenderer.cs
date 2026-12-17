@@ -6189,8 +6189,8 @@ internal static partial class IrMarkupRenderer
     /// are folded into one paragraph (<see cref="FoldReplacedCopies"/>), whose mark both views keep. They are shared only when the stored form has
     /// one begin too many (<see cref="DropsUnmatchedFieldCharacters"/>). A begin that does not start its paragraph is left as it is.
     /// Consolidate draws a copy for each reviewer who replaced the paragraph, after the original's deleted copy (issue #1956):
-    /// each further copy in the run of paragraphs replaced whole loses its opener too, the view keeping it finding the one
-    /// opener run on into the first copy it keeps.
+    /// each further copy standing side by side after the first or the second copy loses its opener too, the view keeping
+    /// it finding the one opener run on into the first copy it keeps.
     /// </summary>
     private static bool ShareReplacedFieldOpeners(XElement root)
     {
@@ -6203,15 +6203,18 @@ internal static partial class IrMarkupRenderer
             // The other copy: the first paragraph after it in their run of paragraphs replaced whole that is replaced the
             // other way and opens a field too. Paragraphs replaced the other way between them, as the copy of a title above
             // the contents reworded too (issue #1956), go before the first copy once the copies are shared: no view keeps
-            // both, so neither sees them reordered. One holding a field that opens or ends elsewhere, or text its mark does not
-            // track (its mark joining it to the next paragraph), keeps the copies as they are.
+            // both, so neither sees them reordered. Every paragraph between the copies must hold nothing outside its own
+            // revision, or what it holds outside would run on into the first copy in the view dropping it rather than into
+            // the paragraph after; nor may it hold a field that opens or ends elsewhere. Otherwise the copies stay as they are.
             var other = kind == W.ins ? W.del : W.ins;
             if (ReplacedRunFrom(first).Skip(1).FirstOrDefault(p => WholeBlockRevision(p) == other && OpeningFieldRuns(p, other) is not null)
                 is not { } second)
                 continue;
-            var between = first.ElementsAfterSelf().TakeWhile(e => e != second).Where(e => WholeBlockRevision(e) == other).ToList();
-            if (between.Any(p => !IsWholeCopy(p, other) || IrReader.UnmatchedFieldCharacterTypes(p.Descendants(W.fldChar)).Any()))
+            static bool OnlyItsRevision(XElement p) => p.Elements().All(e => e.Name == W.pPr || e.Name == WholeBlockRevision(p));
+            var between = first.ElementsAfterSelf().TakeWhile(e => e != second).ToList();
+            if (between.Any(p => !OnlyItsRevision(p) || IrReader.UnmatchedFieldCharacterTypes(p.Descendants(W.fldChar)).Any()))
                 continue;
+            between = between.Where(e => WholeBlockRevision(e) == other).ToList();
             // The copies: the first and second, each with the copies that open a field right after it, as Consolidate draws
             // one per reviewer. Copies side by side are copies of one paragraph; the opener of another field further on in
             // the run, a table of figures right after the contents, is not one of them. The one opener holds the deleted

@@ -11,6 +11,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 using Docxodus.Internal;
+using Docxodus.Ir.Diff;
 using Docxodus.Tests.Ir;
 using Xunit;
 
@@ -1259,10 +1260,11 @@ public class BodyFieldSpanDiffTests
         // copies are drawn deleted original, first reviewer's, the new paragraph, second reviewer's. Taking the first
         // reviewer's end away put the new paragraph inside the contents field in Accept All, where updating the field would
         // delete it. A copy gives up its end only when nothing but other copies stands between it and the one end.
-        var baseline = LastEntryContents(new[] { "Scope", "Term", "Fees" });
-        var first = IrTestDocuments.FromBodyXml(Contents(FieldEnd.LastEntry, new[] { "Scope", "Term", "Payment of the purchase price" })[P("Contents").Length..] +
-            P("Inserted after the contents by one.") + P(Tail));
-        var second = LastEntryContents(new[] { "Scope", "Term", "Costs borne by the buyer" });
+        static WmlDocument Untitled(string[] entries, string after = "") =>
+            IrTestDocuments.FromBodyXml(Contents(FieldEnd.LastEntry, entries)[P("Contents").Length..] + after + P(Tail));
+        var baseline = Untitled(new[] { "Scope", "Term", "Fees" });
+        var first = Untitled(new[] { "Scope", "Term", "Payment of the purchase price" }, P("Inserted after the contents by one."));
+        var second = Untitled(new[] { "Scope", "Term", "Costs borne by the buyer" });
 
         var redline = DocxCompare.Consolidate(baseline,
             [new DocxDiffReviewer { Document = first, Author = "One" }, new DocxDiffReviewer { Document = second, Author = "Two" }]);
@@ -1273,6 +1275,58 @@ public class BodyFieldSpanDiffTests
             .Sum(f => (string?)f.Attribute(W.fldCharType) switch { "begin" => 1, "end" => -1, _ => 0 });
         Assert.True(open <= 0, "the paragraph a reviewer added after the contents is inside the contents field");
         Assert.True(FieldShapeMismatch(DocxDiffOps.RejectRevisions(redline.DocumentByteArray), baseline.DocumentByteArray, "reject", false).Length == 0);
+    }
+
+    // ---- the sharing pass on a stored redline drawn by hand ------------------------------------------------------------
+
+    private static int revisionId = 900;
+    private static string Revision(string kind, string inner) =>
+        $"<w:{kind} w:id=\"{revisionId++}\" w:author=\"A\" w:date=\"2020-01-01T00:00:00Z\">{inner}</w:{kind}>";
+    private static string Replaced(string kind, string content) =>
+        $"<w:p><w:pPr><w:rPr><w:{kind} w:id=\"{revisionId++}\" w:author=\"A\" w:date=\"2020-01-01T00:00:00Z\"/></w:rPr></w:pPr>{content}</w:p>";
+    private static string Tracked(string kind, params string[] runs) => string.Concat(runs.Select(run => Revision(kind,
+        kind == "del" ? run.Replace("w:t ", "w:delText ").Replace("</w:t>", "</w:delText>").Replace("w:instrText", "w:delInstrText") : run)));
+    private static string Opener(string kind) => Tracked(kind, "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>",
+        "<w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h </w:instrText></w:r>", "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
+
+    public static IEnumerable<object[]> StoredOpenerShapes() => new[]
+    {
+        new object[] { "a comment starting in the moved title",
+            Replaced("ins", Tracked("ins", R("Index of the clauses"))) + Replaced("ins", Opener("ins") + Tracked("ins", R("Definitions"))) +
+            Replaced("del", "<w:commentRangeStart w:id=\"0\"/>" + Tracked("del", R("Contents"))) + Replaced("del", Opener("del") + Tracked("del", R("Scope"))) +
+            Para(R("Term"), CommentEnd) },
+        new object[] { "a bookmark starting in the moved title",
+            Replaced("ins", Tracked("ins", R("Index of the clauses"))) + Replaced("ins", Opener("ins") + Tracked("ins", R("Definitions"))) +
+            Replaced("del", BookmarkStart("bk") + Tracked("del", R("Contents"))) + Replaced("del", Opener("del") + Tracked("del", R("Scope")) + BookmarkEnd) +
+            Para(R("Term")) },
+        new object[] { "untracked field characters in the moved title",
+            Replaced("ins", Tracked("ins", R("Index of the clauses"))) + Replaced("ins", Opener("ins") + Tracked("ins", R("Definitions"))) +
+            Replaced("del", Tracked("del", R("Contents ")) + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> DATE </w:instrText></w:r>" +
+                "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>" + Tracked("del", R("1 June")) + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>") +
+            Replaced("del", Opener("del") + Tracked("del", R("Scope"))) + Para(R("Term")) },
+        new object[] { "a paragraph holding text its mark does not track before the moved title",
+            Replaced("ins", Tracked("ins", R("Index of the clauses"))) + Replaced("ins", Opener("ins") + Tracked("ins", R("Definitions"))) +
+            Replaced("ins", Tracked("del", R("Joined "))) + Replaced("del", Tracked("del", R("Contents"))) + Replaced("del", Opener("del") + Tracked("del", R("Scope"))) +
+            Para(R("Term")) },
+        new object[] { "a paragraph holding text its mark does not track between the copies",
+            Replaced("ins", Opener("ins") + Tracked("ins", R("Definitions"))) + Replaced("ins", Tracked("del", R("Joined "))) +
+            Replaced("del", Opener("del") + Tracked("del", R("Scope"))) + Para(R("Term")) },
+    };
+
+    [Theory]
+    [MemberData(nameof(StoredOpenerShapes))]
+    public void ShareReplacedFieldCharacters_ParagraphsBetweenTheCopiesNotWholly_KeepBothViews(string name, string copies)
+    {
+        // A review finding on #1956: the opener pass moved a paragraph replaced the other way to before the first copy, and
+        // paired the copies past paragraphs replaced as the first is, without checking that those paragraphs hold nothing
+        // outside their own revision. A comment or bookmark start, an untracked field, or text a paragraph's mark does not
+        // track then ran on into the first entry in one view. Such a paragraph keeps the copies as they are.
+        var stored = IrTestDocuments.FromBodyXml(copies + "<w:p>" + R("Fees") + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>" + P(Tail));
+        var shared = EditBody(stored, body => IrMarkupRenderer.ShareReplacedFieldCharacters(body));
+
+        foreach (var view in new Func<byte[], byte[]>[] { DocxDiffOps.AcceptRevisions, DocxDiffOps.RejectRevisions })
+            Assert.True(Paragraphs(view(stored.DocumentByteArray), markers: true).SequenceEqual(Paragraphs(view(shared.DocumentByteArray), markers: true)),
+                $"{name}: the pass changed a view");
     }
 
     [Fact]
