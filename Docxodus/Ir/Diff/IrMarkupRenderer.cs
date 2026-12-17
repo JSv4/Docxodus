@@ -6210,7 +6210,14 @@ internal static partial class IrMarkupRenderer
             if (ReplacedRunFrom(first).Skip(1).FirstOrDefault(p => WholeBlockRevision(p) == other && OpeningFieldRuns(p, other) is not null)
                 is not { } second)
                 continue;
-            static bool OnlyItsRevision(XElement p) => p.Elements().All(e => e.Name == W.pPr || e.Name == WholeBlockRevision(p));
+            // A link, smart tag, custom XML or content control in the paragraph counts as its revision when everything in
+            // it does: a contents entry replaced whole is drawn as a link holding the entry's tracked runs.
+            static bool Holds(XElement e, XName revision) => e.Name == revision
+                || ((e.Name == W.hyperlink || e.Name == W.smartTag || e.Name == W.customXml || e.Name == W.sdtContent)
+                    && e.Elements().All(child => Holds(child, revision)))
+                || (e.Name == W.sdt && e.Element(W.sdtContent) is { } content && Holds(content, revision));
+            static bool OnlyItsRevision(XElement p) =>
+                WholeBlockRevision(p) is { } revision && p.Elements().All(e => e.Name == W.pPr || Holds(e, revision));
             var between = first.ElementsAfterSelf().TakeWhile(e => e != second).ToList();
             if (between.Any(p => !OnlyItsRevision(p) || IrReader.UnmatchedFieldCharacterTypes(p.Descendants(W.fldChar)).Any()))
                 continue;

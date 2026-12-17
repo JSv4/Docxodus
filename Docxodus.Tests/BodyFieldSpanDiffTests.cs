@@ -1183,6 +1183,25 @@ public class BodyFieldSpanDiffTests
     }
 
     [Theory]
+    [InlineData(FieldEnd.OwnParagraph)]
+    [InlineData(FieldEnd.LastEntry)]
+    public void Compare_ContentsFirstTwoEntriesReworded_StoresTheFieldOnce(FieldEnd end)
+    {
+        // The second entry's copy stands between the first entry's two copies, drawn as a link holding the entry's tracked
+        // runs. It holds nothing outside its revision, so the first entry's copies still share one opener (issue #1956's
+        // review: a check that read only the paragraph's own children took the link for untracked content).
+        WmlDocument Of(string[] entries) => IrTestDocuments.FromBodyXml(Contents(end, entries) + P(Tail));
+        var original = Of(new[] { "Scope", "Term", "Fees" });
+        var revised = Of(new[] { "Definitions and interpretation", "Duration and renewal of it", "Fees" });
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "first two entries reworded");
+    }
+
+    [Theory]
     [InlineData(FieldEnd.OwnParagraph, "", true)]
     [InlineData(FieldEnd.LastEntry, "", true)]
     [InlineData(FieldEnd.OwnParagraph, " PAGE ", true)]
