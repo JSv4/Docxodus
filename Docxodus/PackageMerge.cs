@@ -557,6 +557,16 @@ internal static class PackageMerge
             normalized.Element(W.nsid)?.Remove();
             // tmpl is auto-generated and may differ
             normalized.Element(W.tmpl)?.Remove();
+            // Word 2013 and later write w15:restartNumberingAfterBreak="0" on every definition they save. Switched off
+            // it means what its absence means; switched on (numbering restarts in each section, [MS-DOCX] 2.5.2.1) it is
+            // one setting however it is written (issue #1955).
+            if (normalized.Attribute(W15.w15 + "restartNumberingAfterBreak") is { } restartAfterBreak)
+            {
+                if (WordprocessingMLUtil.OnOffValue(restartAfterBreak.Value) == false)
+                    restartAfterBreak.Remove();
+                else if (WordprocessingMLUtil.OnOffValue(restartAfterBreak.Value) == true)
+                    restartAfterBreak.Value = "1";
+            }
             return normalized;
         }
 

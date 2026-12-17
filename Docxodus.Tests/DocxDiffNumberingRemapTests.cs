@@ -856,4 +856,63 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(2, changes.Count);
         Assert.All(changes, change => Assert.Equal("1", (string?)change.Descendants(W + "numId").Single().Attribute(W + "val")));
     }
+
+    /// <summary>The document with each list definition carrying <c>w15:restartNumberingAfterBreak</c> set to
+    /// <paramref name="value"/>, its namespace declared ignorable as Word 2013 and later write it; unchanged for null.</summary>
+    private static WmlDocument WithRestartAfterBreak(WmlDocument source, string? value) => value is null ? source :
+        WithNumbering(source, root =>
+        {
+            XNamespace w15 = "http://schemas.microsoft.com/office/word/2012/wordml";
+            root.SetAttributeValue(XNamespace.Xmlns + "w15", w15.NamespaceName);
+            root.SetAttributeValue(XNamespace.Xmlns + "mc", "http://schemas.openxmlformats.org/markup-compatibility/2006");
+            root.SetAttributeValue(XName.Get("Ignorable", "http://schemas.openxmlformats.org/markup-compatibility/2006"), "w15");
+            foreach (var definition in root.Elements(W + "abstractNum"))
+                definition.SetAttributeValue(w15 + "restartNumberingAfterBreak", value);
+        });
+
+    [Theory]
+    [InlineData(null, "0")]
+    [InlineData("0", null)]
+    [InlineData(null, "off")]
+    [InlineData("1", "true")]
+    public void ARestartAfterBreakWrittenDifferently_IsNoChangeToTheList(string? left, string? right)
+    {
+        // Issue #1955: Word 2013 and later write w15:restartNumberingAfterBreak="0" on each list definition, and switched
+        // off it means what its absence means ([MS-DOCX] 2.5.2.1: on, numbering restarts in the next section). A copy
+        // saved by such a Word read as changing the list's definition, so every list paragraph moved to a copy of it and
+        // was marked reformatted. Switched on it is one setting however it is written.
+        var original = WithRestartAfterBreak(NumberedDoc("decimal", "alpha item one", "beta item two"), left);
+        var revised = WithRestartAfterBreak(NumberedDoc("decimal", "alpha item one", "beta item changed"), right);
+
+        var (main, numbering) = OpenParts(DocxDiff.Compare(original, revised));
+
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+        Assert.Single(numbering.Root!.Elements(W + "num"));
+    }
+
+    [Fact]
+    public void AListSetToRestartAfterEachBreak_IsTrackedAsANumberingChange()
+    {
+        // Control for #1955: switched on, the setting restarts the list's numbering in each section, a change to the list.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var revised = WithRestartAfterBreak(NumberedDoc("decimal", "alpha item one", "beta item two"), "1");
+
+        Assert.Equal(2, OpenParts(DocxDiff.Compare(original, revised)).Main.Descendants(W + "pPrChange").Count());
+    }
+
+    [Fact]
+    public void Consolidate_KeepsAReviewersListRestart_InACopyANewerWordSaved()
+    {
+        // Issue #1955: the reviewer's copy, saved by a newer Word, writes the restart-after-break setting switched off on
+        // the list's definition. The restart's copy took that definition, which read as another one, so the list was not
+        // moved to it and the restart was lost.
+        var original = NumberedDoc("decimal", "alpha item one", "beta item two");
+        var reviewer = WithRestartAfterBreak(WithListRestartedAtFive(NumberedDoc("decimal", "alpha item one", "beta item two")), "0");
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
+        Assert.Equal(new[] { "Reviewer", "Reviewer" }, ChangeAuthors(result));
+    }
 }
