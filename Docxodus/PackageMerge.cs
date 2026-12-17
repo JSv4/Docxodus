@@ -114,7 +114,9 @@ internal static class PackageMerge
         /// <para><paramref name="ownFromNumIds"/> are source lists no other document has, such as a list a reviewer adds:
         /// each is copied onto a definition of its own, never onto a destination definition alike, whose count it would
         /// share, and under a fresh id when another list holds its own, as the alignment-aware copy imports a list
-        /// (issue #1955). The returned map then covers them too.</para></summary>
+        /// (issue #1955). One that shares its definition with another of the source's lists, a new instance of that list,
+        /// shares the definition that list resolves to here, and so goes on with its count. The returned map then covers
+        /// them too.</para></summary>
         /// <remarks><paramref name="fromPackage"/> and <paramref name="toPackage"/> are the two documents' own
         /// packages (their <see cref="OpenXmlMemoryStreamDocument"/>s'), which the picture bullets' images are
         /// copied through.</remarks>
@@ -254,8 +256,10 @@ internal static class PackageMerge
                 import.Add(cloned);
             }
 
-            // Copy num elements that don't exist in destination
-            foreach (var num in fromNumberingXDoc.Root!.Elements(W.num))
+            // Copy num elements that don't exist in destination. The source's own lists come last: one that shares a
+            // definition with another of the source's lists takes the definition that list resolves to here.
+            var resolvedDefinitions = new Dictionary<int, int>();
+            foreach (var num in fromNumberingXDoc.Root!.Elements(W.num).OrderBy(IsOwn))
             {
                 var fromNumId = GetIntAttribute(num, W.numId);
                 var fromAbstractNumIdRef = GetIntAttribute(num.Element(W.abstractNumId), W.val);
@@ -273,7 +277,12 @@ internal static class PackageMerge
 
                 if (IsOwn(num))
                 {
-                    if (CopyOfDefinition(fromAbstractNumIdRef.Value) is not { } ownDefinitionId)
+                    // A definition only the source's own lists use is copied for them. One the source shares with
+                    // another of its lists, as Word numbers two instances of one definition, keeps sharing it here:
+                    // the items of the new instance go on counting from that list's (issue #1955).
+                    int? ownDefinition = resolvedDefinitions.TryGetValue(fromAbstractNumIdRef.Value, out var shared)
+                        ? shared : CopyOfDefinition(fromAbstractNumIdRef.Value);
+                    if (ownDefinition is not { } ownDefinitionId)
                         continue; // A dangling reference: nothing to copy.
                     if (existingNum != null && maxNumId == int.MaxValue)
                         continue; // No id is left to give it.
@@ -303,6 +312,8 @@ internal static class PackageMerge
                     if (sameDefinition &&
                         XNode.DeepEquals(NormalizeNumOverridesForComparison(existingNum), NormalizeNumOverridesForComparison(num)))
                     {
+                        if (existingAbstractNumIdRef is { } same)
+                            resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, same);
                         continue;
                     }
                     // Another definition or other overrides - need a new numId. Other overrides on the same definition
@@ -314,6 +325,7 @@ internal static class PackageMerge
                         : CopyOfDefinition(fromAbstractNumIdRef.Value);
                     if (maxNumId == int.MaxValue || definition is null)
                         continue; // No id is left to give it, or no definition to give it.
+                    resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, definition.Value);
                     maxNumId++;
                     var cloned = new XElement(num);
                     cloned.SetAttributeValue(W.numId, maxNumId);
@@ -326,6 +338,7 @@ internal static class PackageMerge
                 else
                 {
                     // No existing num with this ID, copy with remapped abstractNumId
+                    resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, mappedAbstractNumId);
                     var cloned = new XElement(num);
                     if (mappedAbstractNumId != fromAbstractNumIdRef.Value)
                     {

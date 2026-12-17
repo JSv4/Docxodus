@@ -1291,4 +1291,43 @@ public class DocxDiffNumberingRemapTests
 
         Assert.Equal(2, main.Descendants(W + "pPrChange").Count());
     }
+
+    /// <summary><see cref="TwoItemList"/> with a second instance, list 2, of the list's own definition, in
+    /// <paramref name="format"/>, with no restart: items on it go on counting from the list's, as Word numbers two
+    /// instances of one definition.</summary>
+    private static WmlDocument ContinuedList(string format, string afterMiddle = "", string afterClosing = "") =>
+        Ir.IrTestDocuments.FromParts(ListItem("alpha item one", 1) + ListItem("beta item two", 1) +
+            "<w:p><w:r><w:t>middle text</w:t></w:r></w:p>" + afterMiddle + "<w:p><w:r><w:t>closing text</w:t></w:r></w:p>" + afterClosing,
+            numberingInnerXml: ListDefinition(0, format) +
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"0\"/></w:num>");
+
+    [Theory]
+    [InlineData("decimal")]
+    [InlineData("lowerLetter")]
+    public void Consolidate_ContinuesTheOriginalsList_OnAReviewersNewInstanceOfIt(string format)
+    {
+        // Issue #1955: a reviewer's new list 2 is another instance of the original list's own definition, so its items
+        // go on counting from that list. It was copied onto a definition of its own and started again at 1. With the
+        // definition changed to letters, the changed list and the new instance share the changed definition.
+        var original = TwoItemList();
+        var reviewer = ContinuedList(format, afterClosing: ListItem("gamma new", 2) + ListItem("delta new", 2));
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(Labels(reviewer), Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_ContinuesTheOriginalsList_OnTwoReviewersNewInstancesOfIt()
+    {
+        // Issue #1955: each reviewer adds an item on a new instance of the original list's definition, so each copy
+        // numbers it 3. Both instances share the original list's count.
+        var original = TwoItemList();
+
+        var result = Consolidate(original, ("First", ContinuedList("decimal", afterMiddle: ListItem("first continued item", 2))),
+            ("Second", ContinuedList("decimal", afterClosing: ListItem("second continued item", 2))));
+
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "3. first continued item", "4. second continued item" },
+            Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
 }
