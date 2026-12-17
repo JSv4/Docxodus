@@ -1157,13 +1157,15 @@ public class DocxDiffNumberingRemapTests
 
     /// <summary>Three items that take their numbering from the paragraph style <c>Item</c>, which numbers with list 1;
     /// no item names the list itself. The list's instance restarts at <paramref name="restartAt"/> when given, and
-    /// <paramref name="spareRestart"/> adds a second instance of its definition, restarting at 3, that nothing uses.</summary>
-    private static WmlDocument StyleNumberedList(int? restartAt, string third = "gamma item three", bool spareRestart = false) =>
+    /// <paramref name="spareRestart"/> adds a second instance of its definition, restarting at 3, that nothing uses.
+    /// <paramref name="numId"/> is the list's id.</summary>
+    private static WmlDocument StyleNumberedList(int? restartAt, string third = "gamma item three", bool spareRestart = false,
+        int numId = 1) =>
         Ir.IrTestDocuments.FromParts(
         string.Concat(new[] { "alpha item one", "beta item two", third }.Select(text =>
             $"<w:p><w:pPr><w:pStyle w:val=\"Item\"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")),
-        "<w:style w:type=\"paragraph\" w:styleId=\"Item\"><w:name w:val=\"Item\"/><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>",
-        ListDefinition(0, "decimal") + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>" + (restartAt is { } start
+        $"<w:style w:type=\"paragraph\" w:styleId=\"Item\"><w:name w:val=\"Item\"/><w:pPr><w:numPr><w:numId w:val=\"{numId}\"/></w:numPr></w:pPr></w:style>",
+        ListDefinition(0, "decimal") + $"<w:num w:numId=\"{numId}\"><w:abstractNumId w:val=\"0\"/>" + (restartAt is { } start
             ? $"<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"{start}\"/></w:lvlOverride>" : "") + "</w:num>" +
             (spareRestart ? "<w:num w:numId=\"2\"><w:abstractNumId w:val=\"0\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"3\"/></w:lvlOverride></w:num>" : ""));
 
@@ -1190,6 +1192,19 @@ public class DocxDiffNumberingRemapTests
 
         Assert.Empty(main.Descendants(W + "pPrChange"));
         Assert.Equal(2, numbering.Root!.Elements(W + "num").Count());
+    }
+
+    [Fact]
+    public void ListAParagraphStyleNumbers_RestartedUnderTheHighestId_GetsNoNegativeId()
+    {
+        // Issue #1955: with the highest numId a document can hold already used, the id for the restart's copy wrapped
+        // around to a negative one.
+        var result = DocxDiff.Compare(StyleNumberedList(restartAt: null, numId: int.MaxValue),
+            StyleNumberedList(restartAt: 5, numId: int.MaxValue));
+
+        var (main, numbering) = OpenParts(result);
+        Assert.All(numbering.Root!.Elements(W + "num"), num => Assert.True(int.Parse((string)num.Attribute(W + "numId")!) > 0));
+        Assert.All(main.Descendants(W + "numId"), id => Assert.True(int.Parse((string)id.Attribute(W + "val")!) > 0));
     }
 
     /// <summary>A two-level list definition as the original writes it: level 0 decimal, level 1 lettered and marked

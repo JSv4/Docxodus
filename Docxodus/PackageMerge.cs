@@ -284,9 +284,9 @@ internal static class PackageMerge
                         ? shared : CopyOfDefinition(fromAbstractNumIdRef.Value);
                     if (ownDefinition is not { } ownDefinitionId)
                         continue; // A dangling reference: nothing to copy.
-                    if (existingNum != null && maxNumId == int.MaxValue)
+                    var ownNumId = fromNumId.Value;
+                    if (existingNum != null && !TryTakeNextId(ref maxNumId, out ownNumId))
                         continue; // No id is left to give it.
-                    var ownNumId = existingNum == null ? fromNumId.Value : ++maxNumId;
                     var ownCopy = new XElement(num);
                     ownCopy.SetAttributeValue(W.numId, ownNumId);
                     ownCopy.Element(W.abstractNumId)!.SetAttributeValue(W.val, ownDefinitionId);
@@ -323,17 +323,16 @@ internal static class PackageMerge
                     int? definition = sameDefinition ? existingAbstractNumIdRef
                         : importedDefinitions.Contains(mappedAbstractNumId) ? mappedAbstractNumId
                         : CopyOfDefinition(fromAbstractNumIdRef.Value);
-                    if (maxNumId == int.MaxValue || definition is null)
-                        continue; // No id is left to give it, or no definition to give it.
+                    if (definition is null || !TryTakeNextId(ref maxNumId, out var newNumId))
+                        continue; // No definition to give it, or no id left to give it.
                     resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, definition.Value);
-                    maxNumId++;
                     var cloned = new XElement(num);
-                    cloned.SetAttributeValue(W.numId, maxNumId);
+                    cloned.SetAttributeValue(W.numId, newNumId);
                     var abstractNumIdElement = cloned.Element(W.abstractNumId);
                     if (abstractNumIdElement != null)
                         abstractNumIdElement.SetAttributeValue(W.val, definition.Value);
                     import.Add(cloned);
-                    numIdMap[fromNumId.Value] = maxNumId;
+                    numIdMap[fromNumId.Value] = newNumId;
                 }
                 else
                 {
@@ -519,7 +518,8 @@ internal static class PackageMerge
                     if (GetIntAttribute(existingNum.Element(W.abstractNumId), W.val) == targetAbstractId &&
                         XNode.DeepEquals(NormalizeNumOverridesForComparison(existingNum), normalizedOverrides))
                         continue;
-                    targetNumId = ++maxNumId;
+                    if (!TryTakeNextId(ref maxNumId, out targetNumId))
+                        continue; // No id is left to give it.
                     numIdMap[fromNumId.Value] = targetNumId;
                 }
 
@@ -593,6 +593,18 @@ internal static class PackageMerge
                 DrawingIds.RenumberVmlIds(_to);
                 return _pictureBulletIds[fromId] = id;
             }
+        }
+
+        /// <summary>The id after <paramref name="highest"/>, which then becomes the highest; false, with no id taken, when
+        /// <paramref name="highest"/> is already the highest id a document can hold, so a copy never wraps around to a
+        /// negative one (issues #1949, #1955).</summary>
+        private static bool TryTakeNextId(ref int highest, out int id)
+        {
+            id = 0;
+            if (highest == int.MaxValue)
+                return false;
+            id = ++highest;
+            return true;
         }
 
         /// <summary>
