@@ -1191,4 +1191,104 @@ public class DocxDiffNumberingRemapTests
         Assert.Empty(main.Descendants(W + "pPrChange"));
         Assert.Equal(2, numbering.Root!.Elements(W + "num").Count());
     }
+
+    /// <summary>A two-level list definition as the original writes it: level 0 decimal, level 1 lettered and marked
+    /// <c>w:tentative</c> (saved but not used) when <paramref name="tentative"/>. <paramref name="levelAttributes"/> are
+    /// written on each level, <paramref name="levelEnd"/> inside each level and <paramref name="definitionStart"/> before
+    /// the levels, as another writer, or a newer Word, adds them.</summary>
+    private static string TwoLevelDefinition(bool tentative = true, string levelAttributes = "", string levelEnd = "",
+        string definitionStart = "") =>
+        $"<w:abstractNum w:abstractNumId=\"0\">{definitionStart}" +
+        $"<w:lvl w:ilvl=\"0\"{levelAttributes}><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/>{levelEnd}</w:lvl>" +
+        $"<w:lvl w:ilvl=\"1\"{(tentative ? " w:tentative=\"1\"" : "")}{levelAttributes}><w:start w:val=\"1\"/><w:numFmt w:val=\"lowerLetter\"/>" +
+        $"<w:lvlText w:val=\"%2)\"/>{levelEnd}</w:lvl></w:abstractNum>";
+
+    /// <summary>Two items on list 1 of <paramref name="definition"/>, restarted at <paramref name="restartAt"/> when given; the
+    /// second item one level down when <paramref name="secondIndented"/>.</summary>
+    private static WmlDocument TwoLevelList(string definition, int? restartAt = null, bool secondIndented = false,
+        string closing = "closing text") => Ir.IrTestDocuments.FromParts(
+        ListItem("alpha item one", 1) + (secondIndented
+            ? "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"1\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>"
+            : ListItem("beta item two", 1)) + $"<w:p><w:r><w:t>{closing}</w:t></w:r></w:p>",
+        numberingInnerXml: definition + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>" + (restartAt is { } start
+            ? $"<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"{start}\"/></w:lvlOverride>" : "") + "</w:num>");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Consolidate_KeepsARestart_BesideAReviewerWhoFirstUsesALevelTheOriginalMarkedUnused(bool restarterFirst)
+    {
+        // Issue #1955: one reviewer restarts the list at 5; another moves an item one level down, and its copy, as Word
+        // does once a level is used, no longer marks that level tentative. That attribute changes no numbers, but the
+        // second reviewer read as changing the list's definition too, the two changes competed, and the restart was lost.
+        var original = TwoLevelList(TwoLevelDefinition());
+        var restarter = ("Restarter", TwoLevelList(TwoLevelDefinition(), restartAt: 5));
+        var indenter = ("Indenter", TwoLevelList(TwoLevelDefinition(tentative: false), secondIndented: true));
+
+        var result = restarterFirst ? Consolidate(original, restarter, indenter) : Consolidate(original, indenter, restarter);
+
+        Assert.Equal(new[] { "5. alpha item one", "a) beta item two" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two" }, Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    /// <summary>The original's definition (<see cref="TwoLevelDefinition"/>) as another writer saves it, by a name for
+    /// each way that changes no numbers.</summary>
+    private static string DefinitionWrittenOtherwise(string way) => way switch
+    {
+        "tentative cleared" => TwoLevelDefinition(tentative: false),
+        "template code" => TwoLevelDefinition(levelAttributes: " w:tplc=\"04090019\""),
+        "list type" => TwoLevelDefinition(definitionStart: "<w:multiLevelType w:val=\"hybridMultilevel\"/>"),
+        "left alignment" => TwoLevelDefinition(levelEnd: "<w:lvlJc w:val=\"left\"/>"),
+        "tab suffix" => TwoLevelDefinition(levelEnd: "<w:suff w:val=\"tab\"/>"),
+        _ => throw new System.ArgumentOutOfRangeException(nameof(way)),
+    };
+
+    [Theory]
+    [InlineData("tentative cleared")]
+    [InlineData("template code")]
+    [InlineData("list type")]
+    [InlineData("left alignment")]
+    [InlineData("tab suffix")]
+    public void Consolidate_KeepsARestart_BesideACopyWhoseListIsWrittenOtherwise(string way)
+    {
+        // Issue #1955: the second reviewer edits only text, in a copy whose list definition is written with markup that
+        // changes no numbers. It read as a change to the list competing with the restart, and the restart was lost.
+        var original = TwoLevelList(TwoLevelDefinition());
+
+        var result = Consolidate(original, ("Restarter", TwoLevelList(TwoLevelDefinition(), restartAt: 5)),
+            ("Editor", TwoLevelList(DefinitionWrittenOtherwise(way), closing: "closing text edited")));
+
+        Assert.Equal(new[] { "5. alpha item one", "6. beta item two" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Theory]
+    [InlineData("tentative cleared")]
+    [InlineData("template code")]
+    [InlineData("list type")]
+    [InlineData("left alignment")]
+    [InlineData("tab suffix")]
+    public void ListWrittenWithMarkupThatChangesNoNumbers_IsNoChangeToTheList(string way)
+    {
+        // Issue #1955: Compare moved every paragraph of such a list to a copy of its definition and marked each one as
+        // reformatted.
+        var (main, numbering) = OpenParts(DocxDiff.Compare(TwoLevelList(TwoLevelDefinition()),
+            TwoLevelList(DefinitionWrittenOtherwise(way), closing: "closing text edited")));
+
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+        Assert.Single(numbering.Root!.Elements(W + "num"));
+    }
+
+    [Theory]
+    [InlineData("<w:multiLevelType w:val=\"singleLevel\"/>", "")]
+    [InlineData("", "<w:lvlJc w:val=\"center\"/>")]
+    [InlineData("", "<w:suff w:val=\"space\"/>")]
+    public void ListWrittenToNumberOtherwise_IsAChangeToTheList(string definitionStart, string levelEnd)
+    {
+        // Control for #1955: a single-level list numbers each item at its first level, a centred number sits
+        // elsewhere, and a space after the number in place of a tab moves the text, so each is still a change.
+        var (main, _) = OpenParts(DocxDiff.Compare(TwoLevelList(TwoLevelDefinition()),
+            TwoLevelList(TwoLevelDefinition(levelEnd: levelEnd, definitionStart: definitionStart))));
+
+        Assert.Equal(2, main.Descendants(W + "pPrChange").Count());
+    }
 }

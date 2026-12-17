@@ -623,6 +623,23 @@ internal static class PackageMerge
                 else if (WordprocessingMLUtil.OnOffValue(restartAfterBreak.Value) == true)
                     restartAfterBreak.Value = "1";
             }
+            // Markup that changes no numbers, which writers add or drop on re-save (issue #1955): the list type, which
+            // numbers differently only when single-level (every item then takes the first level, as Docxodus's list
+            // numbering reads it, after Word); and, on each level, w:tentative (a level saved but not yet used) and
+            // w:tplc (where an application's user interface shows the level), both of which ECMA-376 Part 1, 17.9.6,
+            // keeps out of the document's content, an alignment of left or start, which is what none means, and a tab
+            // after the number, which is what no w:suff means.
+            if ((string?)normalized.Element(W.multiLevelType)?.Attribute(W.val) != "singleLevel")
+                normalized.Element(W.multiLevelType)?.Remove();
+            foreach (var level in normalized.Elements(W.lvl))
+            {
+                level.Attribute(W.tentative)?.Remove();
+                level.Attribute(W.tplc)?.Remove();
+                if ((string?)level.Element(W.lvlJc)?.Attribute(W.val) is "left" or "start")
+                    level.Element(W.lvlJc)!.Remove();
+                if ((string?)level.Element(W.suff)?.Attribute(W.val) == "tab")
+                    level.Element(W.suff)!.Remove();
+            }
             return normalized;
         }
 
