@@ -1154,4 +1154,41 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
         Assert.Single(OpenParts(result).Numbering.Root!.Elements(W + "num"));
     }
+
+    /// <summary>Three items that take their numbering from the paragraph style <c>Item</c>, which numbers with list 1;
+    /// no item names the list itself. The list's instance restarts at <paramref name="restartAt"/> when given, and
+    /// <paramref name="spareRestart"/> adds a second instance of its definition, restarting at 3, that nothing uses.</summary>
+    private static WmlDocument StyleNumberedList(int? restartAt, string third = "gamma item three", bool spareRestart = false) =>
+        Ir.IrTestDocuments.FromParts(
+        string.Concat(new[] { "alpha item one", "beta item two", third }.Select(text =>
+            $"<w:p><w:pPr><w:pStyle w:val=\"Item\"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")),
+        "<w:style w:type=\"paragraph\" w:styleId=\"Item\"><w:name w:val=\"Item\"/><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>",
+        ListDefinition(0, "decimal") + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>" + (restartAt is { } start
+            ? $"<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"{start}\"/></w:lvlOverride>" : "") + "</w:num>" +
+            (spareRestart ? "<w:num w:numId=\"2\"><w:abstractNumId w:val=\"0\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"3\"/></w:lvlOverride></w:num>" : ""));
+
+    [Fact]
+    public void ListAParagraphStyleNumbers_RestartedByItsInstance_IsTrackedAsANumberingChange()
+    {
+        // Issue #1955: every item takes its numbering from its paragraph style, and the revised document restarts the
+        // list at 5 on its w:num. No paragraph names the list, so the copy counted it as unused, and it took the
+        // restarted instance for the original's one because the two share a definition, without comparing their
+        // restarts: the restart was lost.
+        var result = DocxDiff.Compare(StyleNumberedList(restartAt: null), StyleNumberedList(restartAt: 5));
+
+        Assert.Equal(new[] { "5. alpha item one", "6. beta item two", "7. gamma item three" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "3. gamma item three" }, Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
+    public void AnUnusedListInstanceBothDocumentsHaveAlike_IsNotCopiedAgain()
+    {
+        // Control for #1955: an instance no paragraph uses, the same in both documents, restarts included, is the
+        // original's own; only an item's text changes.
+        var (main, numbering) = OpenParts(DocxDiff.Compare(StyleNumberedList(restartAt: null, spareRestart: true),
+            StyleNumberedList(restartAt: null, "gamma item changed", spareRestart: true)));
+
+        Assert.Empty(main.Descendants(W + "pPrChange"));
+        Assert.Equal(2, numbering.Root!.Elements(W + "num").Count());
+    }
 }

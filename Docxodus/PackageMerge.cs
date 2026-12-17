@@ -500,8 +500,12 @@ internal static class PackageMerge
                 }
                 else
                 {
-                    if (GetIntAttribute(existingNum.Element(W.abstractNumId), W.val) == targetAbstractId)
-                        continue; // The destination already carries this exact instance.
+                    // The destination already carries this exact instance: the same definition and the same restarts.
+                    // A list only a paragraph style numbers counts as unused, as no paragraph names it, so its restart
+                    // reaches here with the destination's own definition (issue #1955).
+                    if (GetIntAttribute(existingNum.Element(W.abstractNumId), W.val) == targetAbstractId &&
+                        XNode.DeepEquals(NormalizeNumOverridesForComparison(existingNum), normalizedOverrides))
+                        continue;
                     targetNumId = ++maxNumId;
                     numIdMap[fromNumId.Value] = targetNumId;
                 }
