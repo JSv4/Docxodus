@@ -2904,7 +2904,7 @@ internal static class IrCompositeMerger
                 continue;
             var sig = IrModeledFormat.BlockSignature(rp, settings);
             if (sig != baseSig)
-                changers.Add((reviewer, reviewers[reviewer].Author, op, sig, ListKey(rp, reviewers[reviewer].Ir.Numbering, baseNumbering)));
+                changers.Add((reviewer, reviewers[reviewer].Author, op, sig, ListKey(rp, reviewers[reviewer].Ir, baseNumbering)));
         }
         if (changers.Count == 0)
             return (-1, null);
@@ -2932,18 +2932,25 @@ internal static class IrCompositeMerger
 
     /// <summary>The list <paramref name="paragraph"/> is numbered with (issue #1955): one of the original's lists by its
     /// id, as a reviewer's change to such a list is decided apart from its paragraphs, and a list of the reviewer's own
-    /// as <paramref name="numbering"/>, the reviewer's, defines it: each level's format, start and text, and the
-    /// instance's restarts. Empty for a paragraph in no list.</summary>
-    private static string ListKey(IrParagraph paragraph, IrNumberingRegistry numbering, IrNumberingRegistry baseNumbering)
+    /// as <paramref name="document"/>, the reviewer's, defines it: each level's format, start and text, and the
+    /// instance's restarts. A definition that only names a numbering style (<c>w:numStyleLink</c>) takes its levels
+    /// from the list that style numbers with, as Word reads it. Empty for a paragraph in no list.</summary>
+    private static string ListKey(IrParagraph paragraph, IrDocument document, IrNumberingRegistry baseNumbering)
     {
         if (paragraph.List is not { } list)
             return "";
         if (baseNumbering.Nums.ContainsKey(list.NumId))
             return list.NumId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var numbering = document.Numbering;
         var num = numbering.Nums.GetValueOrDefault(list.NumId);
-        var levels = num is not null && numbering.AbstractNums.TryGetValue(num.AbstractNumId, out var definition)
-            ? definition.Levels.OrderBy(l => l.Key).Select(l => $"{l.Key}:{l.Value.NumberFormat}:{l.Value.Start}:{l.Value.LvlText}")
-            : [];
+        var definition = num is null ? null : numbering.AbstractNums.GetValueOrDefault(num.AbstractNumId);
+        XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        if (definition?.NumStyleLink is { } link && document.Styles.Styles.TryGetValue(link, out var style) &&
+            int.TryParse((string?)style.PPr?.Element(w + "numPr")?.Element(w + "numId")?.Attribute(w + "val"),
+                System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var styleNumId) &&
+            numbering.Nums.TryGetValue(styleNumId, out var styleNum))
+            definition = numbering.AbstractNums.GetValueOrDefault(styleNum.AbstractNumId) ?? definition;
+        var levels = definition?.Levels.OrderBy(l => l.Key).Select(l => $"{l.Key}:{l.Value.NumberFormat}:{l.Value.Start}:{l.Value.LvlText}") ?? [];
         var restarts = num?.StartOverrides.OrderBy(o => o.Key).Select(o => $"{o.Key}@{o.Value}") ?? [];
         return string.Join("|", levels) + "#" + string.Join("|", restarts);
     }

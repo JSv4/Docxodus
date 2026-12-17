@@ -1330,4 +1330,36 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "3. first continued item", "4. second continued item" },
             Labels(RevisionProcessor.AcceptRevisions(result)));
     }
+
+    /// <summary>The original's two items moved to list 3, which a numbering style defines, as Word writes such a list:
+    /// definition 1 holds the levels and links to the style <paramref name="styleName"/>, list 2 is its instance and the
+    /// style's own list, and definition 2, which list 3 uses, only names the style.</summary>
+    private static WmlDocument ItemsOnAStyleDefinedList(string styleName, string format) => Ir.IrTestDocuments.FromParts(
+        ListItem("alpha item one", 3) + ListItem("beta item two", 3) +
+            "<w:p><w:r><w:t>middle text</w:t></w:r></w:p><w:p><w:r><w:t>closing text</w:t></w:r></w:p>",
+        $"<w:style w:type=\"numbering\" w:customStyle=\"1\" w:styleId=\"{styleName}\"><w:name w:val=\"{styleName}\"/>" +
+            "<w:pPr><w:numPr><w:numId w:val=\"2\"/></w:numPr></w:pPr></w:style>",
+        ListDefinition(0, "decimal") +
+            ListDefinition(1, format).Replace("<w:lvl ", $"<w:styleLink w:val=\"{styleName}\"/><w:lvl ") +
+            $"<w:abstractNum w:abstractNumId=\"2\"><w:numStyleLink w:val=\"{styleName}\"/></w:abstractNum>" +
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>" +
+            "<w:num w:numId=\"3\"><w:abstractNumId w:val=\"2\"/></w:num>");
+
+    [Theory]
+    [InlineData("BulletList", "bullet", 2)]
+    [InlineData("RomanList", "upperRoman", 0)]
+    public void Consolidate_ComparesListsANumberingStyleDefines_ByTheListTheStyleDefines(string secondStyle, string secondFormat, int conflicts)
+    {
+        // Issue #1955: two reviewers move the list's items to lists of their own that numbering styles define. Such a
+        // list's definition only names its style, so the two read as the same list however their styles number: the
+        // first reviewer's change was applied and the other's lost, with no conflict. Lists defined alike still agree.
+        var original = TwoItemList();
+        var reviewers = new[]
+        {
+            new DocxDiffReviewer { Author = "Roman", Document = ItemsOnAStyleDefinedList("RomanList", "upperRoman") },
+            new DocxDiffReviewer { Author = "Other", Document = ItemsOnAStyleDefinedList(secondStyle, secondFormat) },
+        };
+
+        Assert.Equal(conflicts, DocxDiff.GetConflicts(original, reviewers).Count);
+    }
 }

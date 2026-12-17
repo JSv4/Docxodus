@@ -3754,7 +3754,10 @@ internal static class IrReader
                         }
                     }
 
-                    abstractNums[absId.Value] = new IrAbstractNum(absId.Value, levels);
+                    abstractNums[absId.Value] = new IrAbstractNum(absId.Value, levels)
+                    {
+                        NumStyleLink = AttrVal(absEl.Element(W + "numStyleLink")),
+                    };
                 }
                 catch (Exception e) when (IsTolerableRegistryException(e))
                 {
