@@ -173,6 +173,76 @@ public sealed class DeliverableVerifierTests
         Assert.Contains(result.Findings, finding => finding.Code == "workflow.content_control_placeholder");
     }
 
+    /// <summary>
+    /// A field deleted with change tracking holds its instruction in <c>w:delInstrText</c>, which is how Word and
+    /// Docxodus's own redlines write it. The verifier read only <c>w:instrText</c>, so it took every deleted field for one
+    /// with no instruction (issue #1954). A field needs an instruction in each view of the document that keeps it, so the
+    /// controls still report a deleted field with no instruction, or only spaces, and a kept field whose instruction alone
+    /// was deleted (Accept All leaves it none) or alone inserted (Reject All does).
+    /// </summary>
+    [Theory]
+    [InlineData("deleted field", "del", "del:<w:delInstrText xml:space=\"preserve\"> PAGEREF _Toc1 \\h </w:delInstrText>", false)]
+    [InlineData("control: instruction changed with tracking", "",
+        "ins:<w:instrText xml:space=\"preserve\"> REF _Ref2 \\h </w:instrText>|" +
+        "del:<w:delInstrText xml:space=\"preserve\"> REF _Ref1 \\h </w:delInstrText>", false)]
+    [InlineData("control: deleted field with no instruction", "del", "", true)]
+    [InlineData("control: deleted field whose instruction is only spaces", "del",
+        "del:<w:delInstrText xml:space=\"preserve\">   </w:delInstrText>", true)]
+    [InlineData("control: kept field whose instruction alone was deleted", "",
+        "del:<w:delInstrText xml:space=\"preserve\"> REF _Ref1 \\h </w:delInstrText>", true)]
+    [InlineData("kept field whose instruction alone was inserted", "",
+        "ins:<w:instrText xml:space=\"preserve\"> REF _Ref1 \\h </w:instrText>", true)]
+    public void A_field_needs_an_instruction_in_each_view_that_keeps_it(
+        string shape, string fieldRevision, string instructionRuns, bool flagged)
+    {
+        // Each piece is one run, wrapped in a tracked insertion or deletion when its revision is named.
+        int id = 0;
+        string Run(string revision, string content) => revision == ""
+            ? $"<w:r>{content}</w:r>"
+            : $"<w:{revision} w:id=\"{++id}\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r>{content}</w:r></w:{revision}>";
+        var instruction = string.Concat(instructionRuns.Split('|', StringSplitOptions.RemoveEmptyEntries)
+            .Select(piece => Run(piece[..3], piece[4..])));
+        var document = IrTestDocuments.FromBodyXml(
+            "<w:p><w:r><w:t xml:space=\"preserve\">See page </w:t></w:r>" +
+            Run(fieldRevision, "<w:fldChar w:fldCharType=\"begin\"/>") + instruction +
+            Run(fieldRevision, "<w:fldChar w:fldCharType=\"separate\"/>") +
+            Run(fieldRevision, fieldRevision == "del" ? "<w:delText>3</w:delText>" : "<w:t>3</w:t>") +
+            Run(fieldRevision, "<w:fldChar w:fldCharType=\"end\"/>") + "</w:p>");
+
+        var result = DeliverableVerifier.VerifyDeliverable(document.DocumentByteArray);
+
+        Assert.True(result.AnalysisCompleted, shape);
+        Assert.Equal(flagged, result.Findings.Any(finding => finding.Code == "structure.field_instruction_missing"));
+        Assert.DoesNotContain(result.Findings, finding => finding.Code == "structure.field_sequence_invalid");
+    }
+
+    /// <summary>
+    /// The redline of two documents that differ only by a paragraph holding a <c>PAGEREF</c> field passes the
+    /// verifier's field checks: the deleted field's instruction is read from <c>w:delInstrText</c> (issue #1954).
+    /// </summary>
+    [Fact]
+    public void A_redline_that_deletes_a_field_has_no_field_instruction_finding()
+    {
+        const string kept = "<w:p><w:r><w:t>Intro text stays.</w:t></w:r></w:p>";
+        const string tail = "<w:p><w:r><w:t>Tail stays.</w:t></w:r></w:p>";
+        var original = IrTestDocuments.FromBodyXml(kept +
+            "<w:p><w:r><w:t xml:space=\"preserve\">See page </w:t></w:r>" +
+            "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" +
+            "<w:r><w:instrText xml:space=\"preserve\"> PAGEREF _Toc1 \\h </w:instrText></w:r>" +
+            "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>3</w:t></w:r>" +
+            "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>" + tail);
+        var revised = IrTestDocuments.FromBodyXml(kept + tail);
+
+        var redline = DocxCompare.Compare(original, revised);
+        var result = DeliverableVerifier.VerifyDeliverable(redline);
+
+        using var zip = new ZipArchive(new MemoryStream(redline.DocumentByteArray), ZipArchiveMode.Read);
+        using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
+        var body = XDocument.Parse(reader.ReadToEnd());
+        Assert.Contains(body.Descendants(XName.Get("delInstrText", W)), e => e.Value.Contains("PAGEREF"));
+        Assert.DoesNotContain(result.Findings, finding => finding.Code.StartsWith("structure.field_", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Placeholder_policy_and_report_only_mode_are_explicit()
     {
