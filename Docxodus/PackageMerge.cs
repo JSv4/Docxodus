@@ -110,14 +110,20 @@ internal static class PackageMerge
         /// WmlComparer and Consolidate call sites.</para>
         /// <para>The legacy copy gives a renumbered source instance an id above both the destination's highest numId and
         /// <paramref name="numIdFloor"/>: Consolidate passes the highest numId of the base and of every reviewer, so the
-        /// copy of a list a reviewer restarted never takes the id of a list another source adds (issue #1949).</para></summary>
+        /// copy of a list a reviewer restarted never takes the id of a list another source adds (issue #1949).</para>
+        /// <para><paramref name="ownFromNumIds"/> are source lists no other document has, such as a list a reviewer adds:
+        /// each is copied onto a definition of its own, never onto a destination definition alike, whose count it would
+        /// share, and under a fresh id when another list holds its own, as the alignment-aware copy imports a list
+        /// (issue #1955). One that shares its definition with another of the source's lists, a new instance of that list,
+        /// shares the definition that list resolves to here, and so goes on with its count. The returned map then covers
+        /// them too.</para></summary>
         /// <remarks><paramref name="fromPackage"/> and <paramref name="toPackage"/> are the two documents' own
         /// packages (their <see cref="OpenXmlMemoryStreamDocument"/>s'), which the picture bullets' images are
         /// copied through.</remarks>
         internal static Dictionary<int, int> CopyMissingNumberingFromOneDocToAnother(WordprocessingDocument wDocFrom, WordprocessingDocument wDocTo,
             Package fromPackage, Package toPackage,
             IReadOnlyCollection<(int FromNumId, int ToNumId)>? alignedNumIdPairs = null,
-            IReadOnlySet<int>? usedFromNumIds = null, int numIdFloor = 0)
+            IReadOnlySet<int>? usedFromNumIds = null, int numIdFloor = 0, IReadOnlySet<int>? ownFromNumIds = null)
         {
             var numIdMap = new Dictionary<int, int>();
             var fromNumberingPart = wDocFrom.MainDocumentPart!.NumberingDefinitionsPart;
@@ -172,12 +178,39 @@ internal static class PackageMerge
             var abstractNumIdMap = new Dictionary<int, int>();
             var normalized = AbstractNumComparisonForms();
 
+            // The definitions only the source's own lists use are copied with those lists, below.
+            bool IsOwn(XElement num) => ownFromNumIds?.Contains(GetIntAttribute(num, W.numId) ?? -1) == true;
+            var sharedDefinitions = fromNumberingXDoc.Root!.Elements(W.num).Where(num => !IsOwn(num))
+                .Select(num => GetIntAttribute(num.Element(W.abstractNumId), W.val)).ToHashSet();
+            var ownDefinitions = fromNumberingXDoc.Root!.Elements(W.num).Where(IsOwn)
+                .Select(num => GetIntAttribute(num.Element(W.abstractNumId), W.val)).Where(id => !sharedDefinitions.Contains(id)).ToHashSet();
+            var ownDefinitionIds = new Dictionary<int, int>();
+            var importedDefinitions = new HashSet<int>();
+
+            // A copy of a source definition of its own, one for each source definition however many lists use it, as
+            // the source shares it; null for a definition the source does not have.
+            int? CopyOfDefinition(int fromAbstractId)
+            {
+                if (ownDefinitionIds.TryGetValue(fromAbstractId, out var copyId))
+                    return copyId;
+                var sourceDefinition = fromNumberingXDoc.Root!.Elements(W.abstractNum)
+                    .FirstOrDefault(e => GetIntAttribute(e, W.abstractNumId) == fromAbstractId);
+                if (sourceDefinition is null)
+                    return null;
+                copyId = toNumberingXDoc.Root!.Elements(W.abstractNum)
+                    .Select(e => GetIntAttribute(e, W.abstractNumId) ?? 0).DefaultIfEmpty(-1).Max() + 1;
+                var definitionCopy = new XElement(sourceDefinition);
+                definitionCopy.SetAttributeValue(W.abstractNumId, copyId);
+                import.Add(definitionCopy);
+                return ownDefinitionIds[fromAbstractId] = copyId;
+            }
+
             // Copy abstractNum elements, reusing existing definitions with matching content
             foreach (var abstractNum in fromNumberingXDoc.Root!.Elements(W.abstractNum))
             {
                 var fromAbstractNumId = GetIntAttribute(abstractNum, W.abstractNumId);
-                if (fromAbstractNumId == null)
-                    continue; // Skip malformed elements
+                if (fromAbstractNumId == null || ownDefinitions.Contains(fromAbstractNumId))
+                    continue; // Skip malformed elements, and the definitions of the source's own lists
 
                 var normalizedFrom = normalized(abstractNum);
 
@@ -218,12 +251,15 @@ internal static class PackageMerge
                 var cloned = new XElement(abstractNum);
                 cloned.SetAttributeValue(W.abstractNumId, targetId);
                 abstractNumIdMap[fromAbstractNumId.Value] = targetId;
+                importedDefinitions.Add(targetId);
 
                 import.Add(cloned);
             }
 
-            // Copy num elements that don't exist in destination
-            foreach (var num in fromNumberingXDoc.Root!.Elements(W.num))
+            // Copy num elements that don't exist in destination. The source's own lists come last: one that shares a
+            // definition with another of the source's lists takes the definition that list resolves to here.
+            var resolvedDefinitions = new Dictionary<int, int>();
+            foreach (var num in fromNumberingXDoc.Root!.Elements(W.num).OrderBy(IsOwn))
             {
                 var fromNumId = GetIntAttribute(num, W.numId);
                 var fromAbstractNumIdRef = GetIntAttribute(num.Element(W.abstractNumId), W.val);
@@ -238,6 +274,27 @@ internal static class PackageMerge
                 var existingNum = toNumberingXDoc.Root!
                     .Elements(W.num)
                     .FirstOrDefault(e => GetIntAttribute(e, W.numId) == fromNumId);
+
+                if (IsOwn(num))
+                {
+                    // A definition only the source's own lists use is copied for them. One the source shares with
+                    // another of its lists, as Word numbers two instances of one definition, keeps sharing it here:
+                    // the items of the new instance go on counting from that list's (issue #1955).
+                    int? ownDefinition = resolvedDefinitions.TryGetValue(fromAbstractNumIdRef.Value, out var shared)
+                        ? shared : CopyOfDefinition(fromAbstractNumIdRef.Value);
+                    if (ownDefinition is not { } ownDefinitionId)
+                        continue; // A dangling reference: nothing to copy.
+                    var ownNumId = fromNumId.Value;
+                    if (existingNum != null && !TryTakeNextId(ref maxNumId, out ownNumId))
+                        continue; // No id is left to give it.
+                    var ownCopy = new XElement(num);
+                    ownCopy.SetAttributeValue(W.numId, ownNumId);
+                    ownCopy.Element(W.abstractNumId)!.SetAttributeValue(W.val, ownDefinitionId);
+                    import.Add(ownCopy);
+                    if (ownNumId != fromNumId.Value)
+                        numIdMap[fromNumId.Value] = ownNumId;
+                    continue;
+                }
 
                 if (existingNum != null)
                 {
@@ -255,25 +312,32 @@ internal static class PackageMerge
                     if (sameDefinition &&
                         XNode.DeepEquals(NormalizeNumOverridesForComparison(existingNum), NormalizeNumOverridesForComparison(num)))
                     {
+                        if (existingAbstractNumIdRef is { } same)
+                            resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, same);
                         continue;
                     }
-                    if (maxNumId == int.MaxValue)
-                        continue; // No id is left to give it.
-
                     // Another definition or other overrides - need a new numId. Other overrides on the same definition
-                    // are a restart of the list, which goes on the list's own definition, as Word writes one.
-                    maxNumId++;
+                    // are a restart of the list, which goes on the list's own definition, as Word writes one. Another
+                    // definition gets one of its own unless the copy has just added it: one alike a definition already
+                    // here would share that list's count (issue #1955).
+                    int? definition = sameDefinition ? existingAbstractNumIdRef
+                        : importedDefinitions.Contains(mappedAbstractNumId) ? mappedAbstractNumId
+                        : CopyOfDefinition(fromAbstractNumIdRef.Value);
+                    if (definition is null || !TryTakeNextId(ref maxNumId, out var newNumId))
+                        continue; // No definition to give it, or no id left to give it.
+                    resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, definition.Value);
                     var cloned = new XElement(num);
-                    cloned.SetAttributeValue(W.numId, maxNumId);
+                    cloned.SetAttributeValue(W.numId, newNumId);
                     var abstractNumIdElement = cloned.Element(W.abstractNumId);
                     if (abstractNumIdElement != null)
-                        abstractNumIdElement.SetAttributeValue(W.val, sameDefinition ? existingAbstractNumIdRef : mappedAbstractNumId);
+                        abstractNumIdElement.SetAttributeValue(W.val, definition.Value);
                     import.Add(cloned);
-                    numIdMap[fromNumId.Value] = maxNumId;
+                    numIdMap[fromNumId.Value] = newNumId;
                 }
                 else
                 {
                     // No existing num with this ID, copy with remapped abstractNumId
+                    resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, mappedAbstractNumId);
                     var cloned = new XElement(num);
                     if (mappedAbstractNumId != fromAbstractNumIdRef.Value)
                     {
@@ -448,9 +512,14 @@ internal static class PackageMerge
                 }
                 else
                 {
-                    if (GetIntAttribute(existingNum.Element(W.abstractNumId), W.val) == targetAbstractId)
-                        continue; // The destination already carries this exact instance.
-                    targetNumId = ++maxNumId;
+                    // The destination already carries this exact instance: the same definition and the same restarts.
+                    // A list only a paragraph style numbers counts as unused, as no paragraph names it, so its restart
+                    // reaches here with the destination's own definition (issue #1955).
+                    if (GetIntAttribute(existingNum.Element(W.abstractNumId), W.val) == targetAbstractId &&
+                        XNode.DeepEquals(NormalizeNumOverridesForComparison(existingNum), normalizedOverrides))
+                        continue;
+                    if (!TryTakeNextId(ref maxNumId, out targetNumId))
+                        continue; // No id is left to give it.
                     numIdMap[fromNumId.Value] = targetNumId;
                 }
 
@@ -526,6 +595,18 @@ internal static class PackageMerge
             }
         }
 
+        /// <summary>The id after <paramref name="highest"/>, which then becomes the highest; false, with no id taken, when
+        /// <paramref name="highest"/> is already the highest id a document can hold, so a copy never wraps around to a
+        /// negative one (issues #1949, #1955).</summary>
+        private static bool TryTakeNextId(ref int highest, out int id)
+        {
+            id = 0;
+            if (highest == int.MaxValue)
+                return false;
+            id = ++highest;
+            return true;
+        }
+
         /// <summary>
         /// Safely extracts an integer value from an XAttribute.
         /// </summary>
@@ -557,6 +638,33 @@ internal static class PackageMerge
             normalized.Element(W.nsid)?.Remove();
             // tmpl is auto-generated and may differ
             normalized.Element(W.tmpl)?.Remove();
+            // Word 2013 and later write w15:restartNumberingAfterBreak="0" on every definition they save. Switched off
+            // it means what its absence means; switched on (numbering restarts in each section, [MS-DOCX] 2.5.2.1) it is
+            // one setting however it is written (issue #1955).
+            if (normalized.Attribute(W15.w15 + "restartNumberingAfterBreak") is { } restartAfterBreak)
+            {
+                if (WordprocessingMLUtil.OnOffValue(restartAfterBreak.Value) == false)
+                    restartAfterBreak.Remove();
+                else if (WordprocessingMLUtil.OnOffValue(restartAfterBreak.Value) == true)
+                    restartAfterBreak.Value = "1";
+            }
+            // Markup that changes no numbers, which writers add or drop on re-save (issue #1955): the list type, which
+            // numbers differently only when single-level (every item then takes the first level, as Docxodus's list
+            // numbering reads it, after Word); and, on each level, w:tentative (a level saved but not yet used) and
+            // w:tplc (where an application's user interface shows the level), both of which ECMA-376 Part 1, 17.9.6,
+            // keeps out of the document's content, an alignment of left or start, which is what none means, and a tab
+            // after the number, which is what no w:suff means.
+            if ((string?)normalized.Element(W.multiLevelType)?.Attribute(W.val) != "singleLevel")
+                normalized.Element(W.multiLevelType)?.Remove();
+            foreach (var level in normalized.Elements(W.lvl))
+            {
+                level.Attribute(W.tentative)?.Remove();
+                level.Attribute(W.tplc)?.Remove();
+                if ((string?)level.Element(W.lvlJc)?.Attribute(W.val) is "left" or "start")
+                    level.Element(W.lvlJc)!.Remove();
+                if ((string?)level.Element(W.suff)?.Attribute(W.val) == "tab")
+                    level.Element(W.suff)!.Remove();
+            }
             return normalized;
         }
 
@@ -575,24 +683,21 @@ internal static class PackageMerge
 
         /// <summary>Whether the instances <paramref name="numId"/> and <paramref name="otherNumId"/> of the numbering part
         /// <paramref name="numbering"/> number alike: the same definition and the same level overrides (issue #1949).</summary>
-        internal static bool NumberAlike(XDocument numbering, int numId, int otherNumId)
+        internal static bool NumberAlike(XDocument numbering, int numId, int otherNumId) =>
+            NumberAlike(numbering, numId, numbering, otherNumId);
+
+        /// <summary>Whether the instance <paramref name="numId"/> of the numbering part <paramref name="numbering"/> and
+        /// the instance <paramref name="otherNumId"/> of <paramref name="otherNumbering"/> number alike: definitions
+        /// alike and the same level overrides, as a list of one document reads in another (issue #1955).</summary>
+        internal static bool NumberAlike(XDocument numbering, int numId, XDocument otherNumbering, int otherNumId)
         {
-            XElement? Num(int id) => numbering.Root?.Elements(W.num).FirstOrDefault(e => GetIntAttribute(e, W.numId) == id);
-            XElement? Definition(XElement num) => numbering.Root!.Elements(W.abstractNum).FirstOrDefault(e =>
+            static XElement? Num(XDocument part, int id) => part.Root?.Elements(W.num).FirstOrDefault(e => GetIntAttribute(e, W.numId) == id);
+            static XElement? Definition(XDocument part, XElement num) => part.Root!.Elements(W.abstractNum).FirstOrDefault(e =>
                 GetIntAttribute(e, W.abstractNumId) == GetIntAttribute(num.Element(W.abstractNumId), W.val));
-            return Num(numId) is { } a && Num(otherNumId) is { } b &&
-                Definition(a) is { } definitionA && Definition(b) is { } definitionB &&
+            return Num(numbering, numId) is { } a && Num(otherNumbering, otherNumId) is { } b &&
+                Definition(numbering, a) is { } definitionA && Definition(otherNumbering, b) is { } definitionB &&
                 XNode.DeepEquals(NormalizeAbstractNumForComparison(definitionA), NormalizeAbstractNumForComparison(definitionB)) &&
                 XNode.DeepEquals(NormalizeNumOverridesForComparison(a), NormalizeNumOverridesForComparison(b));
-        }
-
-        /// <summary>Whether the instances <paramref name="numId"/> and <paramref name="otherNumId"/> of the numbering part
-        /// <paramref name="numbering"/> share one definition, the same <c>w:abstractNum</c>.</summary>
-        internal static bool ShareDefinition(XDocument numbering, int numId, int otherNumId)
-        {
-            int? Definition(int id) => GetIntAttribute(numbering.Root?.Elements(W.num)
-                .FirstOrDefault(e => GetIntAttribute(e, W.numId) == id)?.Element(W.abstractNumId), W.val);
-            return Definition(numId) is { } definition && Definition(otherNumId) == definition;
         }
 
         /// <summary>

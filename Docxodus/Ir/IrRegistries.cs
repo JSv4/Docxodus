@@ -67,7 +67,12 @@ internal sealed record IrNumLevel(int Ilvl, string NumberFormat, int? Start, str
 /// <c>w:ilvl</c>. <see cref="Levels"/> may be empty when the abstract num only carries a
 /// <c>w:numStyleLink</c> indirection (not resolved at this tier — see TODO in the reader).
 /// </summary>
-internal sealed record IrAbstractNum(int AbstractNumId, IReadOnlyDictionary<int, IrNumLevel> Levels);
+internal sealed record IrAbstractNum(int AbstractNumId, IReadOnlyDictionary<int, IrNumLevel> Levels)
+{
+    /// <summary>The numbering style a definition with no levels of its own takes them from (<c>w:numStyleLink</c>), or
+    /// null.</summary>
+    public string? NumStyleLink { get; init; }
+}
 
 /// <summary>
 /// A concrete numbering instance (<c>w:num</c>): its id, the abstract num it references, and any
