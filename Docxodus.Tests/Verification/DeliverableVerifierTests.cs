@@ -174,39 +174,46 @@ public sealed class DeliverableVerifierTests
     }
 
     /// <summary>
-    /// A field deleted with change tracking holds its instruction in <c>w:delInstrText</c> (ECMA-376 §17.16.13),
-    /// which is how Word, and every redline that deletes a cross-reference or a contents entry, writes it. The
-    /// verifier read only <c>w:instrText</c>, so it took every deleted field for one with no instruction (issue #1954).
-    /// The controls keep the finding for a deleted field that really has no instruction, or only spaces.
+    /// A field deleted with change tracking holds its instruction in <c>w:delInstrText</c>, which is how Word and
+    /// Docxodus's own redlines write it. The verifier read only <c>w:instrText</c>, so it took every deleted field for one
+    /// with no instruction (issue #1954). A field needs an instruction in each view of the document that keeps it, so the
+    /// controls still report a deleted field with no instruction, or only spaces, and a kept field whose instruction alone
+    /// was deleted (Accept All leaves it none) or alone inserted (Reject All does).
     /// </summary>
     [Theory]
-    [InlineData("deleted field", "<w:delInstrText xml:space=\"preserve\"> PAGEREF _Toc1 \\h </w:delInstrText>", false)]
-    [InlineData("instruction changed with tracking",
-        "<w:delInstrText xml:space=\"preserve\"> REF _Ref1 \\h </w:delInstrText></w:r></w:del>" +
-        "<w:ins w:id=\"9\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r>" +
-        "<w:instrText xml:space=\"preserve\"> REF _Ref2 \\h </w:instrText></w:r></w:ins>" +
-        "<w:del w:id=\"10\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:t/>", false)]
-    [InlineData("control: deleted field with no instruction", "<w:t/>", true)]
-    [InlineData("control: deleted field whose instruction is only spaces",
-        "<w:delInstrText xml:space=\"preserve\">   </w:delInstrText>", true)]
-    public void A_tracked_deleted_field_reads_its_instruction_from_delInstrText(
-        string shape, string instructionRunContent, bool flagged)
+    [InlineData("deleted field", "del", "del:<w:delInstrText xml:space=\"preserve\"> PAGEREF _Toc1 \\h </w:delInstrText>", false)]
+    [InlineData("control: instruction changed with tracking", "",
+        "ins:<w:instrText xml:space=\"preserve\"> REF _Ref2 \\h </w:instrText>|" +
+        "del:<w:delInstrText xml:space=\"preserve\"> REF _Ref1 \\h </w:delInstrText>", false)]
+    [InlineData("control: deleted field with no instruction", "del", "", true)]
+    [InlineData("control: deleted field whose instruction is only spaces", "del",
+        "del:<w:delInstrText xml:space=\"preserve\">   </w:delInstrText>", true)]
+    [InlineData("control: kept field whose instruction alone was deleted", "",
+        "del:<w:delInstrText xml:space=\"preserve\"> REF _Ref1 \\h </w:delInstrText>", true)]
+    [InlineData("kept field whose instruction alone was inserted", "",
+        "ins:<w:instrText xml:space=\"preserve\"> REF _Ref1 \\h </w:instrText>", true)]
+    public void A_field_needs_an_instruction_in_each_view_that_keeps_it(
+        string shape, string fieldRevision, string instructionRuns, bool flagged)
     {
-        static string Deleted(int id, string runContent) =>
-            $"<w:del w:id=\"{id}\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r>{runContent}</w:r></w:del>";
+        // Each piece is one run, wrapped in a tracked insertion or deletion when its revision is named.
+        int id = 0;
+        string Run(string revision, string content) => revision == ""
+            ? $"<w:r>{content}</w:r>"
+            : $"<w:{revision} w:id=\"{++id}\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"><w:r>{content}</w:r></w:{revision}>";
+        var instruction = string.Concat(instructionRuns.Split('|', StringSplitOptions.RemoveEmptyEntries)
+            .Select(piece => Run(piece[..3], piece[4..])));
         var document = IrTestDocuments.FromBodyXml(
             "<w:p><w:r><w:t xml:space=\"preserve\">See page </w:t></w:r>" +
-            Deleted(1, "<w:fldChar w:fldCharType=\"begin\"/>") +
-            Deleted(2, instructionRunContent) +
-            Deleted(3, "<w:fldChar w:fldCharType=\"separate\"/>") +
-            Deleted(4, "<w:delText>3</w:delText>") +
-            Deleted(5, "<w:fldChar w:fldCharType=\"end\"/>") + "</w:p>");
+            Run(fieldRevision, "<w:fldChar w:fldCharType=\"begin\"/>") + instruction +
+            Run(fieldRevision, "<w:fldChar w:fldCharType=\"separate\"/>") +
+            Run(fieldRevision, fieldRevision == "del" ? "<w:delText>3</w:delText>" : "<w:t>3</w:t>") +
+            Run(fieldRevision, "<w:fldChar w:fldCharType=\"end\"/>") + "</w:p>");
 
         var result = DeliverableVerifier.VerifyDeliverable(document.DocumentByteArray);
 
+        Assert.True(result.AnalysisCompleted, shape);
         Assert.Equal(flagged, result.Findings.Any(finding => finding.Code == "structure.field_instruction_missing"));
         Assert.DoesNotContain(result.Findings, finding => finding.Code == "structure.field_sequence_invalid");
-        Assert.True(result.AnalysisCompleted, shape);
     }
 
     /// <summary>

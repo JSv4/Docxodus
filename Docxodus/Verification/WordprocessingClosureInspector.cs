@@ -774,19 +774,25 @@ internal static class WordprocessingClosureInspector
                         VerificationFindingSeverity.Error,
                         "A simple field has no instruction.",
                         "Add a valid w:instr instruction or replace the field with ordinary content.", null);
-                // A field deleted with change tracking holds its instruction in w:delInstrText
-                // (ECMA-376 §17.16.13), as Word writes it: that is an instruction too (issue #1954).
+                // An instruction counts for each view of the document it is in. A field deleted with
+                // change tracking holds its instruction in w:delInstrText, which only Reject All keeps;
+                // reading w:instrText alone took every deleted field for one with none (issue #1954).
                 if ((IsElement(element, "instrText") || IsElement(element, "delInstrText")) && fieldStack.Count > 0
                     && !fieldStack.Peek().Separated && !string.IsNullOrWhiteSpace(element.Value))
                 {
                     var field = fieldStack.Pop();
-                    fieldStack.Push(field with { HasInstruction = true });
+                    fieldStack.Push(field with
+                    {
+                        AcceptedInstruction = field.AcceptedInstruction
+                            || (IsElement(element, "instrText") && InView(element, accepted: true)),
+                        RejectedInstruction = field.RejectedInstruction || InView(element, accepted: false),
+                    });
                 }
                 if (!IsElement(element, "fldChar")) continue;
                 switch (WordAttribute(element, "fldCharType"))
                 {
                     case "begin":
-                        fieldStack.Push(new FieldState(element, false, false));
+                        fieldStack.Push(new FieldState(element, false, false, false));
                         break;
                     case "separate" when fieldStack.Count == 0:
                     case "end" when fieldStack.Count == 0:
@@ -807,7 +813,10 @@ internal static class WordprocessingClosureInspector
                         break;
                     case "end":
                         var ended = fieldStack.Pop();
-                        if (!ended.HasInstruction)
+                        // A field each view keeps needs an instruction in that view: one whose
+                        // instruction alone was deleted has none once its changes are accepted.
+                        if ((InView(ended.Begin, accepted: true) && !ended.AcceptedInstruction)
+                            || (InView(ended.Begin, accepted: false) && !ended.RejectedInstruction))
                             AddElementFinding(sink, part, ended.Begin,
                                 "structure.field_instruction_missing",
                                 VerificationFindingSeverity.Error,
@@ -917,7 +926,15 @@ internal static class WordprocessingClosureInspector
         }
     }
 
-    private sealed record FieldState(XElement Begin, bool Separated, bool HasInstruction);
+    /// <summary>A complex field met in the walk: its begin character, whether its separator has been seen, and
+    /// whether it has instruction text in the document Accept All gives and in the one Reject All gives.</summary>
+    private sealed record FieldState(XElement Begin, bool Separated, bool AcceptedInstruction, bool RejectedInstruction);
+
+    /// <summary>Whether <paramref name="element"/> is in the document Accept All gives (<paramref name="accepted"/>),
+    /// that is, not inside a deletion (<c>w:del</c>, <c>w:moveFrom</c>), or in the one Reject All gives, not inside
+    /// an insertion (<c>w:ins</c>, <c>w:moveTo</c>).</summary>
+    private static bool InView(XElement element, bool accepted) => !element.Ancestors().Any(ancestor => IsWord(ancestor)
+        && (accepted ? ancestor.Name.LocalName is "del" or "moveFrom" : ancestor.Name.LocalName is "ins" or "moveTo"));
 
     private static void ReportDuplicateIds(
         PackageManifestInspectionEntry part,
