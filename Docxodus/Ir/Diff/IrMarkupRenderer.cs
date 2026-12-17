@@ -11878,6 +11878,21 @@ internal static partial class IrMarkupRenderer
 
         public Dictionary<XElement, int> CompositeBookmarkClones { get; } = new(ReferenceEqualityComparer.Instance);
 
+        /// <summary>A consolidate's paragraphs by the document each was cloned from: a reviewer's index, or -1 for the
+        /// base. A numId names a list only in the document that wrote it, so a reviewer's own lists are renumbered in
+        /// that reviewer's paragraphs alone (issue #1955). The first claim stands: a table cell or a content control's
+        /// block claims its paragraphs before the block around it does.</summary>
+        public Dictionary<XElement, int> ParagraphSources { get; } = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>Claim, in a consolidate, the paragraphs of <paramref name="element"/> no block has claimed yet for
+        /// <paramref name="source"/> (see <see cref="ParagraphSources"/>).</summary>
+        public void ClaimParagraphs(XElement element, int source)
+        {
+            if (IsComposite)
+                foreach (var paragraph in element.DescendantsAndSelf(W.p))
+                    ParagraphSources.TryAdd(paragraph, source);
+        }
+
         /// <summary>Each reviewer's bookmark names by id, for <see cref="CarryReviewerOnlyBookmarks"/>.</summary>
         public Dictionary<int, Dictionary<string, string>> ReviewerBookmarkNamesById { get; } = new();
 
@@ -12125,9 +12140,12 @@ internal static partial class IrMarkupRenderer
         /// element is the live tree node; importing happens post-assembly. Two-way always records into bucket 0.
         /// Also records the clone into <see cref="NoteRefClonesBySource"/> when it carries a footnote/endnote
         /// reference — the composite note-id rewrite's per-reviewer attribution rides the same choke point
-        /// every right-sourced clone already passes through.</summary>
+        /// every right-sourced clone already passes through — and, in a consolidate, claims the clone's paragraphs
+        /// for that source (<see cref="ParagraphSources"/>), as a row or cell a reviewer inserts into a table
+        /// another reviewer edits is cloned here.</summary>
         public void RegisterMediaReferences(XElement clone)
         {
+            ClaimParagraphs(clone, RightSourceId);
             if (CompositeBookmarks is { } bookmarks)
                 foreach (var marker in clone.DescendantsAndSelf().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd))
                 {

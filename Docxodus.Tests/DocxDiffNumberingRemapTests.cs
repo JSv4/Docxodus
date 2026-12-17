@@ -915,4 +915,181 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
         Assert.Equal(new[] { "Reviewer", "Reviewer" }, ChangeAuthors(result));
     }
+
+    private static string ListItem(string text, int numId) =>
+        $"<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{numId}\"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>";
+
+    private static string ListDefinition(int id, string format) =>
+        $"<w:abstractNum w:abstractNumId=\"{id}\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{format}\"/>" +
+        $"<w:lvlText w:val=\"{(format == "bullet" ? "\u2022" : "%1.")}\"/></w:lvl></w:abstractNum>";
+
+    /// <summary>Two items on list 1 (decimal), then a middle and a closing paragraph. A copy can add
+    /// <paramref name="afterMiddle"/> and <paramref name="afterClosing"/> and define a list 2 of its own in
+    /// <paramref name="listTwoFormat"/>, as Word numbers the next list a copy adds, or put the two items on it
+    /// (<paramref name="itemsList"/>).</summary>
+    private static WmlDocument TwoItemList(string? listTwoFormat = null, string afterMiddle = "", string afterClosing = "",
+        int itemsList = 1) => Ir.IrTestDocuments.FromParts(
+        ListItem("alpha item one", itemsList) + ListItem("beta item two", itemsList) +
+        "<w:p><w:r><w:t>middle text</w:t></w:r></w:p>" + afterMiddle + "<w:p><w:r><w:t>closing text</w:t></w:r></w:p>" + afterClosing,
+        numberingInnerXml: ListDefinition(0, "decimal") + (listTwoFormat is null ? "" : ListDefinition(1, listTwoFormat)) +
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>" +
+            (listTwoFormat is null ? "" : "<w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>"));
+
+    /// <summary>Each numbered paragraph's list label and text, as Docxodus numbers lists the way Word does: lists that
+    /// share a definition share its count.</summary>
+    private static string[] Labels(WmlDocument document)
+    {
+        using var stream = new MemoryStream(document.DocumentByteArray);
+        using var doc = WordprocessingDocument.Open(stream, false);
+        return doc.MainDocumentPart!.GetXDocument().Descendants(W + "p")
+            .Select(p => ListItemRetriever.RetrieveListItem(doc, p) is { } label ? label + " " + p.Value : null)
+            .OfType<string>().ToArray();
+    }
+
+    [Theory]
+    [InlineData("bullet", false)]
+    [InlineData("bullet", true)]
+    [InlineData("decimal", false)]
+    [InlineData("decimal", true)]
+    public void Consolidate_KeepsTwoReviewersNewListsApart_WhenBothNumberTheirs2(string secondFormat, bool secondListedFirst)
+    {
+        // Issue #1955: Word numbers the next list a copy adds with the next free numId, so two reviewers who each add a
+        // list both call it 2. A numId names a list only in its own document, but the second reviewer's item went on
+        // naming 2, which in the consolidated document was the first reviewer's list: it took that list's format and
+        // went on with its count.
+        var original = TwoItemList();
+        var first = ("First", TwoItemList("decimal", afterMiddle: ListItem("first reviewer's item", 2)));
+        var second = ("Second", TwoItemList(secondFormat, afterClosing: ListItem("second reviewer's item", 2)));
+
+        var result = secondListedFirst ? Consolidate(original, second, first) : Consolidate(original, first, second);
+
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "1. first reviewer's item",
+            (secondFormat == "bullet" ? "\u2022" : "1.") + " second reviewer's item" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two" }, Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_NumbersAReviewersNewList_AsTheReviewerDoes_WhenItsDefinitionIsAlikeTheOriginalsList()
+    {
+        // Issue #1955: one reviewer's list of its own, on a definition alike the original's list, was copied onto the
+        // original's definition, so after Accept All it went on counting from the original's list, 3. and 4., where the
+        // reviewer's copy, and Compare, number it 1. and 2.
+        var original = TwoItemList();
+        var reviewer = TwoItemList("decimal", afterClosing: ListItem("new list one", 2) + ListItem("new list two", 2));
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(Labels(reviewer), Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsTwoNewListsAlikeApart_WhenTheOriginalHasNoLists()
+    {
+        // Issue #1955, with no numbering part in the original: a reviewer adds two lists on definitions alike, as Word
+        // writes one definition per list. Both were copied onto the first definition, so the second list went on
+        // counting from the first.
+        var original = Ir.IrTestDocuments.FromParts("<w:p><w:r><w:t>middle text</w:t></w:r></w:p><w:p><w:r><w:t>closing text</w:t></w:r></w:p>");
+        var reviewer = Ir.IrTestDocuments.FromParts(
+            ListItem("first list item", 1) + "<w:p><w:r><w:t>middle text</w:t></w:r></w:p>" + ListItem("second list item", 2) +
+            "<w:p><w:r><w:t>closing text</w:t></w:r></w:p>",
+            numberingInnerXml: ListDefinition(0, "decimal") + ListDefinition(1, "decimal") +
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>");
+
+        var result = Consolidate(original, ("Reviewer", reviewer));
+
+        Assert.Equal(new[] { "1. first list item", "1. second list item" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsAReviewersNewList_InARowItAddsToATableAnotherReviewerEdits()
+    {
+        // Issue #1955, in a table both reviewers change: the row the second reviewer adds is copied from its document
+        // apart from the table's other cells, and its list item names that document's list 2 as well.
+        static string Cell(string content) => $"<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>{content}</w:tc>";
+        static string Table(string firstRow, string addedRow = "") =>
+            "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>" +
+            $"<w:tr>{Cell($"<w:p><w:r><w:t>{firstRow}</w:t></w:r></w:p>")}</w:tr>" +
+            $"<w:tr>{Cell("<w:p><w:r><w:t>row two</w:t></w:r></w:p>")}</w:tr>{addedRow}</w:tbl>";
+        var original = TwoItemList(afterMiddle: Table("row one"));
+        var first = TwoItemList("decimal", afterMiddle: Table("row one edited"), afterClosing: ListItem("first reviewer's item", 2));
+        var second = TwoItemList("bullet", afterMiddle: Table("row one", $"<w:tr>{Cell(ListItem("second reviewer's row item", 2))}</w:tr>"));
+
+        var result = Consolidate(original, ("First", first), ("Second", second));
+
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "\u2022 second reviewer's row item", "1. first reviewer's item" },
+            Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_KeepsTheOriginalsList_WhenAReviewerRewritesEveryItemOfIt()
+    {
+        // Control for #1955: one reviewer rewrites both items of the original's list, so its comparison pairs none of
+        // them, and another appends an item. The ids the original defines name its lists in every copy, so all three
+        // items stay on one list.
+        var original = TwoItemList();
+        var rewriter = Ir.IrTestDocuments.FromParts(ListItem("completely different wording here", 1) +
+            ListItem("another unrelated sentence entirely", 1) + "<w:p><w:r><w:t>middle text</w:t></w:r></w:p><w:p><w:r><w:t>closing text</w:t></w:r></w:p>",
+            numberingInnerXml: ListDefinition(0, "decimal") + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
+        var appender = Ir.IrTestDocuments.FromParts(ListItem("alpha item one", 1) + ListItem("beta item two", 1) +
+            ListItem("gamma item appended", 1) + "<w:p><w:r><w:t>middle text</w:t></w:r></w:p><w:p><w:r><w:t>closing text</w:t></w:r></w:p>",
+            numberingInnerXml: ListDefinition(0, "decimal") + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
+
+        var result = Consolidate(original, ("Rewriter", rewriter), ("Appender", appender));
+
+        Assert.Equal(new[] { "1. completely different wording here", "2. another unrelated sentence entirely", "3. gamma item appended" },
+            Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_RecordsAConflict_WhenTwoReviewersMoveAListToDifferentListsBothNumbered2()
+    {
+        // Issue #1955: one reviewer moves the list's items to a bulleted list of its own, another to a lettered one, and
+        // both copies number that list 2. The paragraphs' formats were compared by numId alone, so the two read as the
+        // same change: the first reviewer's was applied and the other's lost, with no conflict recorded.
+        var original = TwoItemList();
+        var reviewers = new[]
+        {
+            new DocxDiffReviewer { Author = "Bullets", Document = TwoItemList("bullet", itemsList: 2) },
+            new DocxDiffReviewer { Author = "Letters", Document = TwoItemList("lowerLetter", itemsList: 2) },
+        };
+
+        Assert.Equal(2, DocxDiff.GetConflicts(original, reviewers).Count);
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.AcceptRevisions(DocxDiff.Consolidate(original, reviewers))));
+    }
+
+    [Fact]
+    public void Consolidate_MovesAListOnce_WhenTwoReviewersMoveItToListsOfTheirOwnAlike()
+    {
+        // Control for #1955: both reviewers move the list's items to a bulleted list of their own, numbered 2 in each
+        // copy. It is the same change, made once and credited to the first.
+        var original = TwoItemList();
+
+        var result = Consolidate(original, ("First", TwoItemList("bullet", itemsList: 2)), ("Second", TwoItemList("bullet", itemsList: 2)));
+
+        Assert.Equal(new[] { "\u2022 alpha item one", "\u2022 beta item two" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "First", "First" }, ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_AgreesOnAListItemsFormat_WhenOneOfTheReviewersAlsoRestartsTheList()
+    {
+        // Control for #1955: both reviewers indent the second item alike, and one of them also restarts the list. In
+        // both copies the item stays on the original's list, so the two agree on it; the restart is the list's own change.
+        static WmlDocument Document(bool indented, bool restarted) => Ir.IrTestDocuments.FromParts(
+            ListItem("alpha item one", 1) + (indented
+                ? "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr><w:ind w:left=\"1440\" w:hanging=\"360\"/></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>"
+                : ListItem("beta item two", 1)),
+            numberingInnerXml: ListDefinition(0, "decimal") + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>" +
+                (restarted ? "<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride>" : "") + "</w:num>");
+        var original = Document(indented: false, restarted: false);
+        var reviewers = new[]
+        {
+            new DocxDiffReviewer { Author = "Restarter", Document = Document(indented: true, restarted: true) },
+            new DocxDiffReviewer { Author = "Indenter", Document = Document(indented: true, restarted: false) },
+        };
+
+        Assert.Empty(DocxDiff.GetConflicts(original, reviewers));
+        Assert.Equal("1440", (string?)OpenParts(RevisionProcessor.AcceptRevisions(DocxDiff.Consolidate(original, reviewers))).Main
+            .Descendants(W + "p").Last().Element(W + "pPr")!.Element(W + "ind")!.Attribute(W + "left"));
+    }
 }

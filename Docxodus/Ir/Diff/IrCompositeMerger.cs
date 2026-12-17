@@ -1199,7 +1199,7 @@ internal static class IrCompositeMerger
             && baseIr.AnchorIndex.TryGetValue(anchor, out var pBlk) && pBlk is IrParagraph basePara
             && touched.All(e => IsParagraphFormatEdit(e.Op, reviewers[e.Reviewer].Ir, basePara, settings)))
         {
-            var (winner, pcid) = ComposeParagraphFormat(basePara, anchor, touched, reviewers, policy, settings, ref nextConflictId, conflicts);
+            var (winner, pcid) = ComposeParagraphFormat(basePara, anchor, touched, reviewers, baseIr.Numbering, policy, settings, ref nextConflictId, conflicts);
             if (winner < 0)
                 ops.Add(EqualOp(anchor));                                          // base format wins
             else
@@ -2891,12 +2891,12 @@ internal static class IrCompositeMerger
     private static (int Winner, int? ConflictId) ComposeParagraphFormat(
         IrParagraph basePara, string baseAnchor,
         List<(int Reviewer, IrEditOp Op)> touched,
-        IReadOnlyList<(string Author, IrDocument Ir)> reviewers,
+        IReadOnlyList<(string Author, IrDocument Ir)> reviewers, IrNumberingRegistry baseNumbering,
         Docxodus.ConflictResolution policy, IrDiffSettings settings,
         ref int nextConflictId, List<IrConflict> conflicts)
     {
         var baseSig = IrModeledFormat.BlockSignature(basePara, settings);
-        var changers = new List<(int Reviewer, string Author, IrEditOp Op, string Sig)>();
+        var changers = new List<(int Reviewer, string Author, IrEditOp Op, string Sig, string List)>();
         foreach (var (reviewer, op) in touched)
         {
             if (op.RightAnchor is not { } rightAnchor
@@ -2904,13 +2904,17 @@ internal static class IrCompositeMerger
                 continue;
             var sig = IrModeledFormat.BlockSignature(rp, settings);
             if (sig != baseSig)
-                changers.Add((reviewer, reviewers[reviewer].Author, op, sig));
+                changers.Add((reviewer, reviewers[reviewer].Author, op, sig, ListKey(rp, reviewers[reviewer].Ir.Numbering, baseNumbering)));
         }
         if (changers.Count == 0)
             return (-1, null);
         changers.Sort((a, b) => a.Reviewer.CompareTo(b.Reviewer));
 
-        bool allAgree = changers.All(c => c.Sig == changers[0].Sig);
+        // The signature names a paragraph's list by its numId. The original's ids name the original's lists in every
+        // copy, but an id past them names a list only in its own copy: two reviewers who each move a paragraph to a
+        // list of their own both call it 2 when Word numbers the next list a copy adds. They agree only when the lists
+        // those ids resolve to agree too (issue #1955).
+        bool allAgree = changers.All(c => c.Sig == changers[0].Sig && c.List == changers[0].List);
         if (!allAgree)
         {
             // Competitors name the contested paragraph by its (unchanged) text; the disagreement — differing
@@ -2924,6 +2928,24 @@ internal static class IrCompositeMerger
             return (changers[0].Reviewer, cid);
         }
         return (changers[0].Reviewer, null);
+    }
+
+    /// <summary>The list <paramref name="paragraph"/> is numbered with (issue #1955): one of the original's lists by its
+    /// id, as a reviewer's change to such a list is decided apart from its paragraphs, and a list of the reviewer's own
+    /// as <paramref name="numbering"/>, the reviewer's, defines it: each level's format, start and text, and the
+    /// instance's restarts. Empty for a paragraph in no list.</summary>
+    private static string ListKey(IrParagraph paragraph, IrNumberingRegistry numbering, IrNumberingRegistry baseNumbering)
+    {
+        if (paragraph.List is not { } list)
+            return "";
+        if (baseNumbering.Nums.ContainsKey(list.NumId))
+            return list.NumId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var num = numbering.Nums.GetValueOrDefault(list.NumId);
+        var levels = num is not null && numbering.AbstractNums.TryGetValue(num.AbstractNumId, out var definition)
+            ? definition.Levels.OrderBy(l => l.Key).Select(l => $"{l.Key}:{l.Value.NumberFormat}:{l.Value.Start}:{l.Value.LvlText}")
+            : [];
+        var restarts = num?.StartOverrides.OrderBy(o => o.Key).Select(o => $"{o.Key}@{o.Value}") ?? [];
+        return string.Join("|", levels) + "#" + string.Join("|", restarts);
     }
 
     private static (int ShellReviewer, string? ShellAnchor) ComposeCellShell(
