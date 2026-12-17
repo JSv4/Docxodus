@@ -1195,6 +1195,20 @@ public class DocxDiffNumberingRemapTests
     }
 
     [Fact]
+    public void ListAParagraphStyleNumbers_RestartedByItsInstance_IsCarriedWithoutNumberingChangeMarkers()
+    {
+        // Issue #1955: TrackNumberingChanges turns off only the w:numberingChange markers. A paragraph a style numbers
+        // was given its list explicitly only when the marker was written, and the restart reaches the items through
+        // that reference, so with the markers off Accept All kept the original's numbering.
+        var result = DocxDiff.Compare(StyleNumberedList(restartAt: null), StyleNumberedList(restartAt: 5),
+            new DocxDiffSettings { TrackNumberingChanges = false });
+
+        Assert.Empty(OpenParts(result).Main.Descendants(W + "numberingChange"));
+        Assert.Equal(new[] { "5. alpha item one", "6. beta item two", "7. gamma item three" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "3. gamma item three" }, Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
     public void ListAParagraphStyleNumbers_RestartedUnderTheHighestId_GetsNoNegativeId()
     {
         // Issue #1955: with the highest numId a document can hold already used, the id for the restart's copy wrapped
