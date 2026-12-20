@@ -93,7 +93,7 @@ public sealed class DocxDiffComparison
                 () => _left.PreAccepted,
                 () => _right.PreAccepted);
             DocxDiff.PreflightCompatibility(_settings, preLeft, preRight);
-            return (preLeft, CommentOps.AlignIds(preLeft, new[] { preRight })[0]);
+            return (preLeft, BookmarkIds.AlignIds(preLeft, CommentOps.AlignIds(preLeft, new[] { preRight }))[0]);
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
         // One read per aligned side serves every product, including the markup renderer's clone-from-provenance
