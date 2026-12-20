@@ -1895,7 +1895,8 @@ export interface DocxodusWasmExports {
     DeleteRange: (handle: number, fromAnchorId: string, toAnchorIdExclusive: string) => string;
     DeleteSection: (handle: number, headingAnchorId: string) => string;
     InsertParagraph: (handle: number, anchor: string, pos: string, md: string) => string;
-    SplitParagraph: (handle: number, anchor: string, offset: number) => string;
+    /** `deletedTextSide`: "before" | "after" | "" (see {@link DeletedTextSide}); an engine older than issue #1958 ignores it. */
+    SplitParagraph: (handle: number, anchor: string, offset: number, deletedTextSide?: string) => string;
     MergeParagraphs: (handle: number, first: string, second: string) => string;
     InsertHorizontalRule: (handle: number, anchor: string, pos: string, ruleJson: string) => string;
     InsertTable: (handle: number, anchor: string, pos: string, rows: number, cols: number, optionsJson: string) => string;

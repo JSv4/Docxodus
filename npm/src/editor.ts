@@ -80,7 +80,8 @@ export interface DocxEditorExports {
       replace: string,
       deletedTextSide?: string,
     ) => string;
-    SplitParagraph: (handle: number, anchor: string, offset: number) => string;
+    /** `deletedTextSide`: "before" | "after" | "" — see `splitSideAt`; an engine older than issue #1958 ignores it. */
+    SplitParagraph: (handle: number, anchor: string, offset: number, deletedTextSide?: string) => string;
     MergeParagraphs: (handle: number, first: string, second: string) => string;
     /** An anchor's live facts (`AnchorInfo` JSON); its visibleText checks a merge's join. */
     GetAnchorInfo?: (handle: number, anchorId: string) => string;
@@ -778,6 +779,22 @@ function listMarkerOf(block: Element): HTMLElement | null {
   return block.querySelector<HTMLElement>(":scope > [data-list-marker], :scope > ins > [data-list-marker], :scope > del > [data-list-marker]");
 }
 
+/** The children of list item `block` that draw its number and the tab after it, in order: the marker the converter opens
+ *  the block with, or, with tracked changes shown inline, each tracked insertion or deletion of the item's paragraph mark
+ *  that holds a piece of it, as the number and its tab of a new item made with Enter (#1940, #1961). Empty for a block
+ *  that is no list item. */
+function listNumberParts(block: Element): HTMLElement[] {
+  const marker = listMarkerOf(block);
+  const parts: HTMLElement[] = [];
+  for (let part = marker && marker.parentElement !== block ? marker.parentElement : marker; part; part = part.nextElementSibling as HTMLElement | null) {
+    if (part.hasAttribute("data-editor-list-separator")) break;
+    if (!part.matches("[data-list-marker]") && !(part.matches("ins, del") && part.children.length > 0
+      && Array.from(part.children).every((child) => child.matches("[data-list-marker]")))) break;
+    parts.push(part);
+  }
+  return parts;
+}
+
 /**
  * The converter's tab box must stay text-empty because any child changes its inline baseline.
  * Editable list items still need a textContent separator between generated marker chrome and an
@@ -785,7 +802,12 @@ function listMarkerOf(block: Element): HTMLElement | null {
  * generated, outside the converter-owned marker wrapper.
  */
 function ensureListMarkerSeparator(block: HTMLElement): void {
-  const marker = block.querySelector<HTMLElement>(":scope > [data-list-marker]");
+  // After every piece of the number: a tracked item's number and its tab are in tracked changes of their own (#1961),
+  // which hold no caret either, as the number's own marker holds none: else the browser put the caret, and the text typed
+  // into a new item, before them.
+  const parts = listNumberParts(block);
+  for (const part of parts) part.setAttribute("contenteditable", "false");
+  const marker = parts.pop();
   if (!marker) return;
   const next = marker.nextElementSibling as HTMLElement | null;
   if (next?.hasAttribute("data-editor-list-separator")) return;
@@ -833,9 +855,50 @@ const NOTE_CITATION_SELECTOR = "a.footnote-ref, a.endnote-ref";
 const DELETED_PARAGRAPH_MARK_SELECTOR = 'span[class*="para-mark-del"]';
 const RENDERED_DELETION_SELECTOR = RENDERED_TEXT_DELETION_SELECTOR + ", " + DELETED_PARAGRAPH_MARK_SELECTOR;
 
+/** A text box drawn in a paragraph. Its paragraphs are stories of their own, each with an anchor of its own, so the
+ *  paragraph's text does not count theirs: every offset past a text box was off by its text, and text typed after one
+ *  was refused (#1961). Find reaches them through their own anchors (`textBoxStories`). */
+const TEXT_BOX_SELECTOR = "[data-docx-textbox]";
+
 const GENERATED_CHROME_SELECTOR =
   '[data-list-marker], a.footnote-ref, a.endnote-ref, a[class$="-backref"], a.comment-marker, '
-  + NOTE_NUMBER_SELECTOR + ", " + RENDERED_DELETION_SELECTOR;
+  + NOTE_NUMBER_SELECTOR + ", " + RENDERED_DELETION_SELECTOR + ", " + TEXT_BOX_SELECTOR;
+
+/** The paragraphs of the text boxes drawn in `block` (`TEXT_BOX_SELECTOR`). */
+function textBoxStories(block: HTMLElement): HTMLElement[] {
+  return Array.from(block.querySelectorAll<HTMLElement>(`${TEXT_BOX_SELECTOR} [data-anchor]`));
+}
+
+/** Whether `block` is a text box's paragraph (`textBoxStories`), not a block of its own. */
+function isTextBoxStory(block: HTMLElement): boolean {
+  return !!block.parentElement?.closest(TEXT_BOX_SELECTOR);
+}
+
+/** The text nodes of text box paragraph `story`, in order, but those of the page's chrome in it, as a note citation. */
+function storyTextNodes(story: HTMLElement): Text[] {
+  const nodes: Text[] = [];
+  const walker = story.ownerDocument.createTreeWalker(story, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    let el = node.parentElement;
+    while (el && el !== story && !isGeneratedChrome(el)) el = el.parentElement;
+    if (el === story) nodes.push(node as Text);
+  }
+  return nodes;
+}
+
+/** A range over characters [start, start + length) of text box paragraph `story`'s text (`storyTextNodes`). */
+function storyRange(story: HTMLElement, start: number, length: number): Range | null {
+  const range = story.ownerDocument.createRange();
+  let at = 0;
+  let started = false;
+  for (const node of storyTextNodes(story)) {
+    const n = node.data.length;
+    if (!started && start <= at + n) { range.setStart(node, start - at); started = true; }
+    if (started && start + length <= at + n) { range.setEnd(node, start + length - at); return range; }
+    at += n;
+  }
+  return null;
+}
 
 function isGeneratedChrome(node: Node | null | undefined): boolean {
   return node?.nodeType === 1 && !!(node as Element).matches?.(GENERATED_CHROME_SELECTOR);
@@ -1030,10 +1093,11 @@ function deleteAcrossDirectionMarks(block: HTMLElement, ev: KeyboardEvent): void
  *  (`withoutCaretHolderMarks`), where a mark the user entered stays. */
 const caretHolders = new WeakMap<Text, string>();
 
-/** Whether `el` holds a link it held at its last commit (`markCommitted`): one of the document's, not a paste's. */
+/** Whether `el` holds a link it held at its last commit (`markCommitted`): one of the document's, not a paste's. A note
+ *  citation's link to its note is the page's chrome, not a link of the document's (issue #1958). */
 function holdsDocumentLink(el: HTMLElement): boolean {
   const kept = committedElements.get(el);
-  return !!kept && Array.from(el.querySelectorAll("a[href]")).some((link) => kept.has(link));
+  return !!kept && Array.from(el.querySelectorAll("a[href]")).some((link) => kept.has(link) && !isGeneratedChrome(link));
 }
 
 /** Whether `range` holds the mark of a caret holder (see `caretHolders`). */
@@ -2297,7 +2361,14 @@ function deletedTextSideOf(block: HTMLElement, start: number, length: number): "
   const islands = islandsIn(block);
   const citations = islands.filter((island) => island.matches(NOTE_CITATION_SELECTOR));
   return sideOf(block, islands.filter((island) => !citations.includes(island)), start, length)
-    ?? sideOf(block, citations, start, length);
+    ?? sideOf(block, citations, start, length) ?? promotedPictureSide(block);
+}
+
+/** In page view, the side of the picture that a paragraph showing nothing else holds and the page draws outside it
+ *  (`HOSTS_PROMOTED_DRAWING_ATTRIBUTE`): text typed into the paragraph, and a split of it, goes after the picture, as the
+ *  caret is after a paragraph's only picture where the paragraph shows it (#1961). */
+function promotedPictureSide(block: HTMLElement): "after" | undefined {
+  return block.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE) ? "after" : undefined;
 }
 
 /** The side `deletedTextSideOf` reads from the content `noRoom`. */
@@ -2326,10 +2397,10 @@ function sideOf(block: HTMLElement, noRoom: Element[], start: number, length: nu
 
 /** True when nothing in `block` would serialize as inline markdown: no bold, italic, link or
  *  line break, so its text can go in as a plain span insertion without losing anything. */
-function holdsOnlyPlainText(block: HTMLElement): boolean {
+function holdsOnlyPlainText(block: HTMLElement, allowBreaks = false): boolean {
   const segs: InlineSeg[] = [];
   collectInlineSegments(block, segs);
-  return segs.every((seg) => !seg.bold && !seg.italic && seg.href === null && seg.text !== "\n");
+  return segs.every((seg) => !seg.bold && !seg.italic && seg.href === null && (allowBreaks || seg.text !== "\n"));
 }
 
 /** The text `part` of `block` shows, as a copy gives it (issue #1886): each field the text it shows, a symbol the glyph
@@ -2503,6 +2574,10 @@ function holdsNoText(block: HTMLElement, old: string): boolean {
  */
 function rewritesFromStart(el: HTMLElement, old: string): boolean {
   const pictured = livePictures(el).length > 0 || el.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE);
+  // A plain, empty paragraph can take literal text and breaks through the span API.
+  // Markdown would trim spaces at the edges and before line breaks (#1961).
+  // Keep the markdown path for authored direction marks, which offsets ignore.
+  if (!old && !BIDI_MARK_RE.test(el.textContent ?? "") && holdsOnlyPlainText(el, true)) return false;
   return holdsNoText(el, old) && !liveFields(el).length && (!pictured || old.length > 0)
     && el.dataset.docxSplitParagraph !== "true" && !holdsDocumentLink(el);
 }
@@ -2741,15 +2816,21 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
  *  start of a block that starts with it (`placeCaretAtStart`): a tracked deletion shown inline, a note citation. */
 const LEADING_ISLAND_SELECTOR = `${RENDERED_TEXT_DELETION_SELECTOR}, ${NOTE_CITATION_SELECTOR}`;
 
-/** Whether the collapsed caret in `block` is right before a tracked deletion shown inline or a note citation, with no
- *  text between. */
-function caretBeforeIsland(block: HTMLElement): boolean {
+/**
+ * The side of the content at the collapsed caret's offset in `block` that takes no room in the text and holds no caret
+ * (`islandsAt`: a tracked deletion shown inline, a picture, a field that shows nothing, a note citation) a split there
+ * keeps it on. The offset names every side of that content (issue #1958). With the caret before all of it, "before" takes
+ * it into the new paragraph with the text after it, as Enter before a deletion does (issue #1926); with any of it before
+ * the caret, "after" keeps it all at the end of the paragraph, as Enter after a footnote's citation keeps the citation in
+ * Word: a paragraph mark cannot go between two of them, and each stays with the text it follows. With none of it at the
+ * caret, the side of a picture page view draws outside the paragraph (`promotedPictureSide`), else undefined.
+ */
+function splitSideAt(block: HTMLElement): "before" | "after" | undefined {
   const selection = block.ownerDocument.defaultView?.getSelection();
-  if (!selection?.isCollapsed || !selection.rangeCount) return false;
-  const { startContainer: node, startOffset: offset } = selection.getRangeAt(0);
-  if (!block.contains(node) || (node.nodeType === 3 && stripBidi((node as Text).data.slice(offset)))) return false;
-  const next = nodeAfter(block, node, offset);
-  return !!(next?.nodeType === 1 ? next as Element : next?.parentElement)?.closest(LEADING_ISLAND_SELECTOR);
+  const caret = selection?.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+  if (!caret || !block.contains(caret.startContainer)) return undefined;
+  const { here, before } = islandsAt(block, caret);
+  return !here.length ? promotedPictureSide(block) : before ? "after" : "before";
 }
 
 /**
@@ -4738,7 +4819,7 @@ export class DocxEditor {
    * (`isPlaceholderBreak`), so the block's text is the session's from the start (issue #1886): text typed after the
    * fields, the break or the picture is measured right by every command before it is committed, its leading spaces
    * included, and nothing has to take the space out by script later, which put the browser's own undo history out of
-   * step with the page. A paragraph that shows nothing at all keeps its placeholder: its text goes in from its start
+   * step with the page. An empty paragraph with inline formatting keeps its placeholder so typing inherits that formatting. Its text goes in from its start
    * (`rewritesFromStart`), which drops it, and every offset a command sends before then is measured without it
    * (`trimBounds`).
    */
@@ -4747,7 +4828,8 @@ export class DocxEditor {
     const text = blockContentText(el);
     const before = text.slice(0, -1);
     if (!/[\u00a0 ]$/.test(text) || !(liveFields(el).length > 0 || /^\n+$/.test(before)
-      || (before === "" && (livePictures(el).length > 0 || el.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE))))) return;
+      || (before === "" && (livePictures(el).length > 0 || el.hasAttribute(HOSTS_PROMOTED_DRAWING_ATTRIBUTE)
+        || holdsOnlyPlainText(el))))) return;
     const fullId = this.anchorIdOf(el);
     if (!fullId) return;
     let space: Text | null = null;
@@ -5087,7 +5169,8 @@ export class DocxEditor {
    *  it with: inside a table cell only one of the same cell, and never a table cell's paragraph
    *  from outside the table. */
   private joinableNeighbour(el: HTMLElement, step: -1 | 1): HTMLElement | null {
-    const all = Array.from(this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'));
+    // Among its story's blocks: page view shows a header or footer opened in place among the body's (#1961).
+    const all = this.storyBlocks(el);
     const i = all.indexOf(el);
     const other = i < 0 ? null : all[i + step] ?? null;
     if (!other) return null;
@@ -5196,9 +5279,17 @@ export class DocxEditor {
   private splitAtCaret(el: HTMLElement): void {
     if (this.refusesText(el)) return;
     const rawOffset = caretOffsetIn(el);
-    // The session moves a tracked deletion or a note citation at the split into the new paragraph, whichever side of it
-    // the caret was on: the caret goes back to that side (issues #1926, #1940).
-    const beforeIsland = caretBeforeIsland(el);
+    // Content at the split that holds no caret stays on the side of the caret it was on: after it, at the end of this
+    // paragraph (issue #1958); before it, it goes into the new one, and the caret goes back to its side there (issues
+    // #1926, #1940).
+    const side = splitSideAt(el);
+    const placeCaret = (block: HTMLElement) => {
+      if (side !== "before") return placeCaretAtOffset(block, 0);
+      placeCaretAtStart(block);
+      // Before a picture or a field that shows nothing the new paragraph starts with too (#1961): offset 0 is after one.
+      const selection = block.ownerDocument.defaultView?.getSelection();
+      if (selection?.rangeCount && islandsBefore(block, selection.getRangeAt(0)) > 0) placeCaretPast(block, 0, 0);
+    };
     const unid = el.getAttribute("data-anchor");
     if (rawOffset == null || !unid) return;
     let fullId = this.anchorIdOf(el);
@@ -5212,7 +5303,7 @@ export class DocxEditor {
     // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost), measured after the
     // sync.
     const offset = trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset);
-    const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset));
+    const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset, side ?? ""));
     if (!res.success) return;
     const first = res.modified?.[0];
     const second = res.created?.[0];
@@ -5227,8 +5318,7 @@ export class DocxEditor {
       const band = this.region?.bandOf(el);
       this.refreshAfter(el, idx + 1, false);
       const created = band ? band.querySelector<HTMLElement>(`[data-hf-anchor="${second.id}"]`) : this.activeBlock;
-      if (created && beforeIsland) placeCaretAtStart(created);
-      else if (created && band) placeCaretAtOffset(created, 0);
+      if (created && (side === "before" || band)) placeCaret(created);
       this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
       return;
     }
@@ -5252,8 +5342,7 @@ export class DocxEditor {
     this.wireBlock(firstEl);
     this.wireBlock(secondEl);
     if (inBand) this.region!.afterStoryEdit(secondEl);
-    if (beforeIsland) placeCaretAtStart(secondEl);
-    else placeCaretAtOffset(secondEl, 0);
+    placeCaret(secondEl);
     this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
   }
 
@@ -5807,6 +5896,11 @@ export class DocxEditor {
         { expectRejection: true }, // a refusal here only selects the fallback below
       );
       if (inserted.success) return inserted;
+      // With no text held there is no neighbour to anchor on: the refusal stands, and is reported (review of #1966).
+      if (!held) {
+        this.reportEditFailure(inserted.error);
+        return inserted;
+      }
       if (start > 0) { start -= 1; len = 1; middle = held[start] + middle; }
       else { len = 1; middle = middle + held[0]; }
     }
@@ -6001,7 +6095,7 @@ export class DocxEditor {
       const range = el.ownerDocument.createRange();
       // With nothing before it, at the very start, past a list item's number: the text's own first place is past any note
       // citation and markers there, so inside a link starting there.
-      const number = el.querySelector(":scope > [data-list-marker]");
+      const number = listNumberParts(el).pop();
       const { node, offset } = at > 0 ? contentPositionIn(el, at) : number
         ? { node: el, offset: Array.prototype.indexOf.call(el.childNodes, number) + 1 } : { node: el, offset: 0 };
       range.setStart(node, offset);
@@ -6193,9 +6287,7 @@ export class DocxEditor {
 
   /** The editable block immediately before `el` within its own root, or null. */
   private previousEditable(el: HTMLElement): HTMLElement | null {
-    const all = Array.from(
-      this.ownerRoot(el).querySelectorAll<HTMLElement>('[data-anchor][contenteditable="true"]'),
-    );
+    const all = this.storyBlocks(el);
     const i = all.indexOf(el);
     return i > 0 ? all[i - 1] : null;
   }
@@ -6725,9 +6817,9 @@ export class DocxEditor {
       if (block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
       const text = shownTextIn(block, part);
       // A selection that ends where a list item starts holds none of it, its number included.
-      const marker = numbers && !part.collapsed ? block.querySelector<HTMLElement>(":scope > [data-list-marker]") : null;
-      const number = marker && (!startsHere || contentOffsetOf(block, range.startContainer, range.startOffset) === 0)
-        ? listNumberText(marker) : "";
+      const parts = numbers && !part.collapsed ? listNumberParts(block) : [];
+      const number = parts.length && (!startsHere || contentOffsetOf(block, range.startContainer, range.startOffset) === 0)
+        ? parts.map(listNumberText).join("") : "";
       const id = trimSpaces(text) ? undefined : this.anchorIdOf(block);
       return number + (id && this.sessionTextOf(id) === "" ? "" : text);
     }).join("\n");
@@ -7630,13 +7722,17 @@ export class DocxEditor {
     const unid = head?.getAttribute("data-anchor");
     const text = head ? this.sessionTextOf(this.anchorIdOf(head) ?? "") : null;
     if (!head || !unid || text === null) return null;
-    // Note citations and shown deletions take no room in the text, so the offset of the split names both their sides. A
-    // split takes those at its offset into the new paragraph: the ones the caret, at that paragraph's start, is after
-    // were before the Enter (issue #1940).
+    // Note citations and shown deletions take no room in the text, so the offset of the split names both their sides. The
+    // ones the caret was after stand before it once the two paragraphs are joined: those an Enter after them kept at the
+    // end of the paragraph before (issue #1958), and those it took into the new paragraph that the caret, at its start,
+    // is after (issue #1940).
     const sel = head.ownerDocument.defaultView?.getSelection();
     const caret = sel?.rangeCount && block!.contains(sel.focusNode) ? sel.getRangeAt(0) : null;
     const atStart = caret?.collapsed && contentOffsetOf(block!, caret.startContainer, caret.startOffset) === 0;
-    return { unid, text, islands: atStart ? islandsBefore(block!, caret!) : 0 };
+    const end = head.ownerDocument.createRange();
+    end.selectNodeContents(head);
+    end.collapse(false);
+    return { unid, text, islands: atStart ? islandsBefore(head, end) + islandsBefore(block!, caret!) : 0 };
   }
 
   /**
@@ -8229,8 +8325,9 @@ export class DocxEditor {
       Array.from(this.container.querySelectorAll<HTMLElement>('[data-hf-band] [data-anchor][contenteditable="true"]')),
     );
     const out: EditorMatch[] = [];
-    for (const block of blocks) {
-      const text = blockContentText(block);
+    // A text box's paragraphs are found through their own anchors, after the paragraph that draws the text box.
+    for (const block of blocks.flatMap((shown) => [shown, ...textBoxStories(shown)])) {
+      const text = isTextBoxStory(block) ? storyTextNodes(block).map((node) => node.data).join("") : blockContentText(block);
       const hay = options.matchCase ? text : text.toLowerCase();
       let from = 0;
       for (;;) {
@@ -8251,9 +8348,20 @@ export class DocxEditor {
   selectMatch(match: EditorMatch): void {
     if (!match.block.isConnected) return;
     this.clearFindMatches();
-    this.activeBlock = match.block;
-    selectRange(match.block, match.start, match.length);
+    this.activeBlock = this.blockOfMatch(match);
+    if (isTextBoxStory(match.block)) {
+      const range = storyRange(match.block, match.start, match.length);
+      const selection = match.block.ownerDocument.defaultView?.getSelection();
+      if (range && selection) { selection.removeAllRanges(); selection.addRange(range); }
+    } else selectRange(match.block, match.start, match.length);
     match.block.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  /** The editable block `match` is in: its own, or for a text box's paragraph the one that draws the text box. */
+  private blockOfMatch(match: EditorMatch): HTMLElement {
+    return isTextBoxStory(match.block)
+      ? match.block.closest<HTMLElement>('[data-anchor][contenteditable="true"]') ?? match.block
+      : match.block;
   }
 
   /**
@@ -8268,15 +8376,17 @@ export class DocxEditor {
     const active = matches[activeIndex];
     this.clearFindMatches();
     if (!active || !active.block.isConnected) return;
-    this.activeBlock = active.block;
-    const activeRange = contentRangeIn(active.block, active.start, active.length);
+    this.activeBlock = this.blockOfMatch(active);
+    const matchRange = (match: EditorMatch) => isTextBoxStory(match.block)
+      ? storyRange(match.block, match.start, match.length) : contentRangeIn(match.block, match.start, match.length);
+    const activeRange = matchRange(active);
     const registry = highlightRegistry();
     if (registry && activeRange) {
       ensureFindHighlightStyles(this.container.ownerDocument);
       const rest: Range[] = [];
       for (let i = 0; i < matches.length && rest.length < FIND_PAINT_LIMIT; i++) {
         if (i === activeIndex) continue;
-        const range = contentRangeIn(matches[i].block, matches[i].start, matches[i].length);
+        const range = matchRange(matches[i]);
         if (range) rest.push(range);
       }
       if (rest.length > 0) registry.set(FIND_HIGHLIGHT, makeHighlight(rest));
@@ -8316,6 +8426,7 @@ export class DocxEditor {
     // A match whose block has left the page since it was found is stale: the block was drawn again, as a commit on leaving
     // it draws it, so its text may no longer be the text the match's offsets name.
     if (this.closed || !block.isConnected) return false;
+    if (isTextBoxStory(block)) return this.replaceInTextBox(match, replacement, options.focus !== false);
     // The match in the session's offsets, read from the drawing it was found in: the one below can be replaced.
     const found = trimmedSpan(block, { start: match.start, length: match.length });
     // Typing still pending in another block reaches the session first, as before Undo: in page view the replacement
@@ -8360,6 +8471,26 @@ export class DocxEditor {
     } finally {
       redrawLater?.();
     }
+  }
+
+  /** Replace text box paragraph match `match` through the paragraph's own anchor (#1961), once typing pending anywhere is
+   *  committed, then draw again the paragraph that draws the text box. */
+  private replaceInTextBox(match: EditorMatch, replacement: string, focus: boolean): boolean {
+    const story = match.block;
+    const holder = this.blockOfMatch(match);
+    if (holder === story || !this.flushActiveBlock() || !story.isConnected) return false;
+    const storyId = this.anchorIdOf(story);
+    const unid = holder.getAttribute("data-anchor");
+    if (!storyId || !unid) return false;
+    // The session's offsets are the text's without the direction marks the page adds.
+    const text = storyTextNodes(story).map((node) => node.data).join("");
+    const start = stripBidi(text.slice(0, match.start)).length;
+    const length = stripBidi(text.slice(match.start, match.start + match.length)).length;
+    if (length === 0) return false;
+    const res = this.parseEdit(this.exports.DocxSessionBridge.ReplaceTextAtSpan(this.handle, storyId, start, length, replacement));
+    if (!res.success) return false;
+    this.swapBlock(holder, unid, undefined, focus);
+    return true;
   }
 
   /** Replace every occurrence; returns how many were replaced. */
@@ -8408,8 +8539,10 @@ export class DocxEditor {
             { block: current, start: m.start, length: m.length }, replacement, { focus: options.focus },
           )) {
             count++;
-            // swapBlock replaced the node; keep following it.
-            current = this.activeBlock && this.activeBlock !== before ? this.activeBlock : current;
+            // swapBlock replaced the node; keep following it, into a text box it draws for a text box's paragraph.
+            const fresh = this.activeBlock && this.activeBlock !== before ? this.activeBlock : null;
+            current = !fresh ? current : !isTextBoxStory(before) ? fresh
+              : fresh.querySelector<HTMLElement>(`${TEXT_BOX_SELECTOR} [data-anchor="${before.getAttribute("data-anchor")}"]`) ?? current;
           }
         }
       }

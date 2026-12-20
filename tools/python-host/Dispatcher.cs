@@ -172,7 +172,8 @@ internal static partial class Dispatcher
         "insert_paragraph" => DocxSessionOps.InsertParagraph(
             Handle(args), Str(args, "anchorId"), OptPos(args), Str(args, "markdown")),
         "split_paragraph" => DocxSessionOps.SplitParagraph(
-            Handle(args), Str(args, "anchorId"), Int(args, "characterOffset")),
+            Handle(args), Str(args, "anchorId"), Int(args, "characterOffset"),
+            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(OptStr(args, "deletedTextSide"))),
         // Argument names are MCP's on every transport (issue #1023); this host's old spellings
         // are deprecated aliases: firstAnchorId here, anchorId for the header/footer body paragraph,
         // format for the page number's format, and the rest below.
