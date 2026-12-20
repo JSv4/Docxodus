@@ -7158,7 +7158,8 @@ internal static partial class IrMarkupRenderer
             return;
         }
 
-        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag)
+        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag ||
+            IsDeletionInsideInsertion(child, kind, state))
         {
             var replacement = WrapFieldAware(child, kind, state).Cast<object>().ToArray();
             child.ReplaceWith(replacement);
@@ -7247,12 +7248,11 @@ internal static partial class IrMarkupRenderer
                 wrapped.Add(boundaries.After);
                 continue;
             }
-            // PreserveInputRevisions: a preserved ORIGINAL block may carry foreign revision wrappers as
-            // paragraph children. Leave them exactly as-is — their content is already revision-marked
-            // (foreign ins stays inserted, foreign del/moveFrom stays deleted-grade), and re-wrapping
-            // would nest same-kind wrappers. Unreachable when the flag is off: sources are accept-view.
+            // A reviewer's deletion inside an inserted paragraph must go away with that
+            // paragraph on Reject All. Keep its author inside the comparison's insertion.
             if (IsComposedAnnotationRevision(child, state) ||
-                state.Settings.PreserveInputRevisions && PreservedWrapperNames.Contains(child.Name))
+                state.Settings.PreserveInputRevisions && PreservedWrapperNames.Contains(child.Name) &&
+                !IsDeletionInsideInsertion(child, kind, state))
                 wrapped.Add(child);
             else
                 wrapped.AddRange(WrapFieldAware(child, kind, state));
@@ -7304,6 +7304,9 @@ internal static partial class IrMarkupRenderer
         return rev;
     }
 
+    private static bool IsDeletionInsideInsertion(XElement child, RevKind kind, RenderState state) =>
+        kind == RevKind.Ins && child.Name == W.del && state.Settings.PreserveInputRevisions;
+
     /// <summary>
     /// Wrap a child of a run-level container (see <see cref="WrapRunLevel"/>). A run-level child
     /// (<c>w:r</c>/<c>w:hyperlink</c>/<c>w:smartTag</c>/<c>w:sdt</c>) is wrapped in the revision element; a
@@ -7319,7 +7322,8 @@ internal static partial class IrMarkupRenderer
         // Fields need expansion and custom XML needs envelope marks, also inside another container.
         if (child.Name == W.fldSimple || child.Name == W.customXml)
             return WrapFieldAware(child, kind, state);
-        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt)
+        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt ||
+            IsDeletionInsideInsertion(child, kind, state))
             return new[] { WrapRunLevel(child, kind, state) };
         if (child.Name == W.sdtContent)
         {
@@ -11891,7 +11895,7 @@ internal static partial class IrMarkupRenderer
 
     /// <summary>The run-level revision WRAPPERS a preserved (original) block may legitimately contain as
     /// paragraph children. When <c>PreserveInputRevisions</c> is on, <see cref="MarkWholeParagraph"/> leaves
-    /// these as-is instead of re-wrapping them — a foreign <c>w:ins</c> stays a single <c>w:ins</c> (its
+    /// these intact (a deletion in inserted content also gets the outer insertion) — a foreign <c>w:ins</c> stays a single <c>w:ins</c> (its
     /// content is already marked inserted), a foreign <c>w:del</c>/<c>w:moveFrom</c> stays deleted-grade, and
     /// no same-kind wrapper ever nests. Range markers ride through unchanged (they wrap nothing).</summary>
     private static readonly HashSet<XName> PreservedWrapperNames = new()
