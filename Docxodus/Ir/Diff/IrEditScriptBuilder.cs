@@ -2003,10 +2003,15 @@ internal static class IrEditScriptBuilder
     private static IrNodeList<IrFieldCodeChange>? FieldCodeChanges(IrParagraph lp, IrParagraph rp, IrTokenDiff diff, IrDiffSettings settings)
     {
         if (!settings.DrawFieldCodeChangesInPlace || settings.PreserveInputRevisions || lp.FieldEnvelopeDigest == rp.FieldEnvelopeDigest ||
-            lp.FieldEnvelopeResidueDigest != rp.FieldEnvelopeResidueDigest || ParagraphCarriersDiffer(lp, rp) ||
+            ParagraphCarriersDiffer(lp, rp) || lp.Source.Element is not { } leftSource || rp.Source.Element is not { } rightSource)
+            return null;
+        // The opening TOC field absorbs the first entry's page reference into its
+        // result. Check the source directly when only that instruction changed.
+        if (IrFieldCodeLayout.FirstPageReference(leftSource, rightSource) is { } reference)
+            return IrNodeList.From(new[] { reference });
+        if (lp.FieldEnvelopeResidueDigest != rp.FieldEnvelopeResidueDigest ||
             diff.Ops.Any(op => op.Kind != IrTokenOpKind.Equal) || HasUnsliceableFieldCarrier(lp, rp) ||
-            FieldSpans(lp.Inlines) is not { } left || FieldSpans(rp.Inlines) is not { } right ||
-            lp.Source.Element is not { } leftSource || rp.Source.Element is not { } rightSource)
+            FieldSpans(lp.Inlines) is not { } left || FieldSpans(rp.Inlines) is not { } right)
             return null;
         var changes = new List<IrFieldCodeChange>();
         int i = 0, j = 0;

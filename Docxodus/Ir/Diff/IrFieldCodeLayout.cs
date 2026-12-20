@@ -154,6 +154,25 @@ internal static class IrFieldCodeLayout
 
     /// <summary>Whether two paired fields have the same state apart from their instructions: their field characters'
     /// attributes and contents, or a simple field's attributes and data (<see cref="State"/>).</summary>
+    internal static IrFieldCodeChange? FirstPageReference(XElement left, XElement right)
+    {
+        static bool OpensContents(XElement p) =>
+            p.Descendants(W.instrText).FirstOrDefault()?.Value.TrimStart().StartsWith("TOC ", StringComparison.OrdinalIgnoreCase) == true;
+        if (!OpensContents(left) || !OpensContents(right))
+            return null;
+        var copy = new XElement(right);
+        if (Changes(left, copy) is not [{ Left: { Depth: 1, Simple: false } old, Right: { Depth: 1, Simple: false } current }] ||
+            !old.InstructionText.TrimStart().StartsWith("PAGEREF ", StringComparison.OrdinalIgnoreCase) ||
+            !current.InstructionText.TrimStart().StartsWith("PAGEREF ", StringComparison.OrdinalIgnoreCase))
+            return null;
+        current.Instruction[0].AddBeforeSelf(old.Instruction);
+        current.Instruction.Remove();
+        var original = new XElement(left);
+        original.DescendantsAndSelf().Attributes().Where(a => a.Name.Namespace == PtOpenXml.pt).Remove();
+        copy.DescendantsAndSelf().Attributes().Where(a => a.Name.Namespace == PtOpenXml.pt).Remove();
+        return IrHasher.SameMarkup(original, copy) ? new(old.InstructionText, current.InstructionText) : null;
+    }
+
     private static bool SameState(XmlField left, XmlField right)
     {
         static string Character(XElement? run) => run is null ? "" : run.Name == W.fldSimple

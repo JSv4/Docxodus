@@ -1517,10 +1517,7 @@ public class BodyFieldSpanDiffTests
     public void Compare_ContentsWithoutLinksRegenerated_TracksEachEntrysPageReferenceInPlace(bool runsSplitAfresh)
     {
         // Issue #1971: Word names its contents bookmarks afresh each time it rebuilds the contents. Without links, an entry
-        // differs only in its page reference's bookmark name. Every entry after the first, the last one ending the field
-        // included, now tracks just that name. The first entry opens the contents field, which takes the rest of the
-        // entry, its page reference among it, into its own result: the IR does not model that nested field, so the first
-        // entry is still replaced whole.
+        // differs only in its page reference's bookmark name, even inside the opening TOC field.
         // Word may also split an entry's runs afresh when it rebuilds the contents.
         string[] headings = { "Definitions", "Grant of the lease", "Rent review", "Forfeiture" };
         var original = IrTestDocuments.FromBodyXml(ContentsWithoutLinks("_TocOld", headings) + P(Tail));
@@ -1534,7 +1531,8 @@ public class BodyFieldSpanDiffTests
 
         var entries = Body(redline.DocumentByteArray).Elements(W.p).Where(p => p.Descendants().Any(e => e.Name == W.instrText || e.Name == W.delInstrText)).ToList();
         static bool MarkTracked(XElement p) => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true;
-        Assert.Equal(new[] { true, true, false, false, false }, entries.Select(MarkTracked));
+        Assert.Equal(headings.Length, entries.Count);
+        Assert.DoesNotContain(entries, MarkTracked);
         AssertStoredFieldsWhole(redline);
         AssertNoFieldFindings(redline);
         AssertFieldsSurviveRoundTrip(original, revised, redline, "contents without links regenerated");
@@ -1915,9 +1913,8 @@ public class BodyFieldSpanDiffTests
     [Fact]
     public void Compare_ContentsWithoutLinksInTheirContentControlRegenerated_KeepEachSidesFieldCharacters()
     {
-        // A pinned limit of #1971: Word writes its table of contents in a content control. A field spanning that control's
-        // paragraphs makes the comparison replace the whole control, before any paragraph in it is compared, so a rebuilt
-        // contents in its control is still replaced whole; Accept All and Reject All stay exact.
+        // The control and the instructions must survive both views whether the
+        // control is replaced or the renderer can edit its paragraphs in place.
         string[] headings = { "Definitions", "Grant of the lease", "Rent review" };
         static string InControl(string contents) =>
             "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>" +
@@ -1927,7 +1924,7 @@ public class BodyFieldSpanDiffTests
 
         var redline = DocxCompare.Compare(original, revised);
 
-        Assert.DoesNotContain("fieldCodeChanges", DocxDiff.GetEditScriptJson(original, revised), StringComparison.Ordinal);
+        AssertStoredFieldsWhole(redline);
         AssertFieldsSurviveRoundTrip(original, revised, redline, "contents in their control rebuilt");
     }
 
