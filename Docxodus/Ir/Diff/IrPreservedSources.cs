@@ -336,6 +336,19 @@ internal sealed class IrPreservedSources
                 group.Add(o);
                 acc.Append(AcceptedVisibleText(o));
                 i++;
+
+                // Word can close a move just outside the paragraph it starts in. Keep that end
+                // with the paragraph, even if accepting its mark joins it to the next paragraph.
+                for (int j = i; j < original.Count && IsAcceptDiscardedLeaf(original[j], w); j++)
+                {
+                    var end = original[j];
+                    var start = end.Name == W.moveFromRangeEnd ? W.moveFromRangeStart
+                        : end.Name == W.moveToRangeEnd ? W.moveToRangeStart : null;
+                    if (start != null && (string?)end.Attribute(W.id) is { } id &&
+                        o.Elements(start).Any(e => (string?)e.Attribute(W.id) == id))
+                        group.Add(end);
+                }
+
                 // A paragraph whose MARK is deleted merge-continues into the next original — keep growing.
                 if (HasDeletedParagraphMark(o))
                     continue;
