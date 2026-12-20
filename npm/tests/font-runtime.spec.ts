@@ -573,6 +573,24 @@ test.describe('browser configured font runtime', () => {
     expect(strict.report.fonts.every((font: any) => font.status === 'load_failed')).toBe(true);
   });
 
+  test('large configured fonts survive validation and pagination', async ({ page }) => {
+    // TrueType tables use explicit offsets and lengths, so trailing zeros leave the font usable.
+    const face = Buffer.alloc(12 * 1024 * 1024);
+    readFileSync(join(here, 'fixtures', 'fonts', 'ligature', 'docxodus-ligature-test.ttf')).copy(face);
+    const plan = fontPlan(face, { format: 'ttf', mediaType: 'font/ttf' });
+    const result = await convertWithResolver(page, plan, true);
+    expect(result.renderReport.fonts).toContainEqual(expect.objectContaining({
+      status: 'resolved',
+      fileSha256: digest(face),
+    }));
+  });
+
+  test('rejects noncanonical padding even if the bytes decode correctly', async ({ page }) => {
+    const plan = fontPlan(corruptFont);
+    plan.bytesBase64 = plan.bytesBase64.slice(0, -3) + 'B==';
+    expect((await convertFailure(page, plan)).message).toContain('canonical base64');
+  });
+
   test('rejects digest mismatches and resolver drift across pristine retries', async ({ page }) => {
     const invalidDigest = await convertFailure(page, fontPlan(validFont, { sha256: '0'.repeat(64) }));
     expect(invalidDigest).toEqual(expect.objectContaining({

@@ -1976,7 +1976,8 @@ function dataUrlInfo(value: string): { mediaType: string; byteLength: number } |
   if (segments.some((segment) => segment.toLowerCase() !== "base64")) return undefined;
   if (!segments.some((segment) => segment.toLowerCase() === "base64")) return undefined;
   const payload = value.slice(comma + 1);
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload)) {
+  // Repeating a group per quartet exhausts the browser stack on large embedded fonts.
+  if (payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) {
     return undefined;
   }
   const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
@@ -2123,6 +2124,7 @@ function consumeCssFunction(source: string, openParenthesis: number): number {
 }
 
 function decodeCssEscapedText(source: string, stripComments: boolean): string {
+  if (!source.includes("\\") && (!stripComments || !source.includes("/*"))) return source;
   let decoded = "";
   for (let cursor = 0; cursor < source.length;) {
     if (stripComments && source.startsWith("/*", cursor)) {
