@@ -7320,10 +7320,9 @@ internal static partial class IrMarkupRenderer
     private static IEnumerable<XElement> WrapContainerChild(XElement child, RevKind kind, RenderState state)
     {
         // Fields need expansion and custom XML needs envelope marks, also inside another container.
-        if (child.Name == W.fldSimple || child.Name == W.customXml)
+        if (child.Name == W.fldSimple || child.Name == W.customXml || IsDeletionInsideInsertion(child, kind, state))
             return WrapFieldAware(child, kind, state);
-        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt ||
-            IsDeletionInsideInsertion(child, kind, state))
+        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt)
             return new[] { WrapRunLevel(child, kind, state) };
         if (child.Name == W.sdtContent)
         {
