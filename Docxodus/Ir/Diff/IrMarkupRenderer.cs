@@ -8108,11 +8108,11 @@ internal static partial class IrMarkupRenderer
             return;
         }
 
-        if (op.FieldCodeChanges is { } changes)
+        if (op.FieldCodeChanges is { } changes && IrPageReference.Changes(leftPara, rightPara) is { } expected &&
+            expected.SequenceEqual(changes))
         {
             var entry = new XElement(rightPara);
-            if (IrPageReference.Changes(leftPara, rightPara) is { } expected && expected.SequenceEqual(changes) &&
-                IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
+            if (IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
             {
                 state.RegisterMediaReferences(entry);
                 sink.Add(StripUnids(entry));
@@ -8143,9 +8143,8 @@ internal static partial class IrMarkupRenderer
 
         newPara.Add(BuildTokenOpContent(tokenDiff, leftTokens, rightTokens, leftRuns, rightRuns, state,
             syncSourceBoundaries: true));
-        // A pair whose only change is its fields' code (issue #1971): the revised paragraph, that code tracked in it. A pair
-        // whose fields' code differs without that payload, as a script that lost it, is drawn whole rather than with the
-        // revised code bare.
+        // Fall back to both whole paragraphs if the script lost an instruction
+        // or the tracked version cannot reproduce both source views.
         if (op.FieldCodeChanges is { } fieldCodeChanges
                 ? !TrackFieldCodeChanges(newPara, leftPara, rightPara, fieldCodeChanges, state)
                 : ResolveBlock(op.LeftAnchor, state.Left) is IrParagraph lp && ResolveBlock(op.RightAnchor, state.RightSource) is IrParagraph rp &&
@@ -8158,18 +8157,8 @@ internal static partial class IrMarkupRenderer
         sink.Add(newPara);
     }
 
-    /// <summary>
-    /// Track in <paramref name="paragraph"/>, the revised paragraph drawn whole, the field-code changes the edit builder
-    /// found against <paramref name="left"/>, the original (issue #1971). The fields are paired again the way the builder
-    /// paired them (<see cref="IrFieldCodeLayout.Changes"/>), and the changes found must be the ones it reported; the drawn
-    /// paragraph's views must then read as <paramref name="left"/> and <paramref name="right"/> do
-    /// (<see cref="IrFieldCodeLayout.ViewShape"/>). Else the pair is drawn whole: false. A changed instruction is drawn old
-    /// then new, the old one deleted and the new one inserted, the field's characters and result untracked, as
-    /// <see cref="ShareFieldOpener"/> draws a changed contents instruction. A field only the revision has has its characters
-    /// and instruction inserted where they stand. A simple field taking part is written in run form
-    /// (<see cref="ExpandFieldForRevision"/>). Each revision drawn carries <see cref="FieldCodeChangeMark"/>, so that
-    /// <see cref="NormalizeFieldsInRoot"/> does not take it for plumbing an edit boundary misplaced.
-    /// </summary>
+    // Keep the result text once. Track the instruction and, for a new field,
+    // its delimiters. Check both views before using the paragraph.
     private static bool TrackFieldCodeChanges(XElement paragraph, XElement left, XElement right, IrNodeList<IrFieldCodeChange> expected,
         RenderState state)
     {

@@ -1217,12 +1217,16 @@ internal static class IrReader
         if (UnmatchedFieldCharacterTypes(paragraph).Any())
             fields.Add(new XElement("spanningField",
                 new XAttribute("unmatched", string.Join(" ", UnmatchedFieldCharacters(paragraph)))));
-        // Everything but each modeled field's own entry (issue #1971): see IrParagraph.FieldEnvelopeResidueDigest.
-        var others = fields.Where(entry => entry.Name != "field").ToList();
-        residue = others.Count == 0 ? default : IrHasher.CanonicalHash(new XElement("fieldEnvelopes", others), ctx.RelResolver);
-        return fields.Count == 0
-            ? default
-            : IrHasher.CanonicalHash(new XElement("fieldEnvelopes", fields), ctx.RelResolver);
+        residue = default;
+        if (fields.Count == 0)
+            return default;
+
+        var digest = IrHasher.CanonicalHash(new XElement("fieldEnvelopes", fields), ctx.RelResolver);
+        // Compare modeled fields separately from spanning fields and other field state.
+        int removed = fields.RemoveAll(entry => entry.Name == "field");
+        if (fields.Count > 0)
+            residue = removed == 0 ? digest : IrHasher.CanonicalHash(new XElement("fieldEnvelopes", fields), ctx.RelResolver);
+        return digest;
     }
 
     /// <summary>

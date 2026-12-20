@@ -1754,6 +1754,31 @@ public class BodyFieldSpanDiffTests
         AssertFieldsSurviveRoundTrip(original, revised, redline, "Word's page references retargeted");
     }
 
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(true, true, 2)]
+    public void Compare_CrossReferencesAndRegeneratedLinks_LeaveTheWordsAlone(bool moves, bool acrossParagraphs, int anchorWords)
+    {
+        static WmlDocument Draft(bool revised)
+        {
+            string title = revised ? Field("REF _Gate \\h", "Gate seven") : R("Gate seven");
+            string stop = Field(revised ? "REF _Quay \\h" : "REF _Dock \\h", "the wharf");
+            string contents = Contents(FieldEnd.LastEntry, ["Boats", "Tickets", "Departures"]);
+            if (revised)
+                contents = contents.Replace("_Toc", "_TocNew", StringComparison.Ordinal);
+            return IrTestDocuments.FromBodyXml(contents + Para(R("Walk from "), title, R(" to "), stop, R(".")) + P(Tail));
+        }
+        var original = Draft(false);
+        var revised = Draft(true);
+        var settings = new DocxDiffSettings
+        {
+            DetectMoves = moves, CrossParagraphTokenDiff = acrossParagraphs, MinimumAnchorWordCount = anchorWords,
+        };
+        var redline = DocxCompare.Compare(original, revised, settings);
+        AssertRetargetedContents(original, revised, redline);
+        Assert.Equal(15, DocxDiff.GetRevisions(original, revised, settings).Count);
+    }
+
     [Fact]
     public void Compare_WordAuthoredContentsRegenerated_TracksOnlyTheDestinations()
     {

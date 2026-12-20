@@ -7,9 +7,8 @@ using Docxodus.Internal;
 namespace Docxodus.Ir.Diff;
 
 /// <summary>
-/// The fields of two paired paragraphs read from their XML, for drawing a change to their code in place (issue #1971). The
-/// edit builder decides with it whether a pair whose shown text is unchanged can be drawn that way, and the markup renderer
-/// draws it with the same reading, so the redline, the revisions and the edit script agree.
+/// Match fields by the text they cover. The edit builder and renderer both
+/// check the source XML so the reported changes agree with the saved redline.
 /// </summary>
 internal static class IrFieldCodeLayout
 {
@@ -67,10 +66,12 @@ internal static class IrFieldCodeLayout
                         return false;
                     if (type is "begin" or "simple")
                     {
-                        foreach (var outer in open)
-                            outer.HoldsField = true;
-                        if (open.TryPeek(out var parent) && parent.Separate is null)
-                            parent.CodeHoldsField = true;
+                        if (open.TryPeek(out var parent))
+                        {
+                            parent.HoldsField = true;
+                            if (parent.Separate is null)
+                                parent.CodeHoldsField = true;
+                        }
                         var field = new XmlField { Begin = child, Depth = open.Count, Start = offset };
                         fields.Add(field);
                         open.Push(field);
@@ -111,17 +112,8 @@ internal static class IrFieldCodeLayout
         return Walk(paragraph) ? fields : null;
     }
 
-    /// <summary>
-    /// The fields of <paramref name="left"/> and <paramref name="right"/>, two paragraphs showing the same text, whose code
-    /// differs, paired: a field on both sides with its instruction changed, or a field only the revision has. Null unless every
-    /// field lines up and each change can be drawn in place. A field on both sides keeps its text span, depth, form, field
-    /// characters and their state (<c>w:dirty</c>, <c>w:fldLock</c>, form data), and may change only its instruction; a
-    /// field whose code holds another field is not drawn in place, since its instruction then runs around that field. A
-    /// field only the revision has stands alone around text (<see cref="XmlField.Alone"/>); the paragraph is drawn from
-    /// the revision, so its characters are tracked where they stand. A field only the original has is not drawn in place:
-    /// its characters would have to be put back into the revision's paragraph at a text offset, which bookmark and comment
-    /// marks, empty runs and symbols beside the field can make name more than one place.
-    /// </summary>
+    // Paired fields must keep their span, nesting, and state. A field added
+    // around existing words must stand alone so its delimiters can be tracked.
     internal static List<(XmlField? Left, XmlField? Right)>? Changes(XElement left, XElement right)
     {
         if (Fields(left) is not { } original || Fields(right) is not { } revised)
@@ -169,7 +161,7 @@ internal static class IrFieldCodeLayout
         var copy = new XElement(element);
         copy.DescendantsAndSelf().Attributes().Where(a => a.Name.Namespace == PtOpenXml.pt).Remove();
         IrHasher.NormalizeForComparison(copy);
-        return copy.ToString(SaveOptions.DisableFormatting);
+        return copy.ToXmlString(SaveOptions.DisableFormatting);
     }
 
     /// <summary>
