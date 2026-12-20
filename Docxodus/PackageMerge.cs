@@ -650,13 +650,7 @@ internal static class PackageMerge
                     start.Remove();
                     Ir.IrHasher.NormalizeForComparison(indent);
                 }
-                if (level.Element(W.rPr) is { } run && run.Element(W.rFonts) is { } fonts &&
-                    UsesInheritedFont(document, abstractNum, level, fonts))
-                {
-                    fonts.Remove();
-                    if (!run.HasElements && !run.HasAttributes)
-                        run.Remove();
-                }
+                NormalizeNumberFont(document, abstractNum, level);
                 level.Attribute(W.tentative)?.Remove();
                 level.Attribute(W.tplc)?.Remove();
                 if ((string?)level.Element(W.lvlJc)?.Attribute(W.val) is "left" or "start")
@@ -667,32 +661,51 @@ internal static class PackageMerge
             return normalized;
         }
 
-        // Word can spell out the face the number already inherits. Only discard it when
-        // every item at this level agrees. A bullet or a different script can need its own font.
-        private static bool UsesInheritedFont(Ir.IrDocument? document, XElement definition, XElement level, XElement fonts)
+        // Compare Latin number labels by the face they use. A level with mixed inherited
+        // fonts must stay distinct from one that forces the same face on every item.
+        private static void NormalizeNumberFont(Ir.IrDocument? document, XElement definition, XElement level)
         {
-            if (!fonts.HasAttributes)
-                return true;
             if (document is null || GetIntAttribute(definition, W.abstractNumId) is not int id ||
                 GetIntAttribute(level, W.ilvl) is not int depth ||
                 (string?)level.Element(W.numFmt)?.Attribute(W.val) is not ("decimal" or "lowerLetter" or "upperLetter" or "lowerRoman" or "upperRoman") ||
-                (string?)level.Element(W.lvlText)?.Attribute(W.val) is not { } label || label.Any(c => c > 127) ||
-                (string?)fonts.Attribute(W.ascii) is not { Length: > 0 } face ||
-                fonts.Attributes().Any(a => a.Name != W.ascii && (a.Name != W.hAnsi || a.Value != face)))
-                return false;
+                (string?)level.Element(W.lvlText)?.Attribute(W.val) is not { } label || label.Any(c => c > 127))
+                return;
 
+            var run = level.Element(W.rPr);
+            var fonts = run?.Element(W.rFonts);
+            if (fonts?.HasAttributes == true)
+            {
+                if (fonts.Attribute(W.ascii) is { } face && fonts.Attribute(W.hAnsi)?.Value == face.Value)
+                    fonts.Attribute(W.hAnsi)!.Remove();
+                return;
+            }
+            var inherited = NumberFonts.GetValue(document, InheritedNumberFonts).GetValueOrDefault((id, depth));
+            if (inherited is null)
+                return;
+            if (run is null)
+                level.Add(run = new XElement(W.rPr));
+            if (fonts is null)
+                run.AddFirst(fonts = new XElement(W.rFonts));
+            fonts.SetAttributeValue(W.ascii, inherited);
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Ir.IrDocument,
+            Dictionary<(int Id, int Depth), string?>> NumberFonts = new();
+
+        private static Dictionary<(int Id, int Depth), string?> InheritedNumberFonts(Ir.IrDocument document)
+        {
             var formats = new Ir.IrEffectiveFormats(document);
-            bool used = false;
+            var faces = new Dictionary<(int, int), string?>();
             foreach (var block in document.AnchorIndex.Values)
             {
-                if (block is not Ir.IrParagraph { List: { } list } item || list.AbstractNumId != id || list.Ilvl != depth)
+                if (block is not Ir.IrParagraph { List: { AbstractNumId: { } id } list } item)
                     continue;
+                var key = (id, list.Ilvl);
                 var mark = item.Source.Element?.Element(W.pPr)?.Element(W.rPr);
-                if (formats.ResolveRun(item, Ir.IrReader.MapRunFormat(mark)).FontAscii != face)
-                    return false;
-                used = true;
+                var face = formats.ResolveRun(item, Ir.IrReader.MapRunFormat(mark)).FontAscii;
+                faces[key] = faces.TryGetValue(key, out var other) && face != other ? null : face;
             }
-            return used;
+            return faces;
         }
 
         /// <summary>
