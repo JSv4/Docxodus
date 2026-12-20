@@ -250,8 +250,6 @@ internal static partial class IrMarkupRenderer
         };
         state.RightSource = ProjectConsumerDocDefaults(left, right, state);
         state.RightSource = ProjectTableStyleMargins(left, right, state);
-        state.LeftStyleIds = ReadStyleIds(left);
-        state.InsertedParagraphStyleIds = CollectInsertedParagraphStyleIds(script, state);
         state.ChangedDefaultParagraphStyleId = ReadChangedDefaultParagraphStyleId(left, right, state);
 
         if (settings.PreserveInputRevisions)
@@ -863,7 +861,7 @@ internal static partial class IrMarkupRenderer
     /// share one paragraph outright. No fusion across a leading deleted table — the next side then
     /// closes with its own ¶INS.</item>
     /// <item>pPr DISCIPLINE: a shared-pilcrow paragraph carries the NEXT side's direct paragraph
-    /// props (minus a style reference the left universe cannot resolve), with <c>w:pPrChange</c>
+    /// props (minus a style reference neither document defines), with <c>w:pPrChange</c>
     /// recording the base side's when they differ; marked paragraphs keep their own side's pPr and
     /// never a pPrChange.</item>
     /// </list>
@@ -1338,8 +1336,8 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>Detach and clean the inserted paragraph's pPr for use on a shared pilcrow: strip the
-    /// mark-ins (the pilcrow is no longer inserted), engine bookkeeping, and a style reference the
-    /// left universe cannot resolve. Returns null when nothing survives.</summary>
+    /// mark-ins (the pilcrow is no longer inserted), engine bookkeeping, and a style reference
+    /// neither document defines. Returns null when nothing survives.</summary>
     private static XElement? DetachNextSidePPr(XElement insEl, RenderState state)
     {
         XElement? nextPPr = null;
@@ -1963,10 +1961,7 @@ internal static partial class IrMarkupRenderer
             if (pPr != null)
             {
                 var stamped = StripUnids(new XElement(pPr));
-                // A right-sourced pPr on a PAIRED (Equal) pilcrow follows the paired-paragraph style rule:
-                // a right pStyle the left universe cannot resolve is dropped (Word expresses the format
-                // change in direct props only). Ins/Del cells keep their own side's pPr verbatim, exactly
-                // like split/merge members.
+                // Inserted and deleted cells keep their own paragraph properties.
                 if (cell.Mark == IrCrossParagraphMark.Equal)
                     DropUnresolvableStyleRef(stamped, state);
                 newPara.Add(stamped);
@@ -7663,8 +7658,7 @@ internal static partial class IrMarkupRenderer
         var rightTokens = ParagraphRenderTokens(op.RightAnchor, state.RightSource, state.Settings);
 
         // The new paragraph: clone the RIGHT paragraph's pPr (accepted-state paragraph properties) and rebuild
-        // its run-level content from the spans. A right pStyle absent from the LEFT style universe is
-        // dropped — Word expresses a paired paragraph's format change in direct props only.
+        // its run-level content from the spans.
         var newPara = new XElement(W.p);
         var rightPPr = rightPara.Element(W.pPr);
         if (rightPPr != null)
@@ -9222,7 +9216,7 @@ internal static partial class IrMarkupRenderer
     /// Equal cell, split/merge survivor, replace-gap shared pilcrow): policy-gated — ModeledOnly compares
     /// the modeled <see cref="IrModeledFormat.ParaKey"/>, Full compares canonically. Both sides are first
     /// normalized by the SAME rule the emitted output obeys (decoded 2026-07-27 from reference compare
-    /// output): a <c>w:pStyle</c> the LEFT universe cannot resolve is ignored — the renderer drops it from
+    /// output): a <c>w:pStyle</c> neither document defines is ignored — the renderer drops it from
     /// the emitted pPr via <see cref="DropUnresolvableStyleRef"/>, and counting it in the comparison
     /// stamped a pPrChange whose old and new payloads were property-identical (the reference emits none).
     /// The jc=left explicit-default fold lives inside <see cref="IrModeledFormat.ParaKey"/> itself.
@@ -9239,7 +9233,7 @@ internal static partial class IrMarkupRenderer
     /// (the original is never mutated); pass-through when the style resolves or no registry exists.</summary>
     private static XElement? DropUnresolvableForCompare(XElement? pPr, RenderState state)
     {
-        if (pPr is null || state.LeftStyleIds is null)
+        if (pPr is null)
             return pPr;
         if (pPr.Element(W.pStyle) is not { } pStyle || (string?)pStyle.Attribute(W.val) is not { } id ||
             state.PairedParagraphStyleResolves(id))
@@ -10954,33 +10948,6 @@ internal static partial class IrMarkupRenderer
         numberingPart.PutXDocument();
     }
 
-    /// <summary>Style ids defined in a document's styles part, read without opening the package
-    /// through the SDK (called before the render's package pass).</summary>
-    private static HashSet<string> ReadStyleIds(WmlDocument doc)
-    {
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        try
-        {
-            using var ms = new MemoryStream(doc.DocumentByteArray, writable: false);
-            using var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read);
-            var entry = zip.GetEntry("word/styles.xml");
-            if (entry is null)
-                return ids;
-            using var stream = entry.Open();
-            var root = XDocument.Load(stream).Root;
-            if (root is null)
-                return ids;
-            foreach (var style in root.Elements(W.style))
-                if ((string?)style.Attribute(W.styleId) is { } id)
-                    ids.Add(id);
-        }
-        catch (Exception e) when (e is InvalidDataException or System.Xml.XmlException)
-        {
-            // Malformed package/part: leave the set as-is; the drop check degrades to a no-op set.
-        }
-        return ids;
-    }
-
     /// <summary>Default roles establish correspondence independently of display names. Admit only
     /// unique paragraph definitions and resolvable chains; a cross-type id collision cannot be used
     /// as a paragraph reference in the merged styles part.</summary>
@@ -11068,61 +11035,12 @@ internal static partial class IrMarkupRenderer
         pPr.AddFirst(new XElement(W.pStyle, new XAttribute(W.val, id)));
     }
 
-    /// <summary>Drop a stamped-current pPr's <c>w:pStyle</c> when the referenced style is not
-    /// defined in the LEFT styles part. Word expresses a PAIRED paragraph's format change within
-    /// the left style universe — an unresolvable style reference is dropped and the delta lives in
-    /// direct properties (oracle-verified: the output styles part never gains the right-only style
-    /// for a paired paragraph; only wholly-inserted paragraphs import their styles).</summary>
+    /// <summary>Drop a paragraph style only if neither document defines it.</summary>
     private static void DropUnresolvableStyleRef(XElement pPr, RenderState state)
     {
-        if (state.LeftStyleIds is null)
-            return;
         var pStyle = pPr.Element(W.pStyle);
         if (pStyle is not null && (string?)pStyle.Attribute(W.val) is { } id && !state.PairedParagraphStyleResolves(id))
             pStyle.Remove();
-    }
-
-    /// <summary>The paragraph style ids the body's wholly inserted blocks name (see
-    /// <see cref="RenderState.InsertedParagraphStyleIds"/>), read from their right-side source
-    /// elements; null when there are none or provenance is unavailable.</summary>
-    private static HashSet<string>? CollectInsertedParagraphStyleIds(IrEditScript script, RenderState state)
-    {
-        HashSet<string>? ids = null;
-        void AddFrom(XElement? source)
-        {
-            if (source is null)
-                return;
-            foreach (var paragraph in source.DescendantsAndSelf(W.p))
-            {
-                if ((string?)paragraph.Element(W.pPr)?.Element(W.pStyle)?.Attribute(W.val) is { Length: > 0 } styleId)
-                    (ids ??= new HashSet<string>(StringComparer.Ordinal)).Add(styleId);
-            }
-        }
-        // Inserted content nests: a wholly inserted block, an inserted ROW of a paired table, or an
-        // inserted block inside a paired CELL or block wrapper all bring their paragraphs' styles into the output.
-        void Walk(IEnumerable<IrEditOp> ops)
-        {
-            foreach (var op in ops)
-            {
-                if (op.Kind == IrEditOpKind.InsertBlock)
-                    AddFrom(SourceElement(op.RightAnchor, state.RightSource));
-                if (op.WrapperOps is { } wrapperOps)
-                    Walk(wrapperOps);
-                if (op.TableDiff is not { } tableDiff)
-                    continue;
-                foreach (var row in tableDiff.RowOps)
-                {
-                    if (row.Kind == IrRowOpKind.InsertRow)
-                        AddFrom(SourceElement(row.RightRowAnchor, state.RightSource));
-                    else if (row.CellOps is { } cellOps)
-                        foreach (var cell in cellOps)
-                            if (cell.BlockOps is { } blockOps)
-                                Walk(blockOps);
-                }
-            }
-        }
-        Walk(script.Operations);
-        return ids;
     }
 
     /// <summary>
@@ -12046,31 +11964,17 @@ internal static partial class IrMarkupRenderer
         /// (composite multi-author rendering). Null for normal two-way render → behavior unchanged.</summary>
         public string? AuthorOverride { get; set; }
 
-        /// <summary>Style ids defined in the LEFT document's styles part. A PAIRED paragraph's
-        /// right-side <c>w:pStyle</c> referencing a style outside this set — and outside
-        /// <see cref="InsertedParagraphStyleIds"/> — is dropped when stamped as current
-        /// (<see cref="DropUnresolvableStyleRef"/>) — Word expresses a paired paragraph's format
-        /// change within the style universe the output resolves. Null disables the check.</summary>
-        public HashSet<string>? LeftStyleIds { get; set; }
-
-        /// <summary>Paragraph style ids named by the body's wholly INSERTED blocks (their paragraphs
-        /// and the paragraphs of inserted tables). Decoded from Word's compare output: only inserted
-        /// paragraphs bring a right-only style definition into the result, but once one has, a PAIRED
-        /// paragraph naming that same style keeps its <c>w:pStyle</c> too — the reference resolves in
-        /// the output, so Word has no reason to lower it to direct properties. Null = no inserted styles.</summary>
-        public HashSet<string>? InsertedParagraphStyleIds { get; set; }
-
         /// <summary>A revised default paragraph style selected by native pPr revisions when the
         /// two packages assign the default role to different ids. The left default stays authoritative
         /// for deleted content and restored implicit references after rejection.</summary>
         public string? ChangedDefaultParagraphStyleId { get; set; }
 
-        /// <summary>Whether a paired paragraph's right-side <c>w:pStyle</c> resolves in the output's
-        /// style universe: the LEFT definitions, styles inserted content imports, and the revised default.</summary>
+        // Compare imports the revised document's styles even when no paragraph is inserted (#1976).
+        // Consolidate resolves styles separately as each reviewer's definitions are copied.
         public bool PairedParagraphStyleResolves(string styleId) =>
-            (LeftStyleIds?.Contains(styleId) ?? true) ||
-            (InsertedParagraphStyleIds?.Contains(styleId) ?? false) ||
-            styleId == ChangedDefaultParagraphStyleId;
+            IsComposite || styleId == ChangedDefaultParagraphStyleId ||
+            Left.Styles.Styles.TryGetValue(styleId, out var left) && left.Type == "paragraph" ||
+            Right.Styles.Styles.TryGetValue(styleId, out var right) && right.Type == "paragraph";
 
         /// <summary>Accepted-working-element → ORIGINAL right body element(s) map for
         /// <c>PreserveInputRevisions</c> (see <see cref="IrPreservedSources"/>).
