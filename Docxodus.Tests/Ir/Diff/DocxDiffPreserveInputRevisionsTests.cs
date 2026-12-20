@@ -398,6 +398,7 @@ public class DocxDiffPreserveInputRevisionsTests
         var read = new IrReaderOptions { RevisionView = Docxodus.Ir.RevisionView.Accept };
         var script = IrEditScriptBuilder.Build(IrReader.Read(left, read), IrReader.Read(right, read), settings);
         var simplified = IrMarkupRenderer.Render(script, left, right, settings);
+        Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(simplified));
         Assert.DoesNotContain(MainXDoc(simplified).Descendants(),
             e => e.Name.LocalName.StartsWith("move", StringComparison.Ordinal));
     }
