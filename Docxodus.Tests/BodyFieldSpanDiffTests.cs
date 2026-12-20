@@ -1750,8 +1750,10 @@ public class BodyFieldSpanDiffTests
     {
         Assert.Equal(StrictShape(revised.DocumentByteArray), StrictShape(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
         Assert.Equal(StrictShape(original.DocumentByteArray), StrictShape(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
-        var drawnInPlace = !Body(redline.DocumentByteArray).Descendants(W.p)
-            .Any(p => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true);
+        // A replacement can share a paragraph mark to keep one bookmark.
+        // Check whether the visible words were redlined, including inside links.
+        var drawnInPlace = !Body(redline.DocumentByteArray).Descendants()
+            .Any(e => (e.Name == W.t || e.Name == W.delText) && e.Ancestors().Any(a => a.Name == W.ins || a.Name == W.del));
         Assert.True(drawnInPlace == DocxDiff.GetEditScriptJson(original, revised).Contains("fieldCodeChanges", StringComparison.Ordinal),
             $"{name}: the edit script and the redline disagree on drawing the change in place");
     }
