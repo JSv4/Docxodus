@@ -145,22 +145,22 @@ public class DocxDiffSeamDisciplineTests
             .ToList();
     }
 
-    [Fact]
-    public void PairedParagraph_RightOnlyStyleRef_IsDroppedFromCurrentPPr()
+    [Theory]
+    [InlineData(DocxDiffFormatComparison.ModeledOnly, false)]
+    [InlineData(DocxDiffFormatComparison.Full, false)]
+    [InlineData(DocxDiffFormatComparison.ModeledOnly, true)]
+    public void PairedParagraph_TracksStyleDefinedOnlyInTheRevision(DocxDiffFormatComparison mode, bool editText)
     {
-        // The left style universe has no "GrandTitle"; on the right ONLY the paired middle paragraph
-        // names it. Word expresses a PAIRED paragraph's format change within the style universe the
-        // output resolves — and only wholly inserted paragraphs import a right-only style. Nothing
-        // inserted names GrandTitle here, so the paired paragraph's unresolvable pStyle is dropped
-        // from its current pPr (direct props only), as the reference output does for this shape.
-        var left = GrandTitleDoc(Array.Empty<int>(),
-            "Alpha ancient prose.", "This document demonstrates the old body.", "Omega bygone prose.");
-        var right = GrandTitleDoc(new[] { 1 },
-            "Zulu contemporary words.", "This document demonstrates superscript body.", "Kappa modern words.");
+        var left = GrandTitleDoc(Array.Empty<int>(), "Scope", "Road repairs", "Timeline");
+        var right = GrandTitleDoc(new[] { 1 }, "Scope", editText ? "Road repairs begin" : "Road repairs", "Timeline");
 
-        var redline = DocxDiff.Compare(left, right);
+        var redline = DocxDiff.Compare(left, right, new DocxDiffSettings { FormatComparison = mode });
 
-        Assert.Empty(PairedGrandTitleRefs(redline));
+        var style = Assert.Single(PairedGrandTitleRefs(redline));
+        var properties = Assert.IsType<ParagraphProperties>(style.Parent);
+        Assert.Single(properties.Elements<ParagraphPropertiesChange>());
+        Assert.Single(PairedGrandTitleRefs(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Empty(PairedGrandTitleRefs(RevisionProcessor.RejectRevisions(redline)));
     }
 
     [Fact]
