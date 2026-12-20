@@ -1914,11 +1914,15 @@ function livePictures(el: HTMLElement): Element[] {
     .filter((object) => !object.parentElement!.closest(EMBEDDED_OBJECT_SELECTOR) && !isInMarker(object));
 }
 
+const pictureSize = (picture: Element) => [picture.getAttribute("width"), picture.getAttribute("height"),
+  (picture as HTMLElement).style?.width ?? null, (picture as HTMLElement).style?.height ?? null];
+const pastedPictureSizes = new WeakMap<Element, ReturnType<typeof pictureSize>>();
+
 /** What a picture shows, to tell it from another: its element, image, size and text alternative. Not the rest of its
  *  style, which can follow what is beside it: a paragraph showing only pictures aligns the last of them. */
 const pictureKey = (picture: Element): string => JSON.stringify([picture.localName,
-  ...["src", "data", "alt", "aria-label", "width", "height"].map((name) => picture.getAttribute(name)),
-  (picture as HTMLElement).style?.width ?? null, (picture as HTMLElement).style?.height ?? null]);
+  ...["src", "data", "alt", "aria-label"].map((name) => picture.getAttribute(name)),
+  ...(pastedPictureSizes.get(picture) ?? pictureSize(picture))]);
 
 /** A floating picture the paginator moved out of its paragraph into the page (see `DRAWING_HOST_ATTRIBUTE`). */
 const PROMOTED_DRAWING_SELECTOR = '[data-docx-drawing-anchor="true"]';
@@ -2069,7 +2073,8 @@ function lostCitation(el: HTMLElement): boolean {
 function markCommitted(el: HTMLElement): void {
   committedElements.set(el, new WeakSet(Array.from(el.querySelectorAll("*"))));
   committedCitations.set(el, citationsIn(el));
-  committedTexts.set(el, blockContentText(el));
+  const text = blockContentText(el);
+  committedTexts.set(el, text);
   const fields = liveFields(el);
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
   const links = new Map<HTMLElement, HTMLElement[]>();
@@ -2089,7 +2094,11 @@ function markCommitted(el: HTMLElement): void {
     const pieces = linkPieces(el, link);
     return [pieces, markers, pieces.some(linkShows)];
   }), ...bare.map((markers): [HTMLElement[], HTMLElement[], boolean] => [[], markers, false])]);
-  committedPictures.set(el, livePictures(el).map((picture) => [picture, elementOffset(el, picture)]));
+  // Removal compares both the removed picture and its surviving neighbours with the session's offsets.
+  // Convert them here, while the padding and the recorded text still describe the same commit.
+  const { leading, trailing } = paddedEdges(el, text);
+  committedPictures.set(el, livePictures(el).map((picture) =>
+    [picture, Math.max(0, Math.min(elementOffset(el, picture), text.length - trailing) - leading)]));
 }
 
 /** What a field is apart from its element: its kind, type and counted text. */
@@ -5829,7 +5838,26 @@ export class DocxEditor {
         this.showAgain(el, ref, true, caretOffsetIn(el), !shownAgain);
         return undefined;
       }
+      const added = pastedInto.has(el) ? addedPictures(el, committedPictures.get(el) ?? []) : [];
       markCommitted(el);
+      if (added.length) {
+        // A paste left on screen still has clipboard sizing. Remember the session's rendered size
+        // for later removal checks, including when a neighbouring picture is the one removed.
+        const rendered = this.renderInto(id);
+        const shown = committedPictures.get(el)!;
+        const held = rendered ? livePictures(rendered) : [];
+        if (rendered && shown.length === held.length) {
+          for (const [picture] of added) {
+            const i = shown.findIndex(([other]) => other === picture);
+            const saved = held[i];
+            if (saved && elementOffset(rendered, saved) === shown[i][1]
+              && saved.getAttribute("src") === picture.getAttribute("src")
+              && saved.getAttribute("alt") === picture.getAttribute("alt")) {
+              pastedPictureSizes.set(picture, pictureSize(saved));
+            }
+          }
+        }
+      }
       return id;
     } finally {
       this.reportFinishedCommit();

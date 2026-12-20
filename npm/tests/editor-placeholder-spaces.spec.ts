@@ -389,3 +389,29 @@ for (const space of [' ', '\u00a0']) {
     expect(await saved(page)).toEqual({ paragraphs: [space + 'ab', 'After'], refused: 0 });
   });
 }
+
+for (const keepFirst of [false, true]) {
+  test(`deleting a pasted picture after a commit without a redraw (keep first: ${keepFirst})`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, p('') + p(run('After')));
+    await caret(page, 0);
+    await page.keyboard.type('ab');
+    await page.keyboard.press('Control+y');
+    const img = (alt: string) => `<img src="data:image/png;base64,${PNG.toString('base64')}" alt="${alt}">`;
+    await page.evaluate(async (html) => {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([''], { type: 'text/plain' }),
+      })]);
+    }, (keepFirst ? img('first') : '') + img('last'));
+    await page.keyboard.press('Control+v');
+    await page.keyboard.press('Control+y');
+    const last = page.locator('[data-anchor] img[alt="last"]');
+    await last.evaluate((image) => {
+      const parent = image.parentNode!;
+      window.getSelection()!.collapse(parent, Array.prototype.indexOf.call(parent.childNodes, image) + 1);
+    });
+    await page.keyboard.press('Backspace');
+    expect(await saved(page)).toEqual({ paragraphs: [keepFirst ? 'ab[picture]' : 'ab', 'After'], refused: 0 });
+    await expect(last).toHaveCount(0);
+  });
+}
