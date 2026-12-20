@@ -846,11 +846,21 @@ public sealed partial class DocxSession
     /// <summary>Whether <paramref name="e"/>, a paragraph's child, is a run holding a footnote's or an endnote's citation
     /// and nothing else that shows, or a tracked insertion holding only such a run, as a note inserted with tracking on
     /// is cited.</summary>
-    private static bool IsNoteCitation(XElement e) => e.Name == W.ins
-        ? e.Elements().Where(c => !IsInlineMarker(c)).Take(2).ToList() is [var run] && IsNoteCitation(run)
-        : e.Name == W.r
-            && e.Elements().Any(c => c.Name == W.footnoteReference || c.Name == W.endnoteReference)
-            && e.Elements().All(c => c.Name == W.footnoteReference || c.Name == W.endnoteReference || TakesNoRoomInARun(c));
+    private static bool IsNoteCitation(XElement e)
+    {
+        if (e.Name == W.ins)
+        {
+            if (e.Elements().Where(c => !IsInlineMarker(c)).Take(2).ToList() is not [var run])
+                return false;
+            e = run;
+        }
+
+        // A run can hold several references, a picture or a field alongside a reference. Passing the
+        // whole run in those cases would move the insertion past more than the one citation.
+        return e.Name == W.r && e.Elements().Where(c => c.Name != W.rPr && c.Name != W.lastRenderedPageBreak &&
+            !(c.Name == W.t && c.Value.Length == 0)).Take(2).ToList() is [var only] &&
+            (only.Name == W.footnoteReference || only.Name == W.endnoteReference);
+    }
 
     /// <summary>Whether the first of <paramref name="e"/>'s siblings past it (<paramref name="forward"/>: after it), range
     /// markers passed over, takes no room in the offsets or is another note citation.</summary>

@@ -280,13 +280,14 @@ const budgetsKiB = {
   // 178.436/178.404/157.269 KiB. Only the editor's gate is raised, the same way; the embed's and the IIFE's still hold.
   // Leaving the focus where the host moved it when that replacement is selected again (#1940) adds 35/33/36 gzip bytes
   // over that: 178.470/178.437/157.304 KiB. Only this gate is raised, the same way; the IIFE's and the editor's still hold.
-  // again, the caret put back by the body's own block index) adds 110/109/102 gzip bytes over that: 178.370/178.335/157.198
-  // KiB. All three gates are raised the same way.
   // The caret kept on its side of content that holds no caret (a tracked deletion, a note citation) and End past a tab
   // (#1940) add 249/280/273 gzip bytes over that: 178.713/178.710/157.570 KiB. Raised the same way.
-  // An empty paragraph's placeholder space told from the document's spaces and typed ones (#1940) adds 330/320/335 gzip
-  // bytes over that: 179.035/179.022/157.897 KiB. Raised the same way.
-  'embed.bundle.js': 179.1,
+  // Arrow navigation, caret restoration on undo and a drag handle clear of tracked and plain list
+  // markers (#1940) bring embed/IIFE/editor to 179.306/179.304/158.195 KiB. Round up to the next
+  // 0.1 KiB with at least 0.05 KiB to spare.
+  // Placeholder and authored spaces (#1940) bring embed/IIFE/editor to 179.633/179.645/158.522 KiB
+  // on top of the caret changes. Keep at least 0.05 KiB free in each.
+  'embed.bundle.js': 179.7,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -331,8 +332,9 @@ const budgetsKiB = {
   // A tracked list item's number found inside its revision chrome (#1940, above).
   // The review of the block drawn again for a lost citation (#1940, above).
   // The caret beside content that holds no caret, and End past a tab (#1940, above).
-  // The placeholder space told from the document's spaces and typed ones (#1940, above).
-  'embed.iife.js': 179.1,
+  // Caret and drag handle fixes (#1940, above).
+  // Placeholder and authored spaces (#1940, above).
+  'embed.iife.js': 179.7,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -365,8 +367,9 @@ const budgetsKiB = {
   // The review of the block drawn again for a lost citation (#1940): see the embed budget.
   // A replacement kept selected when the page is drawn again after it (#1940): see the embed budget.
   // The caret beside content that holds no caret, and End past a tab (#1940): see the embed budget.
-  // The placeholder space told from the document's spaces and typed ones (#1940): see the embed budget.
-  'editor.bundle.js': 158.0,
+  // Caret and drag handle fixes (#1940, above).
+  // Placeholder and authored spaces (#1940, above).
+  'editor.bundle.js': 158.6,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).

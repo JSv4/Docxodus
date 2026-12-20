@@ -3073,6 +3073,14 @@ export class DocxEditor {
    *  have drawn again since. */
   private lastCaret: { unid: string; offset: number; islands: number; block: HTMLElement } | null = null;
 
+  /** The column a run of ArrowUp/ArrowDown steps keeps (issue #1940): the caret's x where the run began, the point the last
+   *  step left the caret at, and that point's x then (`left`), so a caret moved since, or a page laid out anew (a zoom, a
+   *  resize), starts a new run (`verticalColumn`). `node` is null just after a step the browser takes itself, between the
+   *  lines of one paragraph, until the point it lands at is read (`followVerticalGoal`, or the next step). Keep the
+   *  key event until then because a host can still cancel the step as the event bubbles. */
+  private verticalGoal: { x: number; node: Node; offset: number; left: number }
+    | { x: number; node: null; key: KeyboardEvent } | null = null;
+
   /**
    * Stable bookmark for a selection spanning independent editable blocks. Native controls such as
    * a font-size combobox can take focus and collapse the live DOM selection; block ids + content
@@ -3266,6 +3274,7 @@ export class DocxEditor {
     if (this.closed) return;
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
     if (!sel || sel.rangeCount === 0) return; // no selection info — keep the cache as-is
+    this.followVerticalGoal(sel);
     const range = sel.getRangeAt(0);
     const startBlock = this.editableBlockOf(range.startContainer);
     const endBlock = this.editableBlockOf(range.endContainer);
@@ -3307,6 +3316,7 @@ export class DocxEditor {
 
   /** Start tracking a normal primary-button text drag inside one editable block. */
   private readonly onMouseDown = (event: MouseEvent): void => {
+    this.verticalGoal = null;    // a click ends a run of vertical steps, wherever it puts the caret
     if (this.closed || !this.options.editable || event.button !== 0) return;
     if (this.extendSelectionByClick(event)) { this.clearDragSelection(); return; }
     const target = event.target instanceof Node ? event.target : null;
@@ -4001,8 +4011,13 @@ export class DocxEditor {
     // A block only partly in view keeps its handle, pulled to the edge it is disappearing past.
     const top = rect.top
       + (unit.tagName === "TABLE" ? 6 : Math.max(0, (rect.height - BLOCK_HANDLE_HEIGHT) / 2));
+    // A list item's number hangs left of its paragraph's box: the handle goes left of the number, which a click puts the
+    // caret beside (#1928), rather than over it, where a click on the number opened the move menu (issue #1940). A hidden
+    // number (w:vanish) is drawn with no height and moves nothing.
+    const number = listMarkerOf(unit)?.getBoundingClientRect();
+    const left = number && number.width > 0 && number.height > 0 ? Math.min(rect.left, number.left) : rect.left;
     handle.style.left = `${clampToRange(
-      rect.left - (BLOCK_HANDLE_WIDTH + BLOCK_HANDLE_GAP),
+      left - (BLOCK_HANDLE_WIDTH + BLOCK_HANDLE_GAP),
       clip.left,
       clip.right - BLOCK_HANDLE_WIDTH,
     )}px`;
@@ -4762,7 +4777,8 @@ export class DocxEditor {
     // (see onKeydown). Anything the projection does not index (unstamped content) stays read-only.
     // A band block is authoritative via its stamped `data-hf-anchor` even when the unid map
     // resolves that unid to a different part (content-addressed unids collide across parts).
-    if (!unid || !this.anchorIdOf(el)) return;
+    const fullId = this.anchorIdOf(el);
+    if (!unid || !fullId) return;
     el.setAttribute("contenteditable", "true");
     ensureListMarkerSeparator(el);
     // Generated chrome (list number/bullet, footnote/endnote citation markers, note backrefs) is
@@ -4780,6 +4796,11 @@ export class DocxEditor {
     // Baseline for the commit diff: CONTENT text (list markers + injected bidi marks excluded),
     // matching the session's flat run-text offset space.
     markCommitted(el);
+    // A single no-break space can also be the paragraph's entire authored text. Only this ambiguous
+    // baseline needs a session lookup. Record zero padding so commands and typing keep that character.
+    if (committedTexts.get(el) === "\u00a0" && this.sessionTextOf(fullId) === "\u00a0") {
+      committedPadding.set(el, { start: 0, end: 0 });
+    }
     el.addEventListener("focus", () => {
       this.activeBlock = el;
       // Follow the caret's section so a cover-page-plus-body document shows the stories that
@@ -4926,7 +4947,12 @@ export class DocxEditor {
 
   private onKeydown(el: HTMLElement, ev: KeyboardEvent): void {
     if (this.closed) return;
+    // Any key but a vertical step ends a run of steps, so the next one starts from the caret's own column.
+    const vertical = (ev.key === "ArrowUp" || ev.key === "ArrowDown")
+      && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.isComposing;
+    if (!vertical) this.verticalGoal = null;
     if (this.crossBlockKey(el, ev) || this.moveCaretAcrossBlocks(el, ev)) return;
+    if (vertical) this.keepColumnThroughBrowserStep(el, ev);
     moveAcrossDirectionMarks(el, ev);
     deleteAcrossDirectionMarks(el, ev);
     moveAcrossTab(el, ev);
@@ -6414,9 +6440,11 @@ export class DocxEditor {
     // caret: at that edge the caret stays, rather than skip the text there (`continuesOnNextPage`).
     if (!target || target.closest("table") || this.continuesOnNextPage(down ? el : target)) return false;
     ev.preventDefault();
-    // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there.
+    // In view, as the browser's own step brings the caret's line, so the point under the caret's x can be found there. A
+    // step that goes on from where the last one left the caret keeps that run's column (`verticalColumn`), so a short
+    // paragraph or line on the way does not pull the caret to its end for the rest of the run (issue #1940).
     const from = { node: sel.focusNode, offset: sel.focusOffset };
-    const x = caretRect(from)?.left;
+    const x = this.verticalColumn(from);
     target.scrollIntoView({ block: "nearest" });
     const point = this.pointOnLineOf(target, from, down, x) ?? DocxEditor.blockEdge(target, !down);
     const offset = contentOffsetOf(target, point.node, point.offset);
@@ -6427,7 +6455,49 @@ export class DocxEditor {
     // At offset 0 the caret goes before a tracked deletion or a note citation the text starts with, as at the start of
     // the line.
     if (now) offset === 0 ? placeCaretAtStart(now) : placeCaretAtOffset(now, offset);
+    this.verticalGoal = null;
+    const landed = now?.ownerDocument.defaultView?.getSelection();
+    const landing = landed?.focusNode ? { node: landed.focusNode, offset: landed.focusOffset } : null;
+    const left = landing ? caretRect(landing)?.left : undefined;
+    if (x !== undefined && landing && left !== undefined)
+      this.verticalGoal = { x, node: landing.node, offset: landing.offset, left };
     return true;
+  }
+
+  /** The column a vertical step from `from` keeps: the run's (`verticalGoal`), while the caret is where the run left it and
+   *  the page shows that point where it did; else the caret's own x. */
+  private verticalColumn(from: DomSelectionPoint): number | undefined {
+    const here = caretRect(from)?.left;
+    const goal = this.verticalGoal;
+    if (!goal || here === undefined) return here;
+    if (goal.node === null) return goal.key.defaultPrevented ? here : goal.x;
+    return goal.node === from.node && goal.offset === from.offset && Math.abs(here - goal.left) < 1 ? goal.x : here;
+  }
+
+  /** Keep the run's column through a vertical step the browser takes itself, between the lines of one paragraph (issue
+   *  #1940): the browser keeps a column only within the paragraph, so a short line there would narrow the run. Where the
+   *  step lands is read when the selection changes (`followVerticalGoal`). */
+  private keepColumnThroughBrowserStep(el: HTMLElement, key: KeyboardEvent): void {
+    const sel = el.ownerDocument.defaultView?.getSelection();
+    const x = sel?.isCollapsed && sel.focusNode && el.contains(sel.focusNode)
+      ? this.verticalColumn({ node: sel.focusNode, offset: sel.focusOffset }) : undefined;
+    this.verticalGoal = x === undefined ? null : { x, node: null, key };
+  }
+
+  /** On a selection change: a run of vertical steps keeps its column only while the caret stays where the last step left
+   *  it. The point a step the browser took itself lands at becomes that place; any other change ends the run. */
+  private followVerticalGoal(sel: Selection): void {
+    const goal = this.verticalGoal;
+    const node = sel.focusNode;
+    if (!goal) return;
+    if (!sel.isCollapsed || !node || !this.editableBlockOf(node)) {
+      this.verticalGoal = null;
+    } else if (goal.node === null) {
+      const left = goal.key.defaultPrevented ? undefined : caretRect({ node, offset: sel.focusOffset })?.left;
+      this.verticalGoal = left === undefined ? null : { x: goal.x, node, offset: sel.focusOffset, left };
+    } else if (goal.node !== node || goal.offset !== sel.focusOffset) {
+      this.verticalGoal = null;
+    }
   }
 
   /** The point in `target`'s first (going down) or last (going up) line nearest the x of `from` (or `left`, read from it
@@ -7508,17 +7578,37 @@ export class DocxEditor {
   /** Undo the last edit (incremental repaint; falls back to a full re-render). */
   undo(): void {
     if (this.closed || !this.flushActiveBlock()) return;
+    const head = this.paragraphBeforeCaret();
     if (!this.exports.DocxSessionBridge.Undo(this.handle)) return;
     this.invalidateBlockMoveTargets();
-    this.reconcile();
+    this.reconcile(-1, false, head);
   }
 
   /** Redo the last undone edit (incremental repaint; falls back to a full re-render). */
   redo(): void {
     if (this.closed || !this.flushActiveBlock()) return;
+    const head = this.paragraphBeforeCaret();
     if (!this.exports.DocxSessionBridge.Redo(this.handle)) return;
     this.invalidateBlockMoveTargets();
-    this.reconcile();
+    this.reconcile(-1, false, head);
+  }
+
+  /** The paragraph before the one holding the caret and the text the session holds in it, read before an undo or redo:
+   *  an undone Enter joins the two, and the caret goes back to where that text ends (`blockAfterRepaint`, issue #1940). */
+  private paragraphBeforeCaret(): { unid: string; text: string; islands: number } | null {
+    const block = this.activeBlock;
+    const blocks = block?.isConnected ? this.editableList() : [];
+    const head = blocks[blocks.indexOf(block!) - 1];
+    const unid = head?.getAttribute("data-anchor");
+    const text = head ? this.sessionTextOf(this.anchorIdOf(head) ?? "") : null;
+    if (!head || !unid || text === null) return null;
+    // Note citations and shown deletions take no room in the text, so the offset of the split names both their sides. A
+    // split takes those at its offset into the new paragraph: the ones the caret, at that paragraph's start, is after
+    // were before the Enter (issue #1940).
+    const sel = head.ownerDocument.defaultView?.getSelection();
+    const caret = sel?.rangeCount && block!.contains(sel.focusNode) ? sel.getRangeAt(0) : null;
+    const atStart = caret?.collapsed && contentOffsetOf(block!, caret.startContainer, caret.startOffset) === 0;
+    return { unid, text, islands: atStart ? islandsBefore(block!, caret!) : 0 };
   }
 
   /**
@@ -8668,7 +8758,8 @@ export class DocxEditor {
    * {@link remount} whenever it cannot prove the patch correct. Same focus contract
    * as remount.
    */
-  private reconcile(focusIndex = -1, caretAtEnd = false): void {
+  private reconcile(focusIndex = -1, caretAtEnd = false,
+    head: { unid: string; text: string; islands: number } | null = null): void {
     // The body block the ribbon and caret are on, and where the caret is in it: a repaint that rebuilds that block (a
     // table re-rendered around the active cell, any remount) puts both back, so the next key still reaches the editor.
     const active = this.activeBlock;
@@ -8677,11 +8768,12 @@ export class DocxEditor {
     const caret = index >= 0 && active!.ownerDocument.activeElement === active ? caretOffsetIn(active!) ?? 0 : null;
     const putBack = (): void => {
       if (index < 0 || active!.isConnected) return;
-      const target = this.blockAfterRepaint(before, index);
+      const target = this.blockAfterRepaint(before, index, head);
       this.activeBlock = target?.block ?? null;
       // Focus elsewhere (a ribbon button) stays there.
       if (target && caret !== null)
-        placeCaretAtOffset(target.block, target.atEnd ? blockContentText(target.block).length : caret);
+        target.islands === undefined ? placeCaretAtOffset(target.block, target.offset ?? caret)
+          : placeCaretPast(target.block, target.offset!, target.islands);
     };
     const remount = (): void => {
       this.remount(focusIndex, caretAtEnd);
@@ -8718,10 +8810,15 @@ export class DocxEditor {
 
   /**
    * The live block that stands for `before[index]` once a repaint has rebuilt it: the block with its unid (kept across
-   * edits, undo and remounts), else, when the repaint took it away (an undone Enter), the end of the nearest earlier block
-   * still there, as Word puts the caret back where the Enter was; else the block now at its position.
+   * edits, undo and remounts), else, when the repaint took it away, the end of the nearest earlier block still there.
+   * After an undo or redo that joined the caret's paragraph to the one before (`head`, read before it: an undone Enter),
+   * the caret goes where that paragraph's text ended instead, where the Enter split it, as Word puts it back (issue
+   * #1940), past the note citations and shown deletions the caret was after there (`islands`), which take no room in the
+   * text. Else the block now at its position. No `offset`: the caret keeps its own.
    */
-  private blockAfterRepaint(before: HTMLElement[], index: number): { block: HTMLElement; atEnd: boolean } | null {
+  private blockAfterRepaint(before: HTMLElement[], index: number,
+    head: { unid: string; text: string; islands: number } | null = null):
+    { block: HTMLElement; offset?: number; islands?: number } | null {
     const blocks = this.editableList();
     const byUnid = new Map<string, HTMLElement>();
     for (const el of blocks) {
@@ -8730,10 +8827,15 @@ export class DocxEditor {
     }
     for (let i = index; i >= 0; i--) {
       const live = byUnid.get(before[i].getAttribute("data-anchor") ?? "");
-      if (live) return { block: live, atEnd: i < index };
+      if (live && i === index) return { block: live };
+      if (!live) continue;
+      const joined = i === index - 1 && head?.unid === before[i].getAttribute("data-anchor")
+        && this.sessionTextOf(this.anchorIdOf(live) ?? "")?.startsWith(head.text);
+      return joined ? { block: live, offset: head!.text.length, islands: head!.islands }
+        : { block: live, offset: blockContentText(live).length };
     }
     const at = blocks[Math.min(index, blocks.length - 1)];
-    return at ? { block: at, atEnd: false } : null;
+    return at ? { block: at } : null;
   }
 
   /** The patch itself. Returns false to request the remount fallback. */

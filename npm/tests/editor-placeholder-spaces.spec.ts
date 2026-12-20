@@ -380,3 +380,12 @@ test.describe('Placeholder spaces and the document\'s own spaces (issue #1940)',
     expect(await saved(page)).toEqual({ paragraphs: ['Before', 'abc|x', 'After'], refused: 0 });
   });
 });
+
+for (const space of [' ', '\u00a0']) {
+  test(`a paragraph containing one U+${space.charCodeAt(0).toString(16)} keeps it before new text`, async ({ page }) => {
+    await open(page, p(run(space)) + p(run('After')));
+    await caret(page, 0);
+    await page.keyboard.type('ab');
+    expect(await saved(page)).toEqual({ paragraphs: [space + 'ab', 'After'], refused: 0 });
+  });
+}

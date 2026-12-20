@@ -123,11 +123,15 @@ internal sealed class IrBlockSimilarity
     /// note / tab / break / field). Such paragraphs are interchangeable (any blank matches any blank),
     /// so an asymmetric leading/trailing count can pair one across an intervening table; the crossing
     /// resolver treats them as demotable rather than pinning a heavier Modified block out of place.
-    /// A table / section break / opaque block is never a blank spacer (non-paragraph → false).
+    /// A table / section break / opaque block is never a blank spacer (non-paragraph → false), and nor is a paragraph
+    /// with a field (<see cref="IrParagraph.FieldEnvelopeDigest"/>), such as one holding only the begin, instruction and
+    /// separate characters of a table of contents whose entries follow it. Its field takes no tokens, but it is that
+    /// field's part, not an empty paragraph: a copy of it dropped or added would leave the field without its begin or
+    /// with two (issue #1952).
     /// </summary>
     public bool IsBlankSpacer(IrBlock block)
     {
-        if (block is not IrParagraph p)
+        if (block is not IrParagraph p || p.FieldEnvelopeDigest != default)
             return false;
         foreach (var t in Bag(p).Tokens)
             if (t.Kind != IrDiffTokenKind.Separator)
