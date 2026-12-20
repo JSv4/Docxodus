@@ -6210,14 +6210,6 @@ internal static partial class IrMarkupRenderer
             if (ReplacedRunFrom(first).Skip(1).FirstOrDefault(p => WholeBlockRevision(p) == other && OpeningFieldRuns(p, other) is not null)
                 is not { } second)
                 continue;
-            // A link, smart tag, custom XML or content control in the paragraph counts as its revision when everything in
-            // it does: a contents entry replaced whole is drawn as a link holding the entry's tracked runs.
-            static bool Holds(XElement e, XName revision) => e.Name == revision
-                || ((e.Name == W.hyperlink || e.Name == W.smartTag || e.Name == W.customXml || e.Name == W.sdtContent)
-                    && e.Elements().All(child => Holds(child, revision)))
-                || (e.Name == W.sdt && e.Element(W.sdtContent) is { } content && Holds(content, revision));
-            static bool OnlyItsRevision(XElement p) =>
-                WholeBlockRevision(p) is { } revision && p.Elements().All(e => e.Name == W.pPr || Holds(e, revision));
             var between = first.ElementsAfterSelf().TakeWhile(e => e != second).ToList();
             if (between.Any(p => !OnlyItsRevision(p) || IrReader.UnmatchedFieldCharacterTypes(p.Descendants(W.fldChar)).Any()))
                 continue;
@@ -6250,6 +6242,16 @@ internal static partial class IrMarkupRenderer
         }
         return changed;
     }
+
+    // A link or other inline wrapper can contain tracked runs. A bare range marker, however, survives
+    // both views even though it has no runs, so moving a field character past it changes the range.
+    private static bool OnlyRevisionContent(XElement e, XName revision) => e.Name == revision
+        || ((e.Name == W.hyperlink || e.Name == W.smartTag || e.Name == W.customXml || e.Name == W.sdtContent)
+            && e.Elements().All(child => OnlyRevisionContent(child, revision)))
+        || (e.Name == W.sdt && e.Element(W.sdtContent) is { } content && OnlyRevisionContent(content, revision));
+
+    private static bool OnlyItsRevision(XElement p) => WholeBlockRevision(p) is { } revision &&
+        p.Elements().All(e => e.Name == W.pPr || OnlyRevisionContent(e, revision));
 
     /// <summary>
     /// Make the two copies of a paragraph replaced whole one paragraph whose mark is not tracked, holding the first copy's
@@ -6404,6 +6406,9 @@ internal static partial class IrMarkupRenderer
                 continue;
             var (earlier, later) = XNode.DocumentOrderComparer.Compare(inserted, deleted) < 0 ? (inserted, deleted) : (deleted, inserted);
             var between = earlier.ElementsAfterSelf().TakeWhile(e => e != later).ToList();
+            // Folding must not carry a range boundary into a different paragraph in either view.
+            if (between.Any(p => !OnlyItsRevision(p)) || copies.Any(p => !OnlyItsRevision(p)))
+                continue;
             var atLater = between.Count > 0 && between.All(e => WholeBlockRevision(e) == WholeBlockRevision(later));
             var folded = atLater ? later : earlier;
             // Another copy gives up its end only when nothing but copies stands between it and the folded one: a paragraph
@@ -6478,15 +6483,14 @@ internal static partial class IrMarkupRenderer
             .SelectMany(p => p.Elements().Reverse().Skip(p == paragraph ? 1 : 0))
             .Select(TrackedFieldEnd).OfType<XElement>();
 
-    /// <summary>Whether every run after <paramref name="wrapper"/> up to the end of <paramref name="paragraph"/>, and every
+    /// <summary>Whether all content after <paramref name="wrapper"/> up to the end of <paramref name="paragraph"/>, and every
     /// paragraph mark between, is in <paramref name="revision"/>: the view that drops that revision keeps nothing between
     /// them, so the end in <paramref name="wrapper"/> may as well stand at the paragraph's end.</summary>
     private static bool OnlyRevisionAfter(XElement wrapper, XElement paragraph, XName revision)
     {
-        bool Dropped(XElement run) => run.Ancestors().TakeWhile(a => a.Name != W.p).Any(a => a.Name == revision);
         var current = wrapper.Parent!;
         var rest = wrapper.ElementsAfterSelf();
-        while (!rest.SelectMany(e => e.DescendantsAndSelf(W.r)).Any(run => !Dropped(run)))
+        while (rest.All(e => e.Name == W.pPr || OnlyRevisionContent(e, revision)))
         {
             if (current == paragraph)
                 return true;

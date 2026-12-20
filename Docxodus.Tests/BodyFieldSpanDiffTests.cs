@@ -1348,6 +1348,40 @@ public class BodyFieldSpanDiffTests
                 $"{name}: the pass changed a view");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShareReplacedFieldCharacters_KeepsARangeBoundaryAfterTheFieldEnd(bool comment)
+    {
+        // The last paragraph's mark survives both views. In the original the range ends outside the field,
+        // in the revised copy it ends inside it. Sharing the end would move the boundary on Reject All.
+        const string end = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        var stored = IrTestDocuments.FromBodyXml(Entry("Scope", opensToc: true, closesToc: false) +
+            Para(comment ? CommentStart : BookmarkStart("bk"), Tracked("del", R("Fees"), end),
+                comment ? CommentEnd : BookmarkEnd, Tracked("ins", R("Costs"), end)) + P(Tail));
+        var shared = EditBody(stored, body => IrMarkupRenderer.ShareReplacedFieldCharacters(body));
+
+        foreach (var view in new Func<byte[], byte[]>[] { DocxDiffOps.AcceptRevisions, DocxDiffOps.RejectRevisions })
+            Assert.Equal(Paragraphs(view(stored.DocumentByteArray), markers: true),
+                Paragraphs(view(shared.DocumentByteArray), markers: true));
+    }
+
+    [Fact]
+    public void ShareReplacedFieldCharacters_FoldingCopiesDoesNotMoveABookmarkIntoThePrecedingParagraph()
+    {
+        // On Reject All the inserted paragraph disappears. Its untracked bookmark belongs to the next
+        // paragraph, so folding this pair would move the bookmark even if both field ends were retained.
+        const string end = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        var stored = IrTestDocuments.FromBodyXml(Entry("Scope", opensToc: true, closesToc: false) +
+            Replaced("del", Tracked("del", R("Fees"), end)) +
+            Replaced("ins", BookmarkStart("bk") + Tracked("ins", R("Costs"), end)) + Para(R(Tail), BookmarkEnd));
+        var shared = EditBody(stored, body => IrMarkupRenderer.ShareReplacedFieldCharacters(body));
+
+        foreach (var view in new Func<byte[], byte[]>[] { DocxDiffOps.AcceptRevisions, DocxDiffOps.RejectRevisions })
+            Assert.Equal(Paragraphs(view(stored.DocumentByteArray), markers: true),
+                Paragraphs(view(shared.DocumentByteArray), markers: true));
+    }
+
     [Fact]
     public void Consolidate_TwoReviewersRewordTheLastEntry_StoreOneFieldEnd()
     {
