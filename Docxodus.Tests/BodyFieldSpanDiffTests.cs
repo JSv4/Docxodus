@@ -992,11 +992,8 @@ public class BodyFieldSpanDiffTests
     }
 
     [Fact]
-    public void Compare_ContentsInAContentControlReplacedWhole_KeepsEachControlsFieldInIt()
+    public void Compare_ContentsInsideAWordControl_KeepOneControl()
     {
-        // A review finding on the fix for #1952: paragraphs were paired across containers, so the deleted control's opening
-        // paragraph and the inserted control's first paragraph shared one begin, left in the deleted control: Accept All
-        // kept a stray begin before the control, whose first entry had lost its own.
         static WmlDocument InControl(string[] entries, string levels) => IrTestDocuments.FromBodyXml(
             "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>" +
             Contents(FieldEnd.OwnParagraph, entries)[P("Contents").Length..].Replace("\\o \"1-3\"", $"\\o \"{levels}\"", StringComparison.Ordinal) +
@@ -1007,6 +1004,7 @@ public class BodyFieldSpanDiffTests
         var redline = DocxCompare.Compare(original, revised);
 
         AssertStoredFieldsWhole(redline);
+        Assert.Single(Body(redline.DocumentByteArray).Descendants(W.sdt));
         AssertFieldsSurviveRoundTrip(original, revised, redline, "content control");
     }
 
@@ -1136,6 +1134,54 @@ public class BodyFieldSpanDiffTests
             Assert.Equal("TOC2", LastEntryStyle(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
             Assert.Equal("TOC1", LastEntryStyle(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
         }
+    }
+
+    [Fact]
+    public void Compare_TextAfterTheLastEntry_StaysOutsideTheSharedField()
+    {
+        static WmlDocument Doc(string entry, string suffix) => IrTestDocuments.FromBodyXml(
+            Contents(FieldEnd.LastEntry, new[] { "Scope", "Term", entry })[..^6] + R(suffix) + "</w:p>" + P(Tail));
+        var original = Doc("Charges", "Appendix");
+        var revised = Doc("Terms of payment", "Catalogue");
+        var redline = DocxCompare.Compare(original, revised);
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "text after field");
+    }
+
+    [Theory]
+    [InlineData("titles")]
+    [InlineData("levels")]
+    [InlineData("conflicting levels")]
+    public void Consolidate_TwoChangesToTheOpeningEntry_KeepOneField(string edit)
+    {
+        static WmlDocument Doc(string title, string entry, string levels) =>
+            IrTestDocuments.FromBodyXml(P(title) + Contents(FieldEnd.OwnParagraph, new[] { entry, "Term", "Fees" })
+                [P("Contents").Length..].Replace("1-3", levels, StringComparison.Ordinal) + P(Tail));
+        var original = Doc("Contents", "Scope", "1-3");
+        var first = edit == "titles" ? Doc("Outline of the agreement", "Terms of use", "1-3") : Doc("Contents", "Scope", "1-2");
+        var second = edit switch
+        {
+            "titles" => Doc("Guide to the contract", "Application and purpose", "1-3"),
+            "levels" => Doc("Contents", "Application and purpose", "1-3"),
+            _ => Doc("Contents", "Scope", "1-4"),
+        };
+        var redline = DocxCompare.Consolidate(original,
+            [new DocxDiffReviewer { Author = "A", Document = first }, new DocxDiffReviewer { Author = "B", Document = second }]);
+        AssertStoredFieldsWhole(redline);
+        var accepted = Body(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray));
+        Assert.Single(accepted.Descendants(W.instrText), t => t.Value.Contains("TOC ", StringComparison.Ordinal));
+        Assert.Equal("", FieldShapeMismatch(DocxDiffOps.RejectRevisions(redline.DocumentByteArray), original.DocumentByteArray, "reject", false));
+    }
+
+    [Fact]
+    public void Consolidate_IdenticalContentsEdits_AppearOnce()
+    {
+        var original = LastEntryContents(new[] { "Scope", "Term", "Fees" });
+        var revised = LastEntryContents(new[] { "Scope", "Length of the agreement", "Fees" });
+        var redline = DocxCompare.Consolidate(original,
+            [new DocxDiffReviewer { Author = "A", Document = revised }, new DocxDiffReviewer { Author = "B", Document = revised }]);
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "identical contents edits");
     }
 
     [Fact]

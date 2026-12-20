@@ -6417,9 +6417,21 @@ internal static partial class IrMarkupRenderer
             if (others.Any(p => p.ElementsAfterSelf().TakeWhile(e => e != folded).Any(e => !copies.Contains(e))))
                 continue;
             var otherEnds = others.Select(p => ClosingFieldRun(p)!).ToList();
+            var firstEnd = ClosingFieldRun(earlier)!.Parent!;
+            var lastEnd = ClosingFieldRun(later)!.Parent!;
+            var trailing = firstEnd.ElementsAfterSelf().ToList();
             if (!DropsUnmatchedFieldCharacters(container, copies.Where(p => p != folded).Select(p => ClosingFieldRun(p)!)) ||
                 !FoldReplacedCopies(earlier, later, atLater))
                 continue;
+            // Both copies can have tracked text after the end. Keep those runs
+            // outside the field in both views, in their original relative order.
+            if (trailing.Count > 0 || lastEnd.ElementsAfterSelf().Any())
+            {
+                trailing.ForEach(e => e.Remove());
+                var end = new XElement((firstEnd.Name == W.ins ? firstEnd : lastEnd).Element(W.r)!);
+                firstEnd.Remove();
+                lastEnd.ReplaceWith(new object[] { end, trailing });
+            }
             otherEnds.ForEach(run => run.Parent!.Remove());
             changed = true;
         }
@@ -6447,7 +6459,8 @@ internal static partial class IrMarkupRenderer
     /// character of a field begun in an earlier paragraph (<see cref="TrackedFieldEnd"/>), or null.</summary>
     private static XElement? ClosingFieldRun(XElement paragraph)
     {
-        if (WholeBlockRevision(paragraph) is not { } revision || TrackedFieldEnd(paragraph.LastNode as XElement) is not { } run ||
+        var lastField = paragraph.Elements().LastOrDefault(e => e.Descendants(W.fldChar).Any());
+        if (WholeBlockRevision(paragraph) is not { } revision || TrackedFieldEnd(lastField) is not { } run ||
             run.Parent!.Name != revision || !IsWholeCopy(paragraph, revision))
             return null;
         // Its own field ends here, opened in an earlier paragraph: one end more than begins, the fields nested in it closed.
@@ -11167,7 +11180,7 @@ internal static partial class IrMarkupRenderer
     /// remain left-sourced.  Covers the main document, headers, footers, footnotes, and endnotes.
     /// </summary>
     internal static void RebindRightNumberingReferences(
-        MainDocumentPart main, Dictionary<int, int> numIdMap, RenderState state)
+        MainDocumentPart main, Dictionary<int, int> numIdMap, RenderState state, Func<XElement, int?>? inheritedList = null)
     {
         if (numIdMap.Count == 0)
             return;
@@ -11188,14 +11201,13 @@ internal static partial class IrMarkupRenderer
                     continue;
                 var pPr = paragraph.Element(W.pPr);
                 var numIdEl = pPr?.Element(W.numPr)?.Element(W.numId);
-                if (numIdEl is null ||
-                    !int.TryParse((string?)numIdEl.Attribute(W.val), out var id) ||
-                    !numIdMap.TryGetValue(id, out var mapped))
+                var effective = numIdEl is null ? inheritedList?.Invoke(paragraph)
+                    : int.TryParse((string?)numIdEl.Attribute(W.val), out var direct) ? direct : (int?)null;
+                if (effective is not int id || !numIdMap.TryGetValue(id, out var mapped))
                     continue;
 
-                // An inserted/move-to paragraph disappears on reject.  Every other live paragraph needs a
-                // standard pPr history unless another formatting pass already supplied one; in that case its
-                // archived pPr is the left payload and must retain the original numId.
+                if (pPr is null)
+                    paragraph.AddFirst(pPr = new XElement(W.pPr));
                 XElement? oldPPr = null;
                 if (state.Settings.TrackParagraphFormatChanges &&
                     !IsInsertedParagraph(paragraph) &&
@@ -11210,6 +11222,13 @@ internal static partial class IrMarkupRenderer
                     oldPPr.Descendants(W.numberingChange).Remove();
                 }
 
+                if (numIdEl is null)
+                {
+                    var numPr = pPr.Element(W.numPr);
+                    if (numPr is null)
+                        pPr.Add(numPr = new XElement(W.numPr));
+                    numPr.Add(numIdEl = new XElement(W.numId));
+                }
                 numIdEl.SetAttributeValue(W.val, mapped);
                 if (oldPPr is not null)
                     pPr!.Add(new XElement(W.pPrChange, state.RevisionAttributes(), oldPPr));
@@ -11224,12 +11243,9 @@ internal static partial class IrMarkupRenderer
     /// Harvest list-identity evidence for the numbering import: every (right numId, left numId)
     /// pair carried by a paragraph pair the diff aligned as present on BOTH sides — equal,
     /// format-only, modified, moved, or a split/merge member, including paragraphs inside aligned
-    /// table rows/cells and the note/header/footer scopes. The numbering copy reuses a LEFT list
-    /// definition only for a right numId with such evidence (and an agreeing definition) — a right
-    /// list instance the diff proved to be a surviving left list, whose counter must therefore
-    /// continue across inserted items. Every other imported instance gets its own fresh cloned
-    /// abstractNum, matching Word's compare output (see
-    /// <see cref="PackageMerge.CopyMissingNumberingFromOneDocToAnother"/>).
+    /// table rows/cells and the note/header/footer scopes. A new instance of an aligned
+    /// definition with no restart continues that list's count (#1974). Other new lists
+    /// get independent definitions even when their formatting happens to match.
     /// </summary>
     private static IReadOnlyCollection<(int FromNumId, int ToNumId)> CollectAlignedNumIdPairs(
         IrEditScript script, RenderState state) =>
