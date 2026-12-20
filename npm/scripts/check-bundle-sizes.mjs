@@ -285,7 +285,9 @@ const budgetsKiB = {
   // Arrow navigation, caret restoration on undo and a drag handle clear of tracked and plain list
   // markers (#1940) bring embed/IIFE/editor to 179.306/179.304/158.195 KiB. Round up to the next
   // 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 179.4,
+  // Placeholder spaces and pasted picture removal (#1940) bring embed/IIFE/editor to 179.833/179.812/158.705 KiB
+  // on top of the caret changes. Keep at least 0.05 KiB free in each.
+  'embed.bundle.js': 179.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -331,7 +333,8 @@ const budgetsKiB = {
   // The review of the block drawn again for a lost citation (#1940, above).
   // The caret beside content that holds no caret, and End past a tab (#1940, above).
   // Caret and drag handle fixes (#1940, above).
-  'embed.iife.js': 179.4,
+  // Placeholder and authored spaces (#1940, above).
+  'embed.iife.js': 179.9,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -365,7 +368,8 @@ const budgetsKiB = {
   // A replacement kept selected when the page is drawn again after it (#1940): see the embed budget.
   // The caret beside content that holds no caret, and End past a tab (#1940): see the embed budget.
   // Caret and drag handle fixes (#1940, above).
-  'editor.bundle.js': 158.3,
+  // Placeholder and authored spaces (#1940, above).
+  'editor.bundle.js': 158.8,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
