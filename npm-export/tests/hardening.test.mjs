@@ -9,6 +9,8 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -139,6 +141,46 @@ describe("hardening boundaries", { concurrency: false }, () => {
       [],
     );
   });
+
+  for (const field of ["ctimeNs", "mtimeNs", "ino", "dev", "size"]) {
+    test(`staging across close with a changed ${field}`, async (t) => {
+      const output = join(scratch, `close-${field}.pdf`);
+      const destination = { kind: "pdfPath", resolvedPath: output, parentPath: scratch };
+      const bytes = Buffer.from("publication");
+      let closed = false;
+      const open = fs.open;
+      const writer = t.mock.method(fs, "open", async (...args) => {
+        const handle = await open(...args);
+        const close = handle.close.bind(handle);
+        handle.close = async () => { await close(); closed = true; };
+        return handle;
+      });
+      const original = fs.lstat;
+      const mock = t.mock.method(fs, "lstat", async (path, options) => {
+        const stats = await original(path, options);
+        if (closed && path.endsWith(".tmp")) {
+          stats[field] += 1n;
+          closed = false;
+        }
+        return stats;
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = publishNoReplace([{ destination, bytes }]);
+        if (field === "ctimeNs") {
+          await result;
+          assert.deepEqual(await readFile(output), bytes);
+        } else {
+          await assert.rejects(result, { code: "output_write_failure" });
+          await assert.rejects(stat(output), { code: "ENOENT" });
+        }
+      } finally {
+        writer.mock.restore();
+        mock.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  }
 
   test("pre-cancelled publication creates neither destinations nor staging files", async () => {
     const output = join(scratch, "cancelled-publication.html");
