@@ -291,7 +291,11 @@ internal static class IrCompositeMarkupRenderer
     /// <summary>The numId a paragraph's own live <c>w:numPr</c> names: none for a paragraph a revision deletes, which
     /// keeps the base's.</summary>
     private static int? LiveNumId(XElement paragraph) =>
-        paragraph.Element(W.pPr) is { } pPr && pPr.Element(W.rPr)?.Elements().Any(e => e.Name == W.del || e.Name == W.moveFrom) != true &&
+        paragraph.Element(W.pPr) is { } pPr && pPr.Element(W.rPr)?.Elements().Any(e => e.Name == W.del || e.Name == W.moveFrom) != true
+            ? ParagraphListId(pPr) : null;
+
+    // A style and a paragraph may spell the same decimal id differently, e.g. 01 and 1.
+    private static int? ParagraphListId(XElement pPr) =>
         int.TryParse((string?)pPr.Element(W.numPr)?.Element(W.numId)?.Attribute(W.val), System.Globalization.NumberStyles.Integer,
             System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : null;
 
@@ -371,20 +375,20 @@ internal static class IrCompositeMarkupRenderer
             paragraphStyles.FirstOrDefault(style => (string?)style.Attribute(W._default) is "1" or "true" or "on")
                 ?.Attribute(W.styleId)?.Value is { } defaultStyle)
             stylesInUse.Add(defaultStyle);
-        string? NumIdOf(string styleId)
+        int? NumIdOf(string styleId)
         {
             for (var seen = new HashSet<string>(); styles.TryGetValue(styleId, out var style) && seen.Add(styleId);
                  styleId = (string?)style.Element(W.basedOn)?.Attribute(W.val) ?? "")
-                if ((string?)style.Element(W.pPr)?.Element(W.numPr)?.Element(W.numId)?.Attribute(W.val) is { } numId)
+                if (style.Element(W.pPr) is { } pPr && ParagraphListId(pPr) is { } numId)
                     return numId;
             return null;
         }
-        var styleNumbered = stylesInUse.Select(NumIdOf).OfType<string>().ToHashSet();
+        var styleNumbered = stylesInUse.Select(NumIdOf).OfType<int>().ToHashSet();
         var savedAuthor = state.AuthorOverride;
         foreach (var numId in changes.SelectMany(c => c.Copies.Keys).Distinct().Order())
         {
             var versions = changes.Where(c => c.Copies.ContainsKey(numId)).Select(c => (c.Reviewer, Copy: c.Copies[numId])).ToList();
-            if (styleNumbered.Contains(numId.ToString(System.Globalization.CultureInfo.InvariantCulture)) ||
+            if (styleNumbered.Contains(numId) ||
                 versions.Skip(1).Any(v => !PackageMerge.NumberAlike(numbering, versions[0].Copy, v.Copy)))
                 continue;
             state.AuthorOverride = authors[versions[0].Reviewer];

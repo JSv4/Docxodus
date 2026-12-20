@@ -605,6 +605,27 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
     }
 
+    [Theory]
+    [InlineData("01")]
+    [InlineData("+1")]
+    public void Consolidate_RecognizesEquivalentStyleListIds_WhenTheDefinitionChanges(string styleNumId)
+    {
+        // Moving only the direct reference would split one list across two definitions.
+        WmlDocument Doc(string format) => Ir.IrTestDocuments.FromParts(
+            "<w:p><w:pPr><w:pStyle w:val=\"Item\"/></w:pPr><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
+            ListItem("beta item two", 1),
+            "<w:style w:type=\"paragraph\" w:styleId=\"Item\"><w:name w:val=\"Item\"/>" +
+            $"<w:pPr><w:numPr><w:numId w:val=\"{styleNumId}\"/></w:numPr></w:pPr></w:style>",
+            ListDefinition(0, format) + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
+
+        var original = Doc("decimal");
+        var result = Consolidate(original, ("Reviewer", Doc("bullet")));
+
+        Assert.Empty(ChangeAuthors(result));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
     /// <summary>The paragraphs' numIds, in order.</summary>
     private static string[] NumIds(WmlDocument document) => OpenParts(document).Main.Descendants(W + "p")
         .Select(p => (string?)p.Element(W + "pPr")?.Element(W + "numPr")?.Element(W + "numId")?.Attribute(W + "val"))
