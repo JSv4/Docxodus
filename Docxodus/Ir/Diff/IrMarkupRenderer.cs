@@ -7698,7 +7698,26 @@ internal static partial class IrMarkupRenderer
             string.Equals(left.ResolvedListMarker, right.ResolvedListMarker, StringComparison.Ordinal))
             return;
 
-        StampOriginalNumberingMarker(paragraph, right.List, left.ResolvedListMarker, state);
+        // The live paragraph names its list itself whether or not the marker is written: a list its style numbers
+        // reaches the revised document's instance of it, such as a restart, through this reference (issue #1955), so
+        // the accepted numbering cannot depend on an option that only governs the marker.
+        var properties = paragraph.Element(W.pPr);
+        if (state.Settings.TrackParagraphFormatChanges && properties?.Element(W.numPr) is null &&
+            properties?.Element(W.pPrChange) is null)
+        {
+            // A style can switch lists without changing the paragraph XML. Archive the inherited properties
+            // before adding a direct reference, even when the new id needs no translation on import.
+            var original = SourceElement(leftAnchor, state.Left)?.Element(W.pPr);
+            var history = new XElement(W.pPrChange, state.RevisionAttributes(), StripUnids(PPrForCompare(original)));
+            if (properties is null)
+                paragraph.AddFirst(new XElement(W.pPr, history));
+            else
+                properties.Add(history);
+        }
+        if (!state.Settings.TrackNumberingChanges)
+            ExplicitNumbering(paragraph, right.List);
+        else
+            StampOriginalNumberingMarker(paragraph, right.List, left.ResolvedListMarker, state);
     }
 
     /// <summary>
@@ -7715,6 +7734,22 @@ internal static partial class IrMarkupRenderer
         // The one writer of w:numberingChange, so the opt-out (issue #842) is decided here for every caller.
         if (!state.Settings.TrackNumberingChanges)
             return;
+        var numPr = ExplicitNumbering(paragraph, list);
+        numPr.Elements(W.numberingChange).Remove();
+        var numberingChange = new XElement(W.numberingChange,
+            state.RevisionAttributes(),
+            new XAttribute(W.original, NumberingChangeOriginal(originalMarker)));
+        var insertedNumbering = numPr.Element(W.ins);
+        if (insertedNumbering is null)
+            numPr.Add(numberingChange);
+        else
+            insertedNumbering.AddBeforeSelf(numberingChange);
+    }
+
+    /// <summary>The paragraph's own <c>w:numPr</c>, written naming <paramref name="list"/> when the paragraph takes its
+    /// numbering from a style.</summary>
+    private static XElement ExplicitNumbering(XElement paragraph, IrListInfo list)
+    {
         var pPr = paragraph.Element(W.pPr);
         if (pPr is null)
         {
@@ -7730,16 +7765,7 @@ internal static partial class IrMarkupRenderer
                 new XElement(W.numId, new XAttribute(W.val, list.NumId)));
             InsertPPrChildInSchemaOrder(pPr, numPr);
         }
-
-        numPr.Elements(W.numberingChange).Remove();
-        var numberingChange = new XElement(W.numberingChange,
-            state.RevisionAttributes(),
-            new XAttribute(W.original, NumberingChangeOriginal(originalMarker)));
-        var insertedNumbering = numPr.Element(W.ins);
-        if (insertedNumbering is null)
-            numPr.Add(numberingChange);
-        else
-            insertedNumbering.AddBeforeSelf(numberingChange);
+        return numPr;
     }
 
     /// <summary>
