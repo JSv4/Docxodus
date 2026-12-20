@@ -1982,7 +1982,7 @@ internal static class IrEditScriptBuilder
         if (storyFinalPair && !nest && PlainTextPair(lp, rp))
             tokenDiff = ApplyStoryFinalWeakPairFlush(tokenDiff, diffLeft, diffRight);
 
-        var fieldCodeChanges = nest ? null : FieldCodeChanges(lp, rp, tokenDiff, settings);
+        var fieldCodeChanges = nest ? null : FieldCodeChanges(lp, rp, tokenDiff, leftTokens, rightTokens, settings);
         return new IrEditOp(IrEditOpKind.ModifyBlock,
             lp.Anchor.ToString(), rp.Anchor.ToString(),
             tokenDiff, null, null, null,
@@ -1996,16 +1996,20 @@ internal static class IrEditScriptBuilder
 
     // A field may change its instruction or appear around existing words. Match its
     // span in the text and check the XML independently before tracking just the code.
-    private static IrNodeList<IrFieldCodeChange>? FieldCodeChanges(IrParagraph lp, IrParagraph rp, IrTokenDiff diff, IrDiffSettings settings)
+    private static IrNodeList<IrFieldCodeChange>? FieldCodeChanges(IrParagraph lp, IrParagraph rp, IrTokenDiff diff,
+        IReadOnlyList<IrDiffToken> leftTokens, IReadOnlyList<IrDiffToken> rightTokens, IrDiffSettings settings)
     {
         if (!settings.DrawFieldCodeChangesInPlace || settings.PreserveInputRevisions ||
             lp.Source.Element is not { } leftSource || rp.Source.Element is not { } rightSource)
             return null;
         if (lp.FieldEnvelopeDigest != default && IrPageReference.Changes(leftSource, rightSource) is { } pageChanges)
             return pageChanges;
+        // Words can pair as equal and still be spelled differently (a no-break space
+        // for a space). The renderer redlines those, so the pair is not drawn in place.
         if (lp.FieldEnvelopeDigest == rp.FieldEnvelopeDigest || ParagraphCarriersDiffer(lp, rp) ||
             lp.FieldEnvelopeResidueDigest != rp.FieldEnvelopeResidueDigest ||
-            diff.Ops.Any(op => op.Kind != IrTokenOpKind.Equal) || HasUnsliceableFieldCarrier(lp, rp) ||
+            diff.Ops.Any(op => op.Kind != IrTokenOpKind.Equal || !IrTokenText.KeepsTextUnchanged(op, leftTokens, rightTokens)) ||
+            HasUnsliceableFieldCarrier(lp, rp) ||
             FieldSpans(lp.Inlines) is not { } left || FieldSpans(rp.Inlines) is not { } right)
             return null;
         var changes = new List<IrFieldCodeChange>();

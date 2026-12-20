@@ -114,8 +114,10 @@ internal static class IrFieldCodeLayout
 
     // Paired fields must keep their span, nesting, and state. A field added
     // around existing words must stand alone so its delimiters can be tracked.
+    // A field with no instruction leaves nothing to track or report on its side.
     internal static List<(XmlField? Left, XmlField? Right)>? Changes(XElement left, XElement right)
     {
+        static bool NoCode(XmlField field) => string.IsNullOrWhiteSpace(field.InstructionText);
         if (Fields(left) is not { } original || Fields(right) is not { } revised)
             return null;
         var pairs = new List<(XmlField? Left, XmlField? Right)>();
@@ -130,13 +132,14 @@ internal static class IrFieldCodeLayout
                     return null;
                 if (l.InstructionText != r.InstructionText)
                 {
-                    if (l.CodeHoldsField || r.CodeHoldsField || (l.Simple || r.Simple) && (l.HoldsField || r.HoldsField))
+                    if (l.CodeHoldsField || r.CodeHoldsField || (l.Simple || r.Simple) && (l.HoldsField || r.HoldsField) ||
+                        NoCode(l) || NoCode(r))
                         return null;
                     pairs.Add((l, r));
                 }
                 (i, j) = (i + 1, j + 1);
             }
-            else if (r is not null && r.Alone && (l is null || (r.Start, r.Stop).CompareTo((l.Start, l.Stop)) < 0))
+            else if (r is not null && r.Alone && !NoCode(r) && (l is null || (r.Start, r.Stop).CompareTo((l.Start, l.Stop)) < 0))
                 pairs.Add((null, revised[j++]));
             else
                 return null;

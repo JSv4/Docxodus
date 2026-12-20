@@ -8163,16 +8163,25 @@ internal static partial class IrMarkupRenderer
     private static bool TrackFieldCodeChanges(XElement paragraph, XElement left, XElement right, IrNodeList<IrFieldCodeChange> expected,
         RenderState state)
     {
+        // Words spelled differently on the two sides (a no-break space for a space) are already drawn deleted and
+        // inserted, a field among them included. Tracking that field's code again would nest one revision in another.
+        static bool Revised(XElement? run) => run?.Ancestors().Any(a => a.Name == W.ins || a.Name == W.del) == true;
         if (IrFieldCodeLayout.Changes(left, paragraph) is not { } pairs ||
-            !pairs.Select(pair => new IrFieldCodeChange(pair.Left?.InstructionText, pair.Right?.InstructionText)).SequenceEqual(expected))
+            !pairs.Select(pair => new IrFieldCodeChange(pair.Left?.InstructionText, pair.Right?.InstructionText)).SequenceEqual(expected) ||
+            pairs.Any(pair => new[] { pair.Right!.Begin, pair.Right.Separate, pair.Right.End }.Concat(pair.Right.Instruction).Any(Revised)))
             return false;
 
         // The field's runs, a simple field first written in run form in place: begin, instruction, separator, result, end.
-        static List<XElement> RunForm(IrFieldCodeLayout.XmlField field)
+        // The simple field leaves the tree, so its result is moved, not copied, and takes over the field's registration
+        // for the relationship import: a picture or link in it stays the node whose id the import rewrites.
+        List<XElement> RunForm(IrFieldCodeLayout.XmlField field)
         {
             if (!field.Simple)
                 return new[] { field.Begin }.Concat(field.Instruction).Append(field.Separate!).Append(field.End!).ToList();
+            state.KeepMediaRegistrationToCurrentChildren(field.Begin);
             var runs = ExpandFieldForRevision(field.Begin).ToList();
+            foreach (var run in runs.Where(run => run.Parent is not null))
+                run.Remove();
             field.Begin.ReplaceWith(runs);
             return runs;
         }
@@ -8188,12 +8197,14 @@ internal static partial class IrMarkupRenderer
             revision.SetAttributeValue(FieldCodeChangeMark, "1");
             return revision;
         }
-        // A separator's run that holds the start of the result too is split, the result going on in a run of its own.
-        static XElement Split(XElement run)
+        // A separator's run that holds the start of the result too is split, the result going on in a run of its own
+        // and taking the run's registration for the relationship import with it.
+        XElement Split(XElement run)
         {
             var rest = run.Elements().Where(e => e.Name != W.rPr && e.Name != W.fldChar).ToList();
             if (run.Element(W.fldChar) is not null && rest.Count > 0)
             {
+                state.KeepMediaRegistrationToCurrentChildren(run);
                 rest.ForEach(e => e.Remove());
                 run.AddAfterSelf(new XElement(W.r, run.Attributes(), run.Element(W.rPr) is { } rPr ? new XElement(rPr) : null, rest));
             }
@@ -12843,7 +12854,8 @@ internal static partial class IrMarkupRenderer
         /// import, its current right-sourced children take its place, so the import never walks the left
         /// content: a left relationship id resolved in the right package names whatever right part shares the
         /// id (issue #840 — a deleted picture or object became a second webSettings or endnotes relationship).
-        /// Positions are kept, so the per-scope registry slices stay valid.</summary>
+        /// Positions are kept, so the per-scope registry slices stay valid. Call it too before the clone's own
+        /// children are moved out of it (<see cref="TrackFieldCodeChanges"/>), so the import still reaches them.</summary>
         public void KeepMediaRegistrationToCurrentChildren(XElement clone)
         {
             Narrow(RightSourcedClonesBySource, e => e.DescendantsAndSelf().Attributes().Any(a => a.Name.Namespace == R.r));

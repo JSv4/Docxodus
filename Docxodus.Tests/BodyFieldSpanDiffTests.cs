@@ -2089,6 +2089,21 @@ public class BodyFieldSpanDiffTests
             Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
             Para(R("Payment "), "<w:del w:id=\"502\" w:author=\"Earlier\" w:date=\"2020-01-01T00:00:00Z\"><w:r><w:delText xml:space=\"preserve\">soon </w:delText></w:r></w:del>",
                 R("falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")), true },
+        // The comparison reads a no-break space and a space as one, so the words pair as equal while their text differs.
+        new object[] { "a no-break space became a space beside the retargeted field",
+            Para(R("Payment falls due as clause\u00A0"), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")), false },
+        new object[] { "a no-break space became a space in text that became a field",
+            Para(R("The tenant pays the deposit\u00A0amount on signing.")),
+            Para(R("The tenant pays the "), Field("REF _RefDeposit \\h", "deposit amount"), R(" on signing.")), false },
+        new object[] { "a field with no instruction gained one",
+            Para(R("Payment falls due as clause "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("7.2"),
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")), false },
+        new object[] { "a field with no instruction added around text",
+            Para(R("Payment falls due as clause 7.2 provides.")),
+            Para(R("Payment falls due as clause "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("7.2"),
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" provides.")), false },
     };
 
     [Theory]
@@ -2131,6 +2146,30 @@ public class BodyFieldSpanDiffTests
             Assert.Equal(StrictShape(original.DocumentByteArray), StrictShape(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
             Assert.Equal(StrictShape(revised.DocumentByteArray), StrictShape(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
         }
+    }
+
+    [Fact]
+    public void Render_FieldCodeChangeClaimedOverTextSpelledDifferently_DrawsThePairWhole()
+    {
+        // A review finding on #1971, at the renderer: a script, as one read from JSON may, reports a field added in place
+        // around words one side spells with a no-break space. The renderer draws such words deleted and inserted, the
+        // field's characters among the inserted runs, and then tracked those characters again, an insertion inside an
+        // insertion. It now draws the pair whole.
+        var original = IrTestDocuments.FromBodyXml(Para(R("The tenant pays the deposit\u00A0amount on signing.")) + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(Para(R("The tenant pays the "), Field("REF _RefDeposit \\h", "deposit amount"), R(" on signing.")) + P(Tail));
+        var settings = new IrDiffSettings { DrawFieldCodeChangesInPlace = true };
+        var (left, right) = (IrReader.Read(original, DocxDiff.RenderReadOpts), IrReader.Read(revised, DocxDiff.RenderReadOpts));
+        var script = IrEditScriptBuilder.Build(left, right, settings);
+        var claimed = script with { Operations = IrNodeList.From(script.Operations.Select(op => op.RequiresWholeParagraphReplace
+            ? op with { RequiresWholeParagraphReplace = false, FieldCodeChanges = IrNodeList.From(new[] { new IrFieldCodeChange(null, " REF _RefDeposit \\h ") }) }
+            : op).ToList()) };
+        Assert.Contains(claimed.Operations, op => op.FieldCodeChanges is not null);
+
+        var redline = IrMarkupRenderer.Render(claimed, original, revised, settings, left, right);
+
+        Assert.DoesNotContain(Body(redline.DocumentByteArray).Descendants(W.ins), ins => ins.Ancestors(W.ins).Any());
+        Assert.Equal(StrictShape(original.DocumentByteArray), StrictShape(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        Assert.Equal(StrictShape(revised.DocumentByteArray), StrictShape(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
     }
 
     [Fact]
@@ -2188,6 +2227,98 @@ public class BodyFieldSpanDiffTests
         var root = story == "header" ? main.HeaderParts.Single().GetXDocument().Root! : main.FootnotesPart!.GetXDocument().Root!;
         var paragraph = root.Descendants(W.p).Single(p => p.Descendants(W.delInstrText).Any());
         Assert.DoesNotContain(paragraph.Descendants(), e => e.Name == W.delText);
+    }
+
+    private const string DrawingNamespaces =
+        " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"" +
+        " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"" +
+        " xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"" +
+        " xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"";
+
+    private static string Picture(string relationshipId) =>
+        $"<w:drawing{DrawingNamespaces}><wp:inline><wp:extent cx=\"9525\" cy=\"9525\"/><wp:docPr id=\"1\" name=\"Picture\"/>" +
+        "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>" +
+        "<pic:nvPicPr><pic:cNvPr id=\"1\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr>" +
+        $"<pic:blipFill><a:blip r:embed=\"{relationshipId}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>" +
+        "<pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>";
+
+    [Theory]
+    [InlineData("a simple field retargeted")]
+    [InlineData("a field added whose separator's run holds the picture")]
+    public void Compare_FieldCodeTrackedAroundAPicture_KeepsThePicture(string name)
+    {
+        // A review finding on #1971: a picture in the result of a field whose code is tracked in place kept the revised
+        // package's relationship id, which the redline, built on the original package, binds to another part or to
+        // none. The two packages here number their pictures crosswise, so a kept id shows the other picture.
+        byte[] figure = IrTestDocuments.TinyPng, logo = [.. IrTestDocuments.TinyPng, 0x01];
+        string Logo(string id) => "<w:p><w:r>" + Picture(id) + "</w:r></w:p>";
+        var (left, right) = name == "a simple field retargeted"
+            ? (Para(R("Refer to "), $"<w:fldSimple w:instr=\" REF _FigA \\h \">{R("figure ")}<w:r>{Picture("rIdA")}</w:r></w:fldSimple>", R(" for the plan.")),
+               Para(R("Refer to "), $"<w:fldSimple w:instr=\" REF _FigB \\h \">{R("figure ")}<w:r>{Picture("rIdB")}</w:r></w:fldSimple>", R(" for the plan.")))
+            : (Para(R("Refer to "), "<w:r><w:t xml:space=\"preserve\">figure </w:t>" + Picture("rIdA") + "</w:r>", R("one"), R(" for the plan.")),
+               Para(R("Refer to "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> REF _FigB \\h </w:instrText></w:r>",
+                   "<w:r><w:fldChar w:fldCharType=\"separate\"/><w:t xml:space=\"preserve\">figure </w:t>" + Picture("rIdB") + "</w:r>", R("one"),
+                   "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" for the plan.")));
+        var original = IrTestDocuments.FromBodyXmlWithImageParts(left + Logo("rIdB") + P(Tail), ("rIdA", figure), ("rIdB", logo));
+        var revised = IrTestDocuments.FromBodyXmlWithImageParts(right + Logo("rIdA") + P(Tail), ("rIdB", figure), ("rIdA", logo));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        Assert.Contains("fieldCodeChanges", DocxDiff.GetEditScriptJson(original, revised), StringComparison.Ordinal);
+        Assert.DoesNotContain(Body(redline.DocumentByteArray).Elements(W.p),
+            p => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true);
+        foreach (var view in new[] { redline.DocumentByteArray, DocxDiffOps.AcceptRevisions(redline.DocumentByteArray), DocxDiffOps.RejectRevisions(redline.DocumentByteArray) })
+            Assert.Equal(new[] { figure, logo }, PictureBytes(view));
+    }
+
+    /// <summary>The bytes each picture of the body shows, in document order.</summary>
+    private static List<byte[]> PictureBytes(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        using var document = WordprocessingDocument.Open(stream, false);
+        var main = document.MainDocumentPart!;
+        return main.GetXDocument().Descendants(A.blip).Select(blip =>
+        {
+            using var image = main.GetPartById((string)blip.Attribute(Docxodus.R.embed)!).GetStream();
+            using var copy = new MemoryStream();
+            image.CopyTo(copy);
+            return copy.ToArray();
+        }).ToList();
+    }
+
+    [Theory]
+    [InlineData("the entry opening the contents")]
+    [InlineData("an ordinary paragraph")]
+    public void Compare_LinkAddressChangedAroundARetargetedField_KeepsEachViewsAddress(string name)
+    {
+        // A review finding on #1971: Word keeps a link's relationship id when its address is edited. The entry opening a
+        // table of contents was compared as markup, where the two links read alike, and drawn in place under the new
+        // address, which Reject All then kept. The pair is replaced whole, and reported so.
+        const string link = "<w:hyperlink xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rIdLink\" w:history=\"1\">";
+        string Contents(string bookmark) => name == "an ordinary paragraph"
+            ? Para(link, R("Interpretation"), Tab, Field($"PAGEREF {bookmark} \\h", "3"), "</w:hyperlink>") + P(Tail)
+            : Para("<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>",
+                  link, R("Interpretation"), Tab, Field($"PAGEREF {bookmark} \\h", "3"), "</w:hyperlink>") +
+              Para(R("Rent review"), Tab, Field("PAGEREF _TocKept \\h", "5"), "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>") + P(Tail);
+        var original = IrTestDocuments.FromBodyXmlWithHyperlinks(Contents("_TocEarlier"), ("rIdLink", "https://example.com/earlier"));
+        var revised = IrTestDocuments.FromBodyXmlWithHyperlinks(Contents("_TocLater"), ("rIdLink", "https://example.com/later"));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        Assert.Equal(new[] { "https://example.com/later" }, LinkAddresses(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+        Assert.Equal(new[] { "https://example.com/earlier" }, LinkAddresses(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        Assert.DoesNotContain("fieldCodeChanges", DocxDiff.GetEditScriptJson(original, revised), StringComparison.Ordinal);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, name);
+    }
+
+    /// <summary>The address of each external link in the body, in document order.</summary>
+    private static List<string> LinkAddresses(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        using var document = WordprocessingDocument.Open(stream, false);
+        var main = document.MainDocumentPart!;
+        return main.GetXDocument().Descendants(W.hyperlink).Select(link => (string?)link.Attribute(Docxodus.R.id)).OfType<string>()
+            .Select(id => main.HyperlinkRelationships.Single(r => r.Id == id).Uri.OriginalString).ToList();
     }
 
     [Fact]
