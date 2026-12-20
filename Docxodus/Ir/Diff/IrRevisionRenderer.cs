@@ -646,21 +646,6 @@ internal static class IrRevisionRenderer
             return;
         }
 
-        // A new link target also changes the match key of every word in the link.
-        // Report the instruction once and leave the displayed words alone.
-        foreach (var change in op.FieldCodeChanges ?? IrNodeList.Empty<IrFieldCodeChange>())
-        {
-            if (change.LeftInstruction is { } oldCode)
-                sink.Add(new IrRevision(IrRevisionType.Deleted, oldCode.Trim(), ctx.Author, ctx.Date,
-                    LeftAnchor: op.LeftAnchor, RightAnchor: op.RightAnchor));
-            if (change.RightInstruction is { } newCode)
-                sink.Add(new IrRevision(IrRevisionType.Inserted, newCode.Trim(), ctx.Author, ctx.Date,
-                    LeftAnchor: op.LeftAnchor, RightAnchor: op.RightAnchor));
-        }
-
-        if (op.FieldCodeChanges is not null)
-            return;
-
         // A block wrapper whose own markup is unchanged diffs inside one copy of itself (issue #1143): its
         // children's ops report through the same block-op machinery as the body's, as a table cell's do.
         if (op.WrapperOps is { } wrapperOps)
@@ -718,6 +703,22 @@ internal static class IrRevisionRenderer
             // renderer stamping w:pPrChange on the modified paragraph).
             EmitParagraphScopeFormatChanged(op, ctx, sink);
             EmitInlineSectionFormatChanged(op, ctx, sink);
+
+            if (op.FieldCodeChanges is { } changes)
+            {
+                // A new link target also changes the match key of every word in the link.
+                // Report the instruction once and leave the displayed words alone.
+                foreach (var change in changes)
+                {
+                    if (change.LeftInstruction is { } oldCode)
+                        sink.Add(new IrRevision(IrRevisionType.Deleted, oldCode.Trim(), ctx.Author, ctx.Date,
+                            LeftAnchor: op.LeftAnchor, RightAnchor: op.RightAnchor));
+                    if (change.RightInstruction is { } newCode)
+                        sink.Add(new IrRevision(IrRevisionType.Inserted, newCode.Trim(), ctx.Author, ctx.Date,
+                            LeftAnchor: op.LeftAnchor, RightAnchor: op.RightAnchor));
+                }
+                return;
+            }
 
             var leftTokens = ParagraphTokens(op.LeftAnchor, ctx.Left, ctx.Settings);
             var rightTokens = ParagraphTokens(op.RightAnchor, ctx.Right, ctx.Settings);

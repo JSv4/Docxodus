@@ -8108,25 +8108,6 @@ internal static partial class IrMarkupRenderer
             return;
         }
 
-        if (op.FieldCodeChanges is { } changes)
-        {
-            var entry = new XElement(rightPara);
-            if (IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
-            {
-                state.RegisterMediaReferences(entry);
-                sink.Add(StripUnids(entry));
-                return;
-            }
-        }
-
-        var leftRuns = new SourceRunModel(leftPara);
-        var rightRuns = new SourceRunModel(rightPara);
-
-        // Resolve token char spans: a token op's left span is [left[LeftStart].StartChar, left[LeftEnd-1].EndChar)
-        // and likewise right. We resolve via the tokenizers so char coordinates match the diff's exactly.
-        var leftTokens = ParagraphRenderTokens(op.LeftAnchor, state.Left, state.Settings);
-        var rightTokens = ParagraphRenderTokens(op.RightAnchor, state.RightSource, state.Settings);
-
         // The new paragraph: clone the RIGHT paragraph's pPr (accepted-state paragraph properties) and rebuild
         // its run-level content from the spans.
         var newPara = new XElement(W.p);
@@ -8139,6 +8120,26 @@ internal static partial class IrMarkupRenderer
         }
         ApplyBlockFormatChanges(newPara, leftPara, rightPara, state);
         StampResolvedNumberingChange(newPara, op.LeftAnchor, op.RightAnchor, state);
+
+        if (op.FieldCodeChanges is { } changes)
+        {
+            var entry = new XElement(rightPara);
+            if (IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
+            {
+                newPara.Add(StripUnids(entry).Elements().Where(e => e.Name != W.pPr));
+                state.RegisterMediaReferences(newPara);
+                sink.Add(newPara);
+                return;
+            }
+        }
+
+        var leftRuns = new SourceRunModel(leftPara);
+        var rightRuns = new SourceRunModel(rightPara);
+
+        // Resolve token char spans: a token op's left span is [left[LeftStart].StartChar, left[LeftEnd-1].EndChar)
+        // and likewise right. We resolve via the tokenizers so char coordinates match the diff's exactly.
+        var leftTokens = ParagraphRenderTokens(op.LeftAnchor, state.Left, state.Settings);
+        var rightTokens = ParagraphRenderTokens(op.RightAnchor, state.RightSource, state.Settings);
 
         newPara.Add(BuildTokenOpContent(tokenDiff, leftTokens, rightTokens, leftRuns, rightRuns, state,
             syncSourceBoundaries: true));
