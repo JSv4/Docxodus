@@ -337,11 +337,11 @@ internal static class IrCompositeMarkupRenderer
             return own;
         // With no numbering part yet, the base has no lists, and every list the reviewer's paragraphs name is its own.
         var numbering = main.NumberingDefinitionsPart?.GetXDocument();
-        var normalized = PackageMerge.AbstractNumComparisonForms(reviewerNumbering, reviewerIr, baseIr);
+        var definitionsMatch = PackageMerge.CompareDefinitions(reviewerNumbering, reviewerIr, baseIr);
         foreach (var id in Stories(main).SelectMany(part => part.GetXDocument().Descendants(W.p))
                      .Where(p => sources.TryGetValue(p, out var source) && source == reviewer).Select(LiveNumId).OfType<int>().Distinct())
             if (!baseIr.Numbering.Nums.ContainsKey(id) && !aligned.Any(pair => pair.FromNumId == id &&
-                    numbering is not null && PackageMerge.NumberAlike(reviewerNumbering, id, numbering, pair.ToNumId, normalized)))
+                    numbering is not null && PackageMerge.NumberAlike(reviewerNumbering, id, numbering, pair.ToNumId, definitionsMatch)))
                 own.Add(id);
         return own;
     }
