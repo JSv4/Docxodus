@@ -47,6 +47,7 @@ This document tracks edge cases and quirks in Open XML document processing where
    - [List Numbering under Tracked Changes](#list-numbering-under-tracked-changes-deleted-paragraphs-dont-consume-numbers)
    - [Unresolvable Numbering vs. Removed Numbering (style indentation)](#unresolvable-numbering-vs-removed-numbering-style-indentation)
    - [`w:numberingChange/@w:original` holds at most 15 characters](#wnumberingchangeworiginal-holds-at-most-15-characters)
+   - [`w15:restartNumberingAfterBreak="0"` is the absence of the setting (#1955)](#w15restartnumberingafterbreak0-is-the-absence-of-the-setting-1955)
 2. [Footnotes](#footnotes)
    - [Footnote Count Discrepancy in Legal Templates](#footnote-count-discrepancy-in-legal-templates)
 3. [Package Output](#package-output)
@@ -357,6 +358,70 @@ old marker of such an item reads `Three thousand…` rather than `Three thousand
 wholly deleted or moved-away item, whose marker is taken from `w:original`, shows the shortened
 label too. Current markers, the live numbering and every label of 15 characters or fewer are
 unaffected.
+
+---
+
+### `w15:restartNumberingAfterBreak="0"` is the absence of the setting (#1955)
+
+**Status:** Fixed<br>
+**Issue:** #1955<br>
+**Tests:** `Docxodus.Tests/DocxDiffNumberingRemapTests.cs` (`ARestartAfterBreakWrittenDifferently_IsNoChangeToTheList`,
+`AListSetToRestartAfterEachBreak_IsTrackedAsANumberingChange`, `Consolidate_KeepsAReviewersListRestart_InACopyANewerWordSaved`)
+
+#### The problem
+
+Word 2013 and later write an extension attribute on each list definition they save, switched off:
+
+```xml
+<w:numbering xmlns:w="…/wordprocessingml/2006/main" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"
+             xmlns:mc="…/markup-compatibility/2006" mc:Ignorable="w15">
+  <w:abstractNum w:abstractNumId="0" w15:restartNumberingAfterBreak="0">
+    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+  </w:abstractNum>
+```
+
+[MS-DOCX] 2.5.2.1 defines it as an ST_OnOff that, applied to a list definition, "specifies that numbering will
+restart in the next section"; 2.2.10 requires its prefix to be ignorable, and the product notes say Word 2010 and
+earlier do not have it. Switched off, it is the absence of that setting (a reading of the specification, not
+checked against Word). A document written by another tool, or by an older Word, has no such attribute, so the
+same list compared with a copy a newer Word re-saved had two definitions that differ in markup and not in meaning.
+
+| Comparison | Docxodus before the fix | After |
+|---|---|---|
+| `Compare`, one side carries `="0"` | every paragraph of the list moved to a copy of the definition, each with a `w:pPrChange` | no change |
+| `Consolidate`, a reviewer restarts the list in a copy carrying `="0"` | the restart lost: its copy took the reviewer's definition, which read as another one, so the list was not moved to it | the restart carried, credited to the reviewer |
+| either, `="1"` against none | tracked as a change to the list | unchanged: tracked |
+
+#### The fix
+
+`PackageMerge.NormalizeAbstractNumForComparison`, the comparison form both numbering copies and the consolidate
+list-agreement test use, drops the attribute when it is off and writes it as `1` when it is on (`1`, `true` and
+`on` are one value). Only the comparison form changes; a copied definition keeps the markup its document wrote.
+
+#### Other list markup that changes no numbers
+
+The same comparison form also leaves out markup that writers add or drop on re-save without changing a number. Each
+entry is a reading of ECMA-376 Part 1 (or, for the list type, of how Docxodus numbers lists after Word), not checked
+against Word:
+
+| Markup | Reading |
+|---|---|
+| `w:lvl/@w:tentative` | 17.9.6: a level saved but not used in the document; a consumer may redefine it without changing the content |
+| `w:lvl/@w:tplc` | 17.9.6: where an application's user interface shows the level, interpreted by the application |
+| `w:lvlJc w:val="left"` or `"start"` | the alignment a level has with no `w:lvlJc`. In a right-to-left list this assumes `left`, as the transitional schema writes it, means the logical start, as `start` does; that reading was not checked in Word, and Docxodus renders `left`, `start` and no `w:lvlJc` alike |
+| `w:suff w:val="tab"` | the suffix a level has with no `w:suff` |
+| `w:multiLevelType` other than `singleLevel` | only a single-level list numbers differently: each item takes the first level, as `ListItemRetriever` reads it |
+
+With a reviewer's change to a list's definition now kept in `Consolidate` (#1955), any of these, written in one copy
+and not the other, would otherwise read as a change to the list: on its own it moved every item to a copy of the
+definition, and beside another reviewer's restart the two "changes" competed and the restart was lost. A
+single-level list, a centred number and a space after the number are still changes. Markup this list does not cover
+(a level's indentation or number font written differently, for example) still reads as one.
+
+Tests: `ListWrittenWithMarkupThatChangesNoNumbers_IsNoChangeToTheList`,
+`Consolidate_KeepsARestart_BesideACopyWhoseListIsWrittenOtherwise`,
+`Consolidate_KeepsARestart_BesideAReviewerWhoFirstUsesALevelTheOriginalMarkedUnused`,
+`ListWrittenToNumberOtherwise_IsAChangeToTheList`.
 
 ---
 

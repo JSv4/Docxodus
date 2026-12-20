@@ -7510,7 +7510,26 @@ internal static partial class IrMarkupRenderer
             string.Equals(left.ResolvedListMarker, right.ResolvedListMarker, StringComparison.Ordinal))
             return;
 
-        StampOriginalNumberingMarker(paragraph, right.List, left.ResolvedListMarker, state);
+        // The live paragraph names its list itself whether or not the marker is written: a list its style numbers
+        // reaches the revised document's instance of it, such as a restart, through this reference (issue #1955), so
+        // the accepted numbering cannot depend on an option that only governs the marker.
+        var properties = paragraph.Element(W.pPr);
+        if (state.Settings.TrackParagraphFormatChanges && properties?.Element(W.numPr) is null &&
+            properties?.Element(W.pPrChange) is null)
+        {
+            // A style can switch lists without changing the paragraph XML. Archive the inherited properties
+            // before adding a direct reference, even when the new id needs no translation on import.
+            var original = SourceElement(leftAnchor, state.Left)?.Element(W.pPr);
+            var history = new XElement(W.pPrChange, state.RevisionAttributes(), StripUnids(PPrForCompare(original)));
+            if (properties is null)
+                paragraph.AddFirst(new XElement(W.pPr, history));
+            else
+                properties.Add(history);
+        }
+        if (!state.Settings.TrackNumberingChanges)
+            ExplicitNumbering(paragraph, right.List);
+        else
+            StampOriginalNumberingMarker(paragraph, right.List, left.ResolvedListMarker, state);
     }
 
     /// <summary>
@@ -7527,6 +7546,22 @@ internal static partial class IrMarkupRenderer
         // The one writer of w:numberingChange, so the opt-out (issue #842) is decided here for every caller.
         if (!state.Settings.TrackNumberingChanges)
             return;
+        var numPr = ExplicitNumbering(paragraph, list);
+        numPr.Elements(W.numberingChange).Remove();
+        var numberingChange = new XElement(W.numberingChange,
+            state.RevisionAttributes(),
+            new XAttribute(W.original, NumberingChangeOriginal(originalMarker)));
+        var insertedNumbering = numPr.Element(W.ins);
+        if (insertedNumbering is null)
+            numPr.Add(numberingChange);
+        else
+            insertedNumbering.AddBeforeSelf(numberingChange);
+    }
+
+    /// <summary>The paragraph's own <c>w:numPr</c>, written naming <paramref name="list"/> when the paragraph takes its
+    /// numbering from a style.</summary>
+    private static XElement ExplicitNumbering(XElement paragraph, IrListInfo list)
+    {
         var pPr = paragraph.Element(W.pPr);
         if (pPr is null)
         {
@@ -7542,16 +7577,7 @@ internal static partial class IrMarkupRenderer
                 new XElement(W.numId, new XAttribute(W.val, list.NumId)));
             InsertPPrChildInSchemaOrder(pPr, numPr);
         }
-
-        numPr.Elements(W.numberingChange).Remove();
-        var numberingChange = new XElement(W.numberingChange,
-            state.RevisionAttributes(),
-            new XAttribute(W.original, NumberingChangeOriginal(originalMarker)));
-        var insertedNumbering = numPr.Element(W.ins);
-        if (insertedNumbering is null)
-            numPr.Add(numberingChange);
-        else
-            insertedNumbering.AddBeforeSelf(numberingChange);
+        return numPr;
     }
 
     /// <summary>
@@ -11878,6 +11904,21 @@ internal static partial class IrMarkupRenderer
 
         public Dictionary<XElement, int> CompositeBookmarkClones { get; } = new(ReferenceEqualityComparer.Instance);
 
+        /// <summary>A consolidate's paragraphs by the document each was cloned from: a reviewer's index, or -1 for the
+        /// base. A numId names a list only in the document that wrote it, so a reviewer's own lists are renumbered in
+        /// that reviewer's paragraphs alone (issue #1955). The first claim stands: a table cell or a content control's
+        /// block claims its paragraphs before the block around it does.</summary>
+        public Dictionary<XElement, int> ParagraphSources { get; } = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>Claim, in a consolidate, the paragraphs of <paramref name="element"/> no block has claimed yet for
+        /// <paramref name="source"/> (see <see cref="ParagraphSources"/>).</summary>
+        public void ClaimParagraphs(XElement element, int source)
+        {
+            if (IsComposite)
+                foreach (var paragraph in element.DescendantsAndSelf(W.p))
+                    ParagraphSources.TryAdd(paragraph, source);
+        }
+
         /// <summary>Each reviewer's bookmark names by id, for <see cref="CarryReviewerOnlyBookmarks"/>.</summary>
         public Dictionary<int, Dictionary<string, string>> ReviewerBookmarkNamesById { get; } = new();
 
@@ -12125,9 +12166,12 @@ internal static partial class IrMarkupRenderer
         /// element is the live tree node; importing happens post-assembly. Two-way always records into bucket 0.
         /// Also records the clone into <see cref="NoteRefClonesBySource"/> when it carries a footnote/endnote
         /// reference — the composite note-id rewrite's per-reviewer attribution rides the same choke point
-        /// every right-sourced clone already passes through.</summary>
+        /// every right-sourced clone already passes through — and, in a consolidate, claims the clone's paragraphs
+        /// for that source (<see cref="ParagraphSources"/>), as a row or cell a reviewer inserts into a table
+        /// another reviewer edits is cloned here.</summary>
         public void RegisterMediaReferences(XElement clone)
         {
+            ClaimParagraphs(clone, RightSourceId);
             if (CompositeBookmarks is { } bookmarks)
                 foreach (var marker in clone.DescendantsAndSelf().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd))
                 {
