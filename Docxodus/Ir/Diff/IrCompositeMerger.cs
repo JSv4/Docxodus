@@ -3076,8 +3076,8 @@ internal static class IrCompositeMerger
         int source = DefinitionList(document, id);
         if (numbering.Source is null || !numbering.Nums.TryGetValue(source, out var num))
             return null;
-        var key = PackageMerge.ListKey(numbering.Source, id, num.AbstractNumId);
-        return source == id ? key : key + PackageMerge.ListKey(numbering.Source, source, num.AbstractNumId);
+        var key = PackageMerge.ListKey(document, id, num.AbstractNumId);
+        return source == id ? key : key + PackageMerge.ListKey(document, source, num.AbstractNumId);
     }
 
     private static (int ShellReviewer, string? ShellAnchor) ComposeCellShell(

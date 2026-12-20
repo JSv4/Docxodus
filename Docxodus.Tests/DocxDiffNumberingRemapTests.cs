@@ -1197,6 +1197,34 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
     }
 
+    [Theory]
+    [InlineData("Georgia", false)]
+    [InlineData("Consolas", true)]
+    public void ExplicitNumberFontChangesOnlyWhenItDiffersFromTheInheritedFont(string face, bool changed)
+    {
+        static WmlDocument Items(string? face) => Ir.IrTestDocuments.FromParts(
+            ListItem("West", 1) + ListItem("East", 1),
+            """<w:style w:type="paragraph" w:styleId="Body" w:default="1"><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/></w:rPr></w:style>""",
+            ListDefinition(0, "decimal").Replace("</w:lvl>", face == null ? "</w:lvl>" :
+                $"<w:rPr><w:rFonts w:ascii=\"{face}\" w:hAnsi=\"{face}\"/></w:rPr></w:lvl>") +
+            """<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>""");
+
+        var original = Items(null);
+        var saved = Items(face);
+        foreach (var (left, right) in new[] { (original, saved), (saved, original) })
+            Assert.Equal(changed ? 2 : 0, OpenParts(DocxDiff.Compare(left, right)).Main.Descendants(W + "pPrChange").Count());
+
+        var reviewers = new[]
+        {
+            new DocxDiffReviewer { Author = "Typesetter", Document = saved },
+            new DocxDiffReviewer { Author = "Editor", Document = WithListRestartedAtFive(original) },
+        };
+        Assert.Equal(changed ? 1 : 0, DocxDiff.GetConflicts(original, reviewers).Count);
+        var result = DocxDiff.Consolidate(original, reviewers);
+        Assert.Equal(Labels(changed ? original : reviewers[1].Document), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
     [Fact]
     public void Consolidate_LeftAndStartIndentsDoNotCompeteWithARestart()
     {

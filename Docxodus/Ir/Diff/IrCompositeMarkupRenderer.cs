@@ -235,7 +235,7 @@ internal static class IrCompositeMarkupRenderer
                             ownLists.Add(id);
                     var numIdMap = PackageMerge.CopyMissingNumberingFromOneDocToAnother(
                         wDocRev, wDoc, revStream.GetPackage(), streamDoc.GetPackage(), reservedNumIds: reservedNumIds,
-                        ownFromNumIds: ownLists);
+                        ownFromNumIds: ownLists, source: reviewerIrs[r], destination: baseIr);
                     styleIdRemap.ApplyToChildrenAddedSince(main.NumberingDefinitionsPart, numberingBeforeCopy);
                     var ownMap = numIdMap.Where(m => ownLists.Contains(m.Key)).ToDictionary(m => m.Key, m => m.Value);
                     var copies = new Dictionary<int, int>();

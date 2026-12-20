@@ -521,7 +521,8 @@ internal static partial class IrMarkupRenderer
                 var numIdMap = PackageMerge.CopyMissingNumberingFromOneDocToAnother(
                     wDocRight, wDoc, rightStream.GetPackage(), streamDoc.GetPackage(),
                     CollectAlignedNumIdPairs(script, state),
-                    CollectRightNumberingUsage(wDocRight.MainDocumentPart, rightImportedStyles));
+                    CollectRightNumberingUsage(wDocRight.MainDocumentPart, rightImportedStyles),
+                    source: irRight, destination: irLeft);
                 RebindRightNumberingReferences(main, numIdMap, state);
                 RebindRightImportedStyleNumberingReferences(
                     main.StyleDefinitionsPart, rightImportedStyles, numIdMap);

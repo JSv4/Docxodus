@@ -1159,6 +1159,26 @@ public class BodyFieldSpanDiffTests
         AssertStoredFieldsWhole(redline);
     }
 
+    [Theory]
+    [InlineData("ins")]
+    [InlineData("del")]
+    [InlineData("paragraph")]
+    public void Compare_PendingChangeNearContentsEnd_KeepsBothViews(string pending)
+    {
+        const string author = "w:id=\"91\" w:author=\"Lee\" w:date=\"2024-03-14T00:00:00Z\"";
+        var contents = Contents(FieldEnd.LastEntry, ["Route", "Dates", "Cost"]);
+        const string end = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        var closing = pending == "paragraph"
+            ? $"<w:p><w:pPr><w:rPr><w:ins {author}/></w:rPr></w:pPr><w:ins w:id=\"92\" w:author=\"Lee\">{R("Details")}</w:ins></w:p>"
+            : "";
+        if (pending != "paragraph")
+            contents = contents[..^(end.Length + 6)] + $"<w:{pending} {author}>{end}</w:{pending}></w:p>";
+        var original = IrTestDocuments.FromBodyXml(contents + closing + P(Tail));
+        var revised = Doc(FieldEnd.LastEntry, ["Route", "Dates", "Payment schedule"]);
+        var result = DocxCompare.Compare(original, revised, new DocxDiffSettings { PreserveInputRevisions = true });
+        AssertFieldsSurviveRoundTrip(RevisionProcessor.AcceptRevisions(original), revised, result, pending);
+    }
+
     [Fact]
     public void Compare_TextAfterTheLastEntry_StaysOutsideTheSharedField()
     {
