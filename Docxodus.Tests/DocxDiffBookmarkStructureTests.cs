@@ -643,15 +643,30 @@ public class DocxDiffBookmarkStructureTests
     }
 
     [Fact]
+    public void Compare_BookmarkMovedBetweenUnchangedParagraphs_RestoresEachRange()
+    {
+        static WmlDocument Doc(bool move)
+        {
+            static string Paragraph(string text, bool marked) => "<w:p>" +
+                (marked ? """<w:bookmarkStart w:id="1" w:name="Choice"/>""" : "") +
+                $"<w:r><w:t>{text}</w:t></w:r>" + (marked ? """<w:bookmarkEnd w:id="1"/>""" : "") + "</w:p>";
+            return Ir.IrTestDocuments.FromBodyXml(Paragraph("First clause", !move) + Paragraph("Second clause", move));
+        }
+        var redline = DocxCompare.Compare(Doc(false), Doc(true));
+        Assert.Empty(SchemaErrors(redline).Except(SchemaErrors(Doc(false))));
+        Assert.Equal("First clause", BookmarkedText(RevisionProcessor.RejectRevisions(redline), "Choice").Bookmarked);
+        Assert.Equal("Second clause", BookmarkedText(RevisionProcessor.AcceptRevisions(redline), "Choice").Bookmarked);
+    }
+
+    [Fact]
     public void Compare_HeadingInALinkReworded_KeepsOneBookmarkInEachView()
     {
-        // Issue #1957: a reworded heading whose bookmark sits inside a link keeps a copy per side, as one bookmark across
-        // both copies would cross the link's edge; each view keeps its own copy and only that one.
         var redline = DocxCompare.Compare(
             Ir.IrTestDocuments.FromBodyXml(LinkedParagraph("_RefClause", "Delivery of the widgets") + ElsewhereParagraph),
             Ir.IrTestDocuments.FromBodyXml(LinkedParagraph("_RefClause", "Acceptance testing") + ElsewhereParagraph));
 
         var (accepted, rejected) = (RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline));
+        Assert.Single(BookmarkMarkers(redline).Names, "_RefClause");
         Assert.Single(BookmarkMarkers(accepted).Names, "_RefClause");
         Assert.Single(BookmarkMarkers(rejected).Names, "_RefClause");
         Assert.Equal("Acceptance testing", BookmarkedText(accepted, "_RefClause").Bookmarked);

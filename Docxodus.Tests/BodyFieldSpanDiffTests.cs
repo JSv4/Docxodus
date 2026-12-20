@@ -1113,10 +1113,8 @@ public class BodyFieldSpanDiffTests
     [InlineData("paragraph after the contents reworded")]
     public void Compare_ContentsLastEntryRewordedBesideAnotherChange_KeepsEachSidesFieldCharacters(string edit)
     {
-        // Controls for #1956, in which the two copies of the reworded last entry are not made one paragraph. Its paragraph
-        // style changed as well, so one paragraph would need a tracked property change of its own; or the paragraph after
-        // the contents was reworded too, and the deleted copy's mark joins it to that paragraph, whose new text it holds.
-        // Each copy keeps its end, and Accept All and Reject All stay exact.
+        // A changed paragraph style is recorded on the shared paragraph. An edit to the
+        // following paragraph can still require separate copies.
         const string styles = "<w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/></w:style>" +
             "<w:style w:type=\"paragraph\" w:styleId=\"TOC2\"><w:name w:val=\"toc 2\"/></w:style>";
         var original = IrTestDocuments.FromBodyAndStylesXml(LastEntryStyled(new[] { "Scope", "Term", "Fees" }, "TOC1") + P(Tail), styles);
@@ -1127,7 +1125,7 @@ public class BodyFieldSpanDiffTests
         var redline = DocxCompare.Compare(original, revised);
 
         AssertFieldsSurviveRoundTrip(original, revised, redline, edit);
-        Assert.Equal(2, Body(redline.DocumentByteArray).Descendants(W.p).Count(p => p.Elements().LastOrDefault() is { } last &&
+        Assert.Equal(edit == "last entry restyled" ? 0 : 2, Body(redline.DocumentByteArray).Descendants(W.p).Count(p => p.Elements().LastOrDefault() is { } last &&
             (last.Name == W.ins || last.Name == W.del) && last.Descendants(W.fldChar).Any(f => (string?)f.Attribute(W.fldCharType) == "end")));
         static string LastEntryStyle(byte[] bytes) => (string?)Body(bytes).Elements(W.p).Last(p => p.Descendants(W.instrText).Any())
             .Element(W.pPr)?.Element(W.pStyle)?.Attribute(W.val) ?? "";

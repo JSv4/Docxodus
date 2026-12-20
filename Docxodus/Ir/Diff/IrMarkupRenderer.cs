@@ -5241,7 +5241,9 @@ internal static partial class IrMarkupRenderer
             XElement? Own(IrDocument source) => source.Sources.Values.Select(document => document.Root)
                 .FirstOrDefault(own => own?.Name == (root.Name == W.body ? W.document : root.Name)) is { } own
                 ? (root.Name == W.body ? own.Element(W.body) : own) : null;
-            if (CollapseCommonBookmarks(root, left, right, Own(state.Left), Own(state.RightSource)))
+            var original = Own(state.Left);
+            if (CollapseCommonBookmarks(root, left, right, original, Own(state.RightSource)) |
+                TrackRelocatedBookmarks(root, original, left, right, state))
                 changed.Add(part);
         }
 
@@ -5256,6 +5258,64 @@ internal static partial class IrMarkupRenderer
                 changed.Add(part);
         foreach (var part in changed)
             part.PutXDocument();
+    }
+
+    // A single range cannot cover different unchanged words in the two views. Keep the
+    // endpoints of a move in separate revisions when both paragraphs still match exactly.
+    private static bool TrackRelocatedBookmarks(XElement root, XElement? original, HashSet<string> left,
+        HashSet<string> right, RenderState state)
+    {
+        if (original is null || !left.Overlaps(right))
+            return false;
+        static Dictionary<string, XElement> Starts(XElement story) => story.Descendants(W.bookmarkStart)
+            .Where(e => e.Parent?.Name == W.p && e.Attribute(W.name) is not null)
+            .GroupBy(e => (string)e.Attribute(W.name)!).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
+        static XElement? End(XElement start) => start.ElementsAfterSelf(W.bookmarkEnd)
+            .FirstOrDefault(e => (string?)e.Attribute(W.id) == (string?)start.Attribute(W.id));
+        static string? PlainText(XElement paragraph)
+        {
+            if (paragraph.Elements().Any(e => e.Name != W.pPr && e.Name != W.r && e.Name != W.bookmarkStart && e.Name != W.bookmarkEnd) ||
+                paragraph.Elements(W.r).Elements().Any(e => e.Name != W.t && e.Name != W.rPr))
+                return null;
+            return string.Concat(paragraph.Elements(W.r).Elements(W.t).Select(t => t.Value));
+        }
+
+        var before = original.Descendants(W.p).ToList();
+        var after = root.Descendants(W.p).ToList();
+        if (before.Count != after.Count)
+            return false;
+        var targetBySource = before.Zip(after).ToDictionary(pair => pair.First, pair => pair.Second);
+        var sourceByTarget = after.Zip(before).ToDictionary(pair => pair.First, pair => pair.Second);
+        var starts = Starts(root);
+        bool changed = false;
+        foreach (var (name, old) in Starts(original))
+        {
+            var target = targetBySource[old.Parent!];
+            if (!right.Contains(name) || !starts.TryGetValue(name, out var current) || target == current.Parent ||
+                End(old) is not { } oldEnd || End(current) is not { } currentEnd ||
+                PlainText(old.Parent!) is not { Length: > 0 } oldText || PlainText(target) != oldText ||
+                PlainText(current.Parent!) is not { Length: > 0 } newText ||
+                PlainText(sourceByTarget[current.Parent!]) != newText)
+                continue;
+            var offset = 0;
+            foreach (var element in old.Parent!.Elements())
+            {
+                if (element == old || element == oldEnd)
+                {
+                    var copy = StripUnids(new XElement(element));
+                    copy.SetAttributeValue(W.id, (string?)current.Attribute(W.id));
+                    InsertAtTextOffset(target, copy, offset, originalView: true, state.NextId);
+                    WrapMarkerInRevision(copy, RevKind.Del, state);
+                }
+                offset += element.Descendants(W.t).Sum(t => t.Value.Length);
+                if (element == oldEnd)
+                    break;
+            }
+            WrapMarkerInRevision(current, RevKind.Ins, state);
+            WrapMarkerInRevision(currentEnd, RevKind.Ins, state);
+            changed = true;
+        }
+        return changed;
     }
 
     /// <summary>The names of the bookmarks in the note part of <paramref name="source"/> whose root is named
@@ -6503,7 +6563,7 @@ internal static partial class IrMarkupRenderer
             // A style change can share a paragraph mark. Leave section and mark changes
             // alone because a paragraph property snapshot cannot represent them.
             static bool StyleOnly(XElement properties) => !properties.HasAttributes && properties.Elements().All(e => e.Name == W.pStyle);
-            if (!zipAtBookmarks || !StyleOnly(original) || !StyleOnly(revised))
+            if (!StyleOnly(original) || !StyleOnly(revised))
                 return false;
             var insertion = (kind == W.ins ? first : second).Element(W.pPr)!.Element(W.rPr)!.Element(W.ins)!;
             revised.Add(new XElement(W.pPrChange, insertion.Attributes(), original));
@@ -6543,7 +6603,7 @@ internal static partial class IrMarkupRenderer
     /// merged at the bookmark starts and ends both hold (issue #1957): the first copy's content before the first such
     /// marker, the second copy's before its own, the two markers, and so on to the end. Each view keeps one copy's content,
     /// in its order, so a bookmark both hold covers its own text in each. Null when a marker both hold sits in either copy
-    /// anywhere but in the paragraph itself, as in a link, or the two hold such markers in different orders. The copies
+    /// in different containers, or the two hold such markers in different orders. The copies
     /// of one bookmark share an id, as the inputs' ids were aligned (<see cref="Internal.BookmarkIds.AlignIds"/>).
     /// </summary>
     private static List<XElement>? ZipAtSharedBookmarks(XElement first, XElement second)
@@ -6555,6 +6615,17 @@ internal static partial class IrMarkupRenderer
         static XElement? Marker(XElement child) =>
             (child.Name == W.ins || child.Name == W.del) && child.Elements().Count() == 1 ? Marker(child.Elements().Single())
             : child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd ? child : null;
+        // Two copies of the same link can share its shell. Keep each side's tracked
+        // runs inside it so neither bookmark crosses a hyperlink boundary.
+        static XElement? OnlyLink(XElement p) => p.Elements().Count(e => e.Name != W.pPr) == 1 ? p.Element(W.hyperlink) : null;
+        if (first.Name == W.p && OnlyLink(first) is { } aLink && OnlyLink(second) is { } bLink &&
+            IrHasher.SameMarkup(new XElement(W.hyperlink, aLink.Attributes()), new XElement(W.hyperlink, bLink.Attributes())) &&
+            ZipAtSharedBookmarks(aLink, bLink) is { } children)
+        {
+            children.ForEach(child => child.Remove());
+            aLink.Add(children);
+            return [aLink];
+        }
         var shared = Markers(first).Select(Key).Intersect(Markers(second).Select(Key)).ToHashSet();
         List<(List<XElement> Gap, XElement? Marker)>? Split(XElement paragraph)
         {
