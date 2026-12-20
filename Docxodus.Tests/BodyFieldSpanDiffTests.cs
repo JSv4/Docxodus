@@ -1137,6 +1137,20 @@ public class BodyFieldSpanDiffTests
     }
 
     [Fact]
+    public void Compare_BookmarkEndingAfterTheLastEntry_StaysOutsideTheSharedField()
+    {
+        static WmlDocument Doc(string entry) => IrTestDocuments.FromBodyXml(
+            Entry("Scope", opensToc: true, closesToc: false) +
+            Entry("Term", opensToc: false, closesToc: false) +
+            Entry(entry, opensToc: false, closesToc: true).Insert(5, BookmarkStart("LastEntry"))[..^6] + BookmarkEnd + "</w:p>" + P(Tail));
+        var original = Doc("Charges");
+        var revised = Doc("Terms of payment");
+        var redline = DocxCompare.Compare(original, revised);
+        AssertShapesSurviveRoundTrip(original, revised, redline, "bookmark after field", markers: true);
+        AssertStoredFieldsWhole(redline);
+    }
+
+    [Fact]
     public void Compare_TextAfterTheLastEntry_StaysOutsideTheSharedField()
     {
         static WmlDocument Doc(string entry, string suffix) => IrTestDocuments.FromBodyXml(
@@ -1280,10 +1294,8 @@ public class BodyFieldSpanDiffTests
     [InlineData(true)]
     public void Compare_ContentsLastTwoEntriesAndTheParagraphAfterReworded_KeepsEachSidesFieldCharacters(bool inTableCell)
     {
-        // A review finding on #1956: with the last two entries and the paragraph after the contents reworded, the deleted
-        // copy of the entry before the last holds the following paragraph's inserted text, its mark joining it on. The two
-        // copies of the last entry, that paragraph between them, were folded into one paragraph, and Accept All moved the
-        // inserted text into the last entry. A paragraph whose mark does not track all its text stops the fold.
+        // The inserted words after the field share a paragraph with the
+        // deleted penultimate entry. Keep them after the field when folding.
         string Wrap(string body) => inTableCell
             ? "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"9000\"/></w:tblGrid><w:tr><w:tc>" + body + "</w:tc></w:tr></w:tbl>"
             : body;
@@ -1295,6 +1307,7 @@ public class BodyFieldSpanDiffTests
         var redline = DocxCompare.Compare(original, revised);
 
         AssertFieldsSurviveRoundTrip(original, revised, redline, "last two entries and the paragraph after reworded");
+        AssertStoredFieldsWhole(redline);
     }
 
     [Fact]
@@ -1316,6 +1329,11 @@ public class BodyFieldSpanDiffTests
         AssertStoredFieldsWhole(redline);
         AssertNoFieldFindings(redline);
         AssertFieldsSurviveRoundTrip(original, revised, redline, "contents and the first figure reworded");
+        var changed = Doc(new[] { "Scope", "Term", "Payment of the purchase price" },
+            new[] { "Plan of the premises", "Schedule of payments" });
+        var both = DocxCompare.Compare(original, changed);
+        AssertFieldsSurviveRoundTrip(original, changed, both, "adjacent contents and figure fields");
+        AssertStoredFieldsWhole(both);
     }
 
     [Fact]

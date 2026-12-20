@@ -6399,7 +6399,25 @@ internal static partial class IrMarkupRenderer
                 continue;
             var run = ReplacedRunFrom(start).ToList();
             seen.UnionWith(run);
-            var copies = run.Where(p => ClosingFieldRun(p) is not null).ToList();
+            // A table of figures can follow a TOC in the same run of replacements.
+            // Ignore ends whose matching begin is also in this side of the run.
+            var copies = new List<XElement>();
+            var depth = new Dictionary<XName, int>();
+            foreach (var paragraph in run)
+            {
+                var side = WholeBlockRevision(paragraph)!;
+                int open = depth.GetValueOrDefault(side);
+                foreach (var type in IrReader.UnmatchedFieldCharacterTypes(paragraph.Descendants(W.fldChar)))
+                {
+                    if (type == "begin")
+                        open++;
+                    else if (type == "end" && open > 0)
+                        open--;
+                    else if (type == "end" && ClosingFieldRun(paragraph) is not null && !copies.Contains(paragraph))
+                        copies.Add(paragraph);
+                }
+                depth[side] = open;
+            }
             var inserted = copies.LastOrDefault(p => WholeBlockRevision(p) == W.ins);
             var deleted = copies.LastOrDefault(p => WholeBlockRevision(p) == W.del);
             if (inserted is null || deleted is null || start.Parent is not { } container)
@@ -6407,8 +6425,25 @@ internal static partial class IrMarkupRenderer
             var (earlier, later) = XNode.DocumentOrderComparer.Compare(inserted, deleted) < 0 ? (inserted, deleted) : (deleted, inserted);
             var between = earlier.ElementsAfterSelf().TakeWhile(e => e != later).ToList();
             // Folding must not carry a range boundary into a different paragraph in either view.
-            if (between.Any(p => !OnlyItsRevision(p)) || copies.Any(p => !OnlyItsRevision(p)))
+            if (copies.Any(p => !OnlyItsRevision(p)))
                 continue;
+            // A deleted mark can join the inserted start of the following
+            // paragraph to a deleted entry. Return just those runs to that
+            // paragraph before folding the last entry, so their order is fixed.
+            var following = later.ElementsAfterSelf().FirstOrDefault();
+            var joined = new List<XElement>();
+            if (between.Any(p => !OnlyItsRevision(p)))
+            {
+                if (between.Count != 1 || WholeBlockRevision(between[0]) != W.del || later != deleted ||
+                    following?.Name != W.p || WholeBlockRevision(following) is not null ||
+                    !following.Elements(W.del).Any())
+                    continue;
+                joined = between[0].Elements(W.ins).ToList();
+                if (joined.Count == 0 || joined.Any(e => e.Descendants().Any(child =>
+                        child.Name != W.r && child.Name != W.t && child.Name != W.rPr)) ||
+                    between[0].Elements().Any(e => e.Name != W.pPr && e.Name != W.ins && !OnlyRevisionContent(e, W.del)))
+                    continue;
+            }
             var atLater = between.Count > 0 && between.All(e => WholeBlockRevision(e) == WholeBlockRevision(later));
             var folded = atLater ? later : earlier;
             // Another copy gives up its end only when nothing but copies stands between it and the folded one: a paragraph
@@ -6420,8 +6455,20 @@ internal static partial class IrMarkupRenderer
             var firstEnd = ClosingFieldRun(earlier)!.Parent!;
             var lastEnd = ClosingFieldRun(later)!.Parent!;
             var trailing = firstEnd.ElementsAfterSelf().ToList();
-            if (!DropsUnmatchedFieldCharacters(container, copies.Where(p => p != folded).Select(p => ClosingFieldRun(p)!)) ||
-                !FoldReplacedCopies(earlier, later, atLater))
+            if (!DropsUnmatchedFieldCharacters(container, copies.Where(p => p != folded).Select(p => ClosingFieldRun(p)!)))
+                continue;
+            if (joined.Count > 0)
+            {
+                // The deletion is invisible on acceptance. Moving these insertions
+                // past it is safe even if the paragraph properties prevent a fold.
+                joined.ForEach(e => e.Remove());
+                if (following!.Element(W.pPr) is { } properties)
+                    properties.AddAfterSelf(joined);
+                else
+                    following.AddFirst(joined);
+                changed = true;
+            }
+            if (!FoldReplacedCopies(earlier, later, atLater))
                 continue;
             // Both copies can have tracked text after the end. Keep those runs
             // outside the field in both views, in their original relative order.
@@ -6435,21 +6482,21 @@ internal static partial class IrMarkupRenderer
             otherEnds.ForEach(run => run.Parent!.Remove());
             changed = true;
         }
-        foreach (var paragraph in root.Descendants(W.p).Where(p => TrackedFieldEnd(p.LastNode as XElement) is not null).ToList())
+        foreach (var paragraph in root.Descendants(W.p))
         {
-            if (WholeBlockRevision(paragraph) is not null || TrackedFieldEnd(paragraph.LastNode as XElement) is not { } last ||
+            var lastWrapper = paragraph.Elements().LastOrDefault(e => e.Name != W.bookmarkEnd && e.Name != W.commentRangeEnd);
+            if (WholeBlockRevision(paragraph) is not null || TrackedFieldEnd(lastWrapper) is not { } last ||
                 paragraph.Parent is not { } container)
                 continue;
             var kept = last.Parent!.Name;
             var other = kept == W.ins ? W.del : W.ins;
-            var first = TrackedFieldEndsBefore(paragraph).FirstOrDefault(run => run.Parent!.Name == other);
-            if (first is null || !OnlyRevisionAfter(first.Parent!, paragraph, kept) ||
+            var first = TrackedFieldEndsBefore(paragraph, last.Parent!).FirstOrDefault(run => run.Parent!.Name == other);
+            if (first is null || !OnlyRevisionAfter(first.Parent!, last.Parent!, kept) ||
                 !DropsUnmatchedFieldCharacters(container, [first]))
                 continue;
             var end = new XElement(kept == W.ins ? last : first);
             first.Parent!.Remove();
-            last.Parent!.Remove();
-            paragraph.Add(end);
+            last.Parent!.ReplaceWith(end);
             changed = true;
         }
         return changed;
@@ -6490,20 +6537,21 @@ internal static partial class IrMarkupRenderer
 
     /// <summary>The tracked end characters (<see cref="TrackedFieldEnd"/>) standing in <paramref name="paragraph"/> before
     /// its last element, then in the paragraphs replaced whole right before it, nearest first.</summary>
-    private static IEnumerable<XElement> TrackedFieldEndsBefore(XElement paragraph) =>
+    private static IEnumerable<XElement> TrackedFieldEndsBefore(XElement paragraph, XElement last) =>
         paragraph.ElementsBeforeSelf().Reverse().TakeWhile(e => e.Name == W.p && WholeBlockRevision(e) is not null)
             .Prepend(paragraph)
-            .SelectMany(p => p.Elements().Reverse().Skip(p == paragraph ? 1 : 0))
+            .SelectMany(p => (p == paragraph ? last.ElementsBeforeSelf() : p.Elements()).Reverse())
             .Select(TrackedFieldEnd).OfType<XElement>();
 
     /// <summary>Whether all content after <paramref name="wrapper"/> up to the end of <paramref name="paragraph"/>, and every
     /// paragraph mark between, is in <paramref name="revision"/>: the view that drops that revision keeps nothing between
     /// them, so the end in <paramref name="wrapper"/> may as well stand at the paragraph's end.</summary>
-    private static bool OnlyRevisionAfter(XElement wrapper, XElement paragraph, XName revision)
+    private static bool OnlyRevisionAfter(XElement wrapper, XElement last, XName revision)
     {
+        var paragraph = last.Parent!;
         var current = wrapper.Parent!;
         var rest = wrapper.ElementsAfterSelf();
-        while (rest.All(e => e.Name == W.pPr || OnlyRevisionContent(e, revision)))
+        while (rest.TakeWhile(e => e != last).All(e => e.Name == W.pPr || OnlyRevisionContent(e, revision)))
         {
             if (current == paragraph)
                 return true;
