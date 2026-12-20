@@ -4076,6 +4076,19 @@ export async function convertDocxToPaginatedHtml(
       paintParagraphBorders(renderDocument.getElementById("pagination-container") as HTMLElement));
     await runPhase(state, "output_verification", ["table borders"], () =>
       paintTableBorders(renderDocument.getElementById("pagination-container") as HTMLElement));
+    // A cell's paragraph indent is relative to the cell. Measure from the page's
+    // text column once table widths are final, before balloons scale the page (#1980).
+    if (options.markupPresentation === "word") {
+      for (const page of pages) {
+        const column = page.querySelector(".page-content");
+        if (!column) continue;
+        const left = column.getBoundingClientRect().left;
+        const lines = Array.from(page.querySelectorAll<HTMLElement>("td .rev-changed-line"),
+          line => ({ line, indent: line.getBoundingClientRect().left - left }));
+        for (const { line, indent } of lines)
+          line.style.setProperty("--rev-change-bar-indent", `${indent}px`);
+      }
+    }
     // The markup area shrinks each page's content, so it comes after every pass that measures it.
     const balloons = await runPhase(state, "output_verification", ["markup balloons"], () => engine.layoutMarkupBalloons());
     // Pages the balloon appendix added come after the page tree was finalized and named for print.
