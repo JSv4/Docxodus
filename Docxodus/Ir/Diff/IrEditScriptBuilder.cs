@@ -1982,20 +1982,116 @@ internal static class IrEditScriptBuilder
         if (storyFinalPair && !nest && PlainTextPair(lp, rp))
             tokenDiff = ApplyStoryFinalWeakPairFlush(tokenDiff, diffLeft, diffRight);
 
-        if (!nest && settings.DrawFieldCodeChangesInPlace && !settings.PreserveInputRevisions &&
-            lp.FieldEnvelopeDigest != default && lp.Source.Element is { } left && rp.Source.Element is { } right &&
-            IrPageReference.Changes(left, right) is { } changes)
-            return new IrEditOp(IrEditOpKind.ModifyBlock, lp.Anchor.ToString(), rp.Anchor.ToString(),
-                tokenDiff, null, null, FieldCodeChanges: changes);
-
+        var fieldCodeChanges = nest ? null : FieldCodeChanges(lp, rp, tokenDiff, leftTokens, rightTokens, settings);
         return new IrEditOp(IrEditOpKind.ModifyBlock,
             lp.Anchor.ToString(), rp.Anchor.ToString(),
             tokenDiff, null, null, null,
             nest ? IrNodeList.From(textboxDiffs!) : null,
-            RequiresWholeParagraphReplace: StructuralCarrierDiffers(lp, rp) ||
-                HasUnsliceableFieldCarrier(lp, rp) ||
+            RequiresWholeParagraphReplace: fieldCodeChanges is null && (StructuralCarrierDiffers(lp, rp) ||
+                HasUnsliceableFieldCarrier(lp, rp) || FieldHoldingLinksDiffer(lp, rp) ||
                 SplitsSourceCarrier(lp, leftTokens, tokenDiff, leftSide: true) ||
-                SplitsSourceCarrier(rp, rightTokens, tokenDiff, leftSide: false));
+                SplitsSourceCarrier(rp, rightTokens, tokenDiff, leftSide: false)),
+            FieldCodeChanges: fieldCodeChanges);
+    }
+
+    // A field may change its instruction or appear around existing words. Match its
+    // span in the text and check the XML independently before tracking just the code.
+    private static IrNodeList<IrFieldCodeChange>? FieldCodeChanges(IrParagraph lp, IrParagraph rp, IrTokenDiff diff,
+        IReadOnlyList<IrDiffToken> leftTokens, IReadOnlyList<IrDiffToken> rightTokens, IrDiffSettings settings)
+    {
+        if (!settings.DrawFieldCodeChangesInPlace || settings.PreserveInputRevisions ||
+            lp.Source.Element is not { } leftSource || rp.Source.Element is not { } rightSource)
+            return null;
+        if (lp.FieldEnvelopeDigest != default && IrPageReference.Changes(leftSource, rightSource) is { } pageChanges)
+            return pageChanges;
+        // Words can pair as equal and still be spelled differently (a no-break space
+        // for a space). The renderer redlines those, so the pair is not drawn in place.
+        if (lp.FieldEnvelopeDigest == rp.FieldEnvelopeDigest || ParagraphCarriersDiffer(lp, rp) ||
+            lp.FieldEnvelopeResidueDigest != rp.FieldEnvelopeResidueDigest ||
+            diff.Ops.Any(op => op.Kind != IrTokenOpKind.Equal || !IrTokenText.KeepsTextUnchanged(op, leftTokens, rightTokens)) ||
+            HasUnsliceableFieldCarrier(lp, rp) ||
+            FieldSpans(lp.Inlines) is not { } left || FieldSpans(rp.Inlines) is not { } right)
+            return null;
+        var changes = new List<IrFieldCodeChange>();
+        int i = 0, j = 0;
+        while (i < left.Count || j < right.Count)
+        {
+            var (l, r) = (i < left.Count ? left[i] : null, j < right.Count ? right[j] : null);
+            if (l is not null && r is not null && (l.Start, l.End, l.Depth) == (r.Start, r.End, r.Depth))
+            {
+                if (l.Field.IsSimpleField != r.Field.IsSimpleField)
+                    return null;
+                if (l.Field.Instruction != r.Field.Instruction)
+                    changes.Add(new(l.Field.Instruction, r.Field.Instruction));
+                (i, j) = (i + 1, j + 1);
+            }
+            else if (r is not null && (l is null || (r.Start, r.End).CompareTo((l.Start, l.End)) < 0) && r.Alone)
+            {
+                changes.Add(new(null, r.Field.Instruction));
+                j++;
+            }
+            else
+                return null;
+        }
+        // The XML must find the same changes, with each drawable in place.
+        return changes.Count > 0 && IrFieldCodeLayout.Changes(leftSource, rightSource) is { } pairs &&
+            pairs.Select(pair => new IrFieldCodeChange(pair.Left?.InstructionText, pair.Right?.InstructionText)).SequenceEqual(changes)
+            ? IrNodeList.From(changes)
+            : null;
+    }
+
+    /// <summary>A modeled field in a paragraph, as the span <paramref name="Start"/>..<paramref name="End"/> of the
+    /// paragraph's content units it covers (a text character is one unit, any other inline one), at its nesting
+    /// <paramref name="Depth"/>. <paramref name="Alone"/>: at depth 0, holding no field, covering at least one unit, with
+    /// text or the paragraph's edge on each side of it.</summary>
+    private sealed record FieldSpan(int Start, int End, int Depth, bool Alone, IrFieldRun Field);
+
+    /// <summary>The modeled fields of <paramref name="inlines"/> in document order (<see cref="FieldSpan"/>), or null
+    /// when the paragraph holds a field the IR does not model as one: a field-form link, or field plumbing kept opaque
+    /// (a field with no separator, or one nested in a field's result and folded into it).</summary>
+    private static List<FieldSpan>? FieldSpans(IReadOnlyList<IrInline> inlines)
+    {
+        var fields = new List<(int Start, int End, int Depth, bool HasField, IrFieldRun Field)>();
+        int offset = 0;
+        var nonText = new HashSet<int>();
+        bool Walk(IReadOnlyList<IrInline> list, int depth)
+        {
+            foreach (var inline in list)
+            {
+                switch (inline)
+                {
+                    case IrTextRun text:
+                        offset += text.Text.Length;
+                        break;
+                    case IrFieldRun field:
+                        int index = fields.Count, start = offset;
+                        fields.Add(default);
+                        if (!Walk(field.CachedResult, depth + 1))
+                            return false;
+                        fields[index] = (start, offset, depth, fields.Count > index + 1, field);
+                        break;
+                    case IrHyperlink link when !link.IsFieldHyperlink:
+                        if (!Walk(link.Inlines, depth))
+                            return false;
+                        break;
+                    case IrHyperlink:
+                        return false;
+                    case IrOpaqueInline opaque when opaque.ElementName == W.fldChar || opaque.ElementName == W.instrText ||
+                                                    opaque.ElementName == W.delInstrText:
+                        return false;
+                    default:
+                        nonText.Add(offset++);
+                        break;
+                }
+            }
+            return true;
+        }
+        if (!Walk(inlines, 0))
+            return null;
+        bool TextOrEdge(int unit) => !nonText.Contains(unit);
+        return fields.Select(f => new FieldSpan(f.Start, f.End, f.Depth,
+            f.Depth == 0 && !f.HasField && f.End > f.Start && TextOrEdge(f.Start - 1) && TextOrEdge(f.Start) &&
+            TextOrEdge(f.End - 1) && TextOrEdge(f.End), f.Field)).ToList();
     }
 
     private static bool SplitsSourceCarrier(IrParagraph paragraph, IReadOnlyList<IrDiffToken> tokens,
@@ -2051,11 +2147,7 @@ internal static class IrEditScriptBuilder
     internal static bool StructuralCarrierDiffers(IrBlock left, IrBlock right)
     {
         if (left is IrParagraph lp && right is IrParagraph rp)
-            return SectionBreakDiffers(lp, rp) ||
-                lp.InlineEnvelopeDigest != rp.InlineEnvelopeDigest ||
-                lp.FieldEnvelopeDigest != rp.FieldEnvelopeDigest ||
-                ((ContainsTextbox(lp.Inlines) || ContainsTextbox(rp.Inlines)) &&
-                 TextboxCarriersDiffer(CollectTextboxes(lp.Inlines), CollectTextboxes(rp.Inlines)));
+            return lp.FieldEnvelopeDigest != rp.FieldEnvelopeDigest || ParagraphCarriersDiffer(lp, rp);
         if (left is IrTable lt && right is IrTable rt)
         {
             if (lt.ControlDigest != rt.ControlDigest) return true;
@@ -2065,6 +2157,13 @@ internal static class IrEditScriptBuilder
         }
         return left is IrSdtBlock ls && right is IrSdtBlock rs && BlockCarriersDiffer(ls.Blocks, rs.Blocks);
     }
+
+    /// <summary>Whether two paragraphs' structural carriers other than their field envelopes differ: a section break,
+    /// inline envelopes, or textbox carriers.</summary>
+    private static bool ParagraphCarriersDiffer(IrParagraph lp, IrParagraph rp) =>
+        SectionBreakDiffers(lp, rp) || lp.InlineEnvelopeDigest != rp.InlineEnvelopeDigest ||
+        ((ContainsTextbox(lp.Inlines) || ContainsTextbox(rp.Inlines)) &&
+         TextboxCarriersDiffer(CollectTextboxes(lp.Inlines), CollectTextboxes(rp.Inlines)));
 
     /// <summary>Whether one paragraph's mark carries a section break and the other's does not.</summary>
     private static bool SectionBreakDiffers(IrParagraph left, IrParagraph right) =>
@@ -2277,6 +2376,21 @@ internal static class IrEditScriptBuilder
             }
         }
         return false;
+    }
+
+    /// <summary>Whether the targets of the links holding a field differ between two paired paragraphs. OOXML cannot track
+    /// a link's target, so a link whose target changed is replaced, its text deleted under the old link and inserted
+    /// under the new; a field inside it is kept bare, so the old and new text ended up under one link, the new one, and
+    /// Reject All kept the new target. Such a pair is replaced whole (issue #1971).</summary>
+    private static bool FieldHoldingLinksDiffer(IrParagraph left, IrParagraph right)
+    {
+        static IEnumerable<string?> Targets(IReadOnlyList<IrInline> inlines) => inlines.SelectMany(inline => inline switch
+        {
+            IrHyperlink link => (ContainsFieldCarrier(link.Inlines) ? new[] { link.Target } : Array.Empty<string?>()).Concat(Targets(link.Inlines)),
+            IrFieldRun field => Targets(field.CachedResult),
+            _ => Enumerable.Empty<string?>(),
+        });
+        return !Targets(left.Inlines).SequenceEqual(Targets(right.Inlines));
     }
 
     private static bool ContainsFieldCarrier(IReadOnlyList<IrInline> inlines)

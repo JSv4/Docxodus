@@ -8121,7 +8121,8 @@ internal static partial class IrMarkupRenderer
         ApplyBlockFormatChanges(newPara, leftPara, rightPara, state);
         StampResolvedNumberingChange(newPara, op.LeftAnchor, op.RightAnchor, state);
 
-        if (op.FieldCodeChanges is { } changes)
+        if (op.FieldCodeChanges is { } changes && IrPageReference.Changes(leftPara, rightPara) is { } expected &&
+            expected.SequenceEqual(changes))
         {
             var entry = new XElement(rightPara);
             if (IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
@@ -8143,7 +8144,92 @@ internal static partial class IrMarkupRenderer
 
         newPara.Add(BuildTokenOpContent(tokenDiff, leftTokens, rightTokens, leftRuns, rightRuns, state,
             syncSourceBoundaries: true));
+        // Fall back to both whole paragraphs if the script lost an instruction
+        // or the tracked version cannot reproduce both source views.
+        if (op.FieldCodeChanges is { } fieldCodeChanges
+                ? !TrackFieldCodeChanges(newPara, leftPara, rightPara, fieldCodeChanges, state)
+                : ResolveBlock(op.LeftAnchor, state.Left) is IrParagraph lp && ResolveBlock(op.RightAnchor, state.RightSource) is IrParagraph rp &&
+                  lp.FieldEnvelopeDigest != rp.FieldEnvelopeDigest)
+        {
+            EmitWholeBlock(op.LeftAnchor!, state.Left, state, sink, RevKind.Del, fromRight: false);
+            EmitWholeBlock(op.RightAnchor!, state.RightSource, state, sink, RevKind.Ins, fromRight: true);
+            return;
+        }
         sink.Add(newPara);
+    }
+
+    // Keep the result text once. Track the instruction and, for a new field,
+    // its delimiters. Check both views before using the paragraph.
+    private static bool TrackFieldCodeChanges(XElement paragraph, XElement left, XElement right, IrNodeList<IrFieldCodeChange> expected,
+        RenderState state)
+    {
+        // Words spelled differently on the two sides (a no-break space for a space) are already drawn deleted and
+        // inserted, a field among them included. Tracking that field's code again would nest one revision in another.
+        static bool Revised(XElement? run) => run?.Ancestors().Any(a => a.Name == W.ins || a.Name == W.del) == true;
+        if (IrFieldCodeLayout.Changes(left, paragraph) is not { } pairs ||
+            !pairs.Select(pair => new IrFieldCodeChange(pair.Left?.InstructionText, pair.Right?.InstructionText)).SequenceEqual(expected) ||
+            pairs.Any(pair => new[] { pair.Right!.Begin, pair.Right.Separate, pair.Right.End }.Concat(pair.Right.Instruction).Any(Revised)))
+            return false;
+
+        // The field's runs, a simple field first written in run form in place: begin, instruction, separator, result, end.
+        // The simple field leaves the tree, so its result is moved, not copied, and takes over the field's registration
+        // for the relationship import: a picture or link in it stays the node whose id the import rewrites.
+        List<XElement> RunForm(IrFieldCodeLayout.XmlField field)
+        {
+            if (!field.Simple)
+                return new[] { field.Begin }.Concat(field.Instruction).Append(field.Separate!).Append(field.End!).ToList();
+            state.KeepMediaRegistrationToCurrentChildren(field.Begin);
+            var runs = ExpandFieldForRevision(field.Begin).ToList();
+            foreach (var run in runs.Where(run => run.Parent is not null))
+                run.Remove();
+            field.Begin.ReplaceWith(runs);
+            return runs;
+        }
+        static List<XElement> Plumbing(List<XElement> runs) => runs.Where(run => run.Elements().Any(e =>
+            e.Name == W.fldChar || e.Name == W.instrText || e.Name == W.delInstrText)).ToList();
+        // Each revision drawn here holds a field character or an instruction alone, the result text a separator's run
+        // may hold left out, and is marked for NormalizeFieldsInRoot, which would otherwise lift it bare.
+        XElement Track(XElement run, RevKind kind)
+        {
+            var revision = WrapRunLevel(run, kind, state);
+            foreach (var copy in revision.Elements(W.r).Where(r => r.Element(W.fldChar) is not null))
+                copy.Elements().Where(e => e.Name != W.rPr && e.Name != W.fldChar).Remove();
+            revision.SetAttributeValue(FieldCodeChangeMark, "1");
+            return revision;
+        }
+        // A separator's run that holds the start of the result too is split, the result going on in a run of its own
+        // and taking the run's registration for the relationship import with it.
+        XElement Split(XElement run)
+        {
+            var rest = run.Elements().Where(e => e.Name != W.rPr && e.Name != W.fldChar).ToList();
+            if (run.Element(W.fldChar) is not null && rest.Count > 0)
+            {
+                state.KeepMediaRegistrationToCurrentChildren(run);
+                rest.ForEach(e => e.Remove());
+                run.AddAfterSelf(new XElement(W.r, run.Attributes(), run.Element(W.rPr) is { } rPr ? new XElement(rPr) : null, rest));
+            }
+            return run;
+        }
+        foreach (var (l, r) in pairs)
+        {
+            if (l is not null && r is not null)
+            {
+                var oldInstruction = l.Simple
+                    ? new List<XElement> { new(W.r, new XElement(W.instrText, new XAttribute(XNamespace.Xml + "space", "preserve"), l.InstructionText)) }
+                    : l.Instruction;
+                var newInstruction = r.Simple ? RunForm(r).Where(run => run.Element(W.instrText) is not null).ToList() : r.Instruction;
+                if (oldInstruction.Count == 0 || newInstruction.Count == 0)
+                    return false;
+                newInstruction[0].AddBeforeSelf(oldInstruction.Select(run => Track(run, RevKind.Del)));
+                newInstruction.ForEach(run => run.ReplaceWith(Track(run, RevKind.Ins)));
+            }
+            else
+                Plumbing(RunForm(r!)).ForEach(run => Split(run).ReplaceWith(Track(run, RevKind.Ins)));
+        }
+        // Each view must read as its document does, or the pair is drawn whole. The drawn paragraph starts from the revision's bookmark and comment marks, which the passes after rendering
+        // reconcile with the original's; it moves none of them, so Reject All is checked without them.
+        return IrFieldCodeLayout.ViewShape(paragraph, accept: true, marks: true).SequenceEqual(IrFieldCodeLayout.ViewShape(right, accept: true, marks: true)) &&
+            IrFieldCodeLayout.ViewShape(paragraph, accept: false, marks: false).SequenceEqual(IrFieldCodeLayout.ViewShape(left, accept: false, marks: false));
     }
 
     /// <summary>
@@ -12768,7 +12854,8 @@ internal static partial class IrMarkupRenderer
         /// import, its current right-sourced children take its place, so the import never walks the left
         /// content: a left relationship id resolved in the right package names whatever right part shares the
         /// id (issue #840 — a deleted picture or object became a second webSettings or endnotes relationship).
-        /// Positions are kept, so the per-scope registry slices stay valid.</summary>
+        /// Positions are kept, so the per-scope registry slices stay valid. Call it too before the clone's own
+        /// children are moved out of it (<see cref="TrackFieldCodeChanges"/>), so the import still reaches them.</summary>
         public void KeepMediaRegistrationToCurrentChildren(XElement clone)
         {
             Narrow(RightSourcedClonesBySource, e => e.DescendantsAndSelf().Attributes().Any(a => a.Name.Namespace == R.r));
