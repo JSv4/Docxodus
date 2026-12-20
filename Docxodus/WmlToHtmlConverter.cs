@@ -2441,11 +2441,8 @@ namespace Docxodus
             sb.AppendLf("}");
             // Word shows no inline mark for a paragraph-mark, formatting or section change: the
             // change bar is the only trace (it shows the detail in balloons, which HTML has not).
-            sb.AppendLf($"span.{prefix}cxml-marker {{ font-weight: bold; }}");
-            sb.AppendLf($"span.{prefix}cxml-ins-start::before, span.{prefix}cxml-del-start::before,");
-            sb.AppendLf($"span.{prefix}cxml-move-from-start::before, span.{prefix}cxml-move-to-start::before {{ content: \"\\27E6\"; }}");
-            sb.AppendLf($"span.{prefix}cxml-ins-end::before, span.{prefix}cxml-del-end::before,");
-            sb.AppendLf($"span.{prefix}cxml-move-from-end::before, span.{prefix}cxml-move-to-end::before {{ content: \"\\27E7\"; }}");
+            // The range still marks the paragraph as changed. Word prints no brackets around it.
+            sb.AppendLf($"span.{prefix}cxml-marker {{ display: none; }}");
             sb.AppendLf($"tr.{prefix}row-del {{ text-decoration: line-through; }}");
             // Word's default cell shading for cell insertions, deletions and merges.
             sb.AppendLf($"td.{prefix}cell-ins {{ background-color: #CCECFF; }}");
