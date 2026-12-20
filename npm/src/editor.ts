@@ -4840,11 +4840,18 @@ export class DocxEditor {
     }
     if (!space || !/^[\u00a0 ]$/.test(stripBidi(space.data)) || this.sessionTextOf(fullId) !== text.slice(0, -1)) return;
     const original = space.data;
-    space.data = original.replace(/[\u00a0 ]/, "");
     const placeholder = el.ownerDocument.createElement("br");
-    el.append(placeholder);
-    if (isPlaceholderBreak(placeholder) && blockContentText(el) === text.slice(0, -1)) return;
-    placeholder.remove();
+    // Keep the caret in the empty run so typed text inherits its font and
+    // the first span remains the run the user can select.
+    const inRun = !before && original.length === 1 && space.parentElement?.tagName === "SPAN";
+    if (inRun) space.replaceWith(placeholder);
+    else {
+      space.data = original.replace(/[\u00a0 ]/, "");
+      el.append(placeholder);
+    }
+    if (isPlaceholderBreak(placeholder) && blockContentText(el) === before) return;
+    if (inRun) placeholder.replaceWith(space);
+    else placeholder.remove();
     space.data = original;
   }
 

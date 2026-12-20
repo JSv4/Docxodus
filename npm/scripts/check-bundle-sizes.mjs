@@ -288,7 +288,7 @@ const budgetsKiB = {
   // Placeholder spaces and pasted picture removal (#1940) bring embed/IIFE/editor to 179.833/179.812/158.705 KiB
   // on top of the caret changes. Keep at least 0.05 KiB free in each.
   // Tracked list numbers, split position, text boxes and empty paragraphs (#1961).
-  // Measured 180.443/180.438/159.347 KiB for embed/IIFE/editor.
+  // Measured 180.479/180.478/159.387 KiB for embed/IIFE/editor.
   'embed.bundle.js': 180.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
