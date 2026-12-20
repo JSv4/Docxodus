@@ -427,9 +427,16 @@ public static partial class DocxSessionBridge
     public static string InsertParagraph(int h, string anchor, string posStr, string md) =>
         DocxSessionOps.InsertParagraph(h, anchor, DocxSessionJson.ParseOptionalPos(posStr), md);
 
+    /// <summary>
+    /// Bridge for <see cref="DocxSession.SplitParagraph(string, int, DeletedTextSide)"/>. <paramref name="deletedTextSide"/>
+    /// ("before" | "after"; empty or omitted for the engine's own placement) says which paragraph content that takes no
+    /// room in the offsets at the split offset (tracked deleted text, a picture, a field that counts no text, note
+    /// citations) goes to: "after" keeps it at the end of the first, as an editor's caret after it does.
+    /// </summary>
     [JSExport]
-    public static string SplitParagraph(int h, string anchor, int offset) =>
-        DocxSessionOps.SplitParagraph(h, anchor, offset);
+    public static string SplitParagraph(int h, string anchor, int offset, string? deletedTextSide) =>
+        DocxSessionOps.SplitParagraph(h, anchor, offset,
+            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(deletedTextSide));
 
     [JSExport]
     public static string MergeParagraphs(int h, string first, string second) =>

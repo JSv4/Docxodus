@@ -895,8 +895,14 @@ export class DocxSession {
     return JSON.parse(this.wasm.InsertParagraph(this.handle, anchorId, position, markdown)) as EditResult;
   }
 
-  splitParagraph(anchorId: string, characterOffset: number): EditResult {
-    return JSON.parse(this.wasm.SplitParagraph(this.handle, anchorId, characterOffset)) as EditResult;
+  /**
+   * Split a paragraph at a character offset. At an offset next to content that takes no room in the offsets (tracked
+   * deleted text, a picture, a field that counts no text, note citations), `deletedTextSide` "after" keeps that content at
+   * the end of the first paragraph, as Enter just after a footnote's citation does, and "before" moves it into the new
+   * one; omit it for the default placement, which moves it.
+   */
+  splitParagraph(anchorId: string, characterOffset: number, deletedTextSide?: DeletedTextSide): EditResult {
+    return JSON.parse(this.wasm.SplitParagraph(this.handle, anchorId, characterOffset, deletedTextSide ?? "")) as EditResult;
   }
 
   mergeParagraphs(firstAnchorId: string, secondAnchorId: string): EditResult {

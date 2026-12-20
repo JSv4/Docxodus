@@ -551,7 +551,8 @@ internal static partial class Dispatcher
         "delete_section" => DocxSessionOps.DeleteSection(session.Handle, Str(args, "headingAnchorId")),
         "update_fields" => DocxSessionOps.UpdateFields(session.Handle, args.GetRawText()),
         "split_paragraph" => DocxSessionOps.SplitParagraph(
-            session.Handle, Str(args, "anchorId"), Int(args, "characterOffset")),
+            session.Handle, Str(args, "anchorId"), Int(args, "characterOffset"),
+            deletedTextSide: DocxSessionJson.ParseDeletedTextSide(OptStr(args, "deletedTextSide"))),
         "merge_paragraphs" => DocxSessionOps.MergeParagraphs(
             session.Handle, Str(args, "anchorId"), Str(args, "secondAnchorId")),
         _ => throw new McpToolException($"unknown docxodus_edit action: {action}"),

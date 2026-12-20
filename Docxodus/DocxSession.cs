@@ -3115,19 +3115,23 @@ public sealed partial class DocxSession : IDisposable
     /// (bookmarkStart/End, comment range markers, etc.) advance it by 0 and so
     /// inherit the position they're sandwiched between. The exception is the end of a
     /// field whose result ends at the offset: a field's <c>end</c> mark has no text, so it
-    /// sits at the offset too, and it stays with the field's <c>begin</c> (issue #1313).
+    /// sits at the offset too, and it stays with the field's <c>begin</c> (issue #1313). The
+    /// children at the offset up to <paramref name="keepThrough"/>, one of them, stay too.
     /// </summary>
-    internal static void MoveInlineChildrenAfter(XElement paragraph, int offset, XElement destination)
+    internal static void MoveInlineChildrenAfter(XElement paragraph, int offset, XElement destination,
+        XElement? keepThrough = null)
     {
         var endOf = ParagraphFields(paragraph).ToDictionary(field => field.Begin, field => field.End);
         var awaitedEnds = new HashSet<XElement>();
         int consumed = 0;
+        bool keeping = keepThrough is not null;
         var toMove = new List<XElement>();
         foreach (var child in paragraph.Elements().ToList())
         {
             if (child.Name == W.pPr) continue;
             int len = IsInlineChild(child) ? InlineChildTextLength(child) : 0;
-            bool keep = consumed < offset || (consumed == offset && len == 0 && awaitedEnds.Count > 0);
+            bool keep = consumed < offset || (consumed == offset && len == 0 && (awaitedEnds.Count > 0 || keeping));
+            if (ReferenceEquals(child, keepThrough)) keeping = false;
             if (!keep) toMove.Add(child);
             else
             {
@@ -3146,9 +3150,12 @@ public sealed partial class DocxSession : IDisposable
     /// moving everything after it into <paramref name="destination"/>: the run and container
     /// splits <see cref="MoveInlineChildrenAfter"/> needs, then the move itself. A field whose
     /// begin or end mark sits at the offset is first cut free of what shares its run, hyperlink or
-    /// insertion on the other side, so a split at the field's edge keeps the field whole.</summary>
+    /// insertion on the other side, so a split at the field's edge keeps the field whole. With
+    /// <paramref name="side"/> <see cref="DeletedTextSide.After"/>, the content at the offset that takes
+    /// no room in the offsets stays in <paramref name="paragraph"/> (<see cref="LastContentTakingNoRoomAt"/>);
+    /// otherwise it goes with the text after it, as before.</summary>
     private static void SplitParagraphContent(XElement paragraph, int offset, XElement destination,
-        Func<int> nextRevisionId)
+        Func<int> nextRevisionId, DeletedTextSide? side = null)
     {
         foreach (var field in ParagraphFields(paragraph))
         {
@@ -3157,7 +3164,73 @@ public sealed partial class DocxSession : IDisposable
         }
         SplitRunsAtOffset(paragraph, offset, nextRevisionId);
         SplitInlineContainersAtOffset(paragraph, offset, nextRevisionId);
-        MoveInlineChildrenAfter(paragraph, offset, destination);
+        var kept = side == DeletedTextSide.After ? LastContentTakingNoRoomAt(paragraph, offset) : null;
+        MoveInlineChildrenAfter(paragraph, offset, destination,
+            kept is null ? null : OutsideMoveSourceRange(kept, forward: true) ?? kept);
+    }
+
+    /// <summary>
+    /// The child of a run of <paramref name="paragraph"/> to cut its run before, so that content taking no room in the
+    /// offsets and text that share the run at <paramref name="offset"/> part there and a split's <paramref name="side"/>
+    /// can place that content: with <see cref="DeletedTextSide.After"/>, the first text of a run that starts at the offset
+    /// with such content (a picture, a note citation, a field's character); with <see cref="DeletedTextSide.Before"/>, the
+    /// first child past the text of a run whose text ends at the offset with such content after it. Null when there is no
+    /// such run, or the place is inside a field.
+    /// </summary>
+    private static XElement? RunTextBesideContentTakingNoRoom(XElement paragraph, int offset, DeletedTextSide side)
+    {
+        static bool TakesNoRoomOrCites(XElement c) =>
+            c.Name != W.rPr && (TakesNoRoomInARun(c) || c.Name == W.footnoteReference || c.Name == W.endnoteReference);
+        int consumed = 0;
+        foreach (var child in paragraph.Elements())
+        {
+            int len = IsInlineChild(child) ? InlineChildTextLength(child) : 0;
+            if (child.Name == W.r && len > 0)
+            {
+                if (side == DeletedTextSide.After && consumed == offset)
+                {
+                    if (child.Elements().FirstOrDefault(ShowsText) is not { } text) return null;
+                    var lead = text.ElementsBeforeSelf().Where(c => c.Name != W.rPr).ToList();
+                    return lead.Count > 0 && lead.All(TakesNoRoomOrCites) && OutsideEveryField(text) ? text : null;
+                }
+                if (side == DeletedTextSide.Before && consumed + len == offset)
+                {
+                    var tail = child.Elements().LastOrDefault(ShowsText)?.ElementsAfterSelf().ToList() ?? [];
+                    return tail.Count > 0 && tail.All(TakesNoRoomOrCites) && OutsideEveryField(tail[0]) ? tail[0] : null;
+                }
+            }
+            consumed += len;
+            if (consumed > offset) break;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The last of <paramref name="paragraph"/>'s children at <paramref name="offset"/> that takes no room in the offsets
+    /// and shows content of its own: removed text, a picture, a field that counts no text (whole), a note citation; every
+    /// one of them at the offset, several citations included, as a split's side passes all that is there. Range markers
+    /// among them are passed over, and stay with what comes after the last. Null when there is none.
+    /// </summary>
+    private static XElement? LastContentTakingNoRoomAt(XElement paragraph, int offset)
+    {
+        XElement? last = null;
+        int consumed = 0, depth = 0;
+        foreach (var child in paragraph.Elements())
+        {
+            if (child.Name == W.pPr) continue;
+            int len = IsInlineChild(child) ? InlineChildTextLength(child) : 0;
+            if (consumed < offset) { consumed += len; continue; }
+            if (consumed > offset || len > 0) break;
+            if (IsInlineMarker(child) || child.Name == W.moveFromRangeStart || child.Name == W.moveFromRangeEnd) continue;
+            if (!TakesNoRoom(child) && !IsNoteCitation(child)) break;
+            // A field is passed whole: its parts count only once its end is reached. Removed text closes no field here.
+            foreach (var mark in IsRemovedText(child) ? [] : child.Descendants(W.fldChar))
+                depth += (string?)mark.Attribute(W.fldCharType) switch { "begin" => 1, "end" => -1, _ => 0 };
+            // The end of a field begun before the offset closes nothing passed here (the split keeps it with its begin).
+            depth = Math.Max(depth, 0);
+            if (depth == 0) last = child;
+        }
+        return last;
     }
 
     /// <summary>A complex field that begins and ends in one paragraph: its begin and end marks
@@ -3235,13 +3308,14 @@ public sealed partial class DocxSession : IDisposable
     /// leave a field's begin in one paragraph and its end in the other: an offset strictly inside
     /// the field, or, at its edge, a mark held in a container the split keeps whole (a content
     /// control). Answered by splitting a copy, so every container the field's marks can sit in (a
-    /// tracked insertion, a hyperlink) is split exactly as the real split would.</summary>
-    private static bool SplitWouldCutAField(XElement paragraph, int offset)
+    /// tracked insertion, a hyperlink) is split exactly as the real split would, on the same
+    /// <paramref name="side"/>.</summary>
+    private static bool SplitWouldCutAField(XElement paragraph, int offset, DeletedTextSide? side)
     {
         if (ParagraphFields(paragraph).Count == 0) return false;
         var copy = new XElement(paragraph);
         var fields = ParagraphFields(copy);
-        SplitParagraphContent(copy, offset, new XElement(W.p), () => 0);
+        SplitParagraphContent(copy, offset, new XElement(W.p), () => 0, side);
         return fields.Any(field => !ReferenceEquals(field.Begin.Ancestors(W.p).First(), field.End.Ancestors(W.p).First()));
     }
 }

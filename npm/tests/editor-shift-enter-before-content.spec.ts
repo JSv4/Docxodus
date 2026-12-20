@@ -487,9 +487,8 @@ for (const row of headerRows) {
   });
 }
 
-// Controls: the session moves the deletion into the new paragraph whichever side of it the caret was on, so after Enter
-// just after the deletion (at the start of the text after it, or at the paragraph's end after End) text typed next stays
-// after the deleted text.
+// Controls: Enter just after the deletion (at the start of the text after it, or at the paragraph's end after End) keeps
+// the deletion at the end of the paragraph it ends (#1958), and text typed next starts the new one, after the deleted text.
 test('Enter just after a tracked deletion with text after it, then typing, saves the text after the deleted text', async ({ page }) => {
   await open(page, `<w:p>${run('Keep this')}${deleted(1, ' old')}${run('Rest')}</w:p>`, '', true);
   await page.evaluate(() => {
@@ -499,7 +498,7 @@ test('Enter just after a tracked deletion with text after it, then typing, saves
   });
   await page.keyboard.press('Enter');
   await page.keyboard.type('z');
-  expect(await savedTexts(page)).toEqual(['Keep this', '-[ old]zRest', 'Other paragraph']);
+  expect(await savedTexts(page)).toEqual(['Keep this-[ old]', 'zRest', 'Other paragraph']);
 });
 
 test('End and Enter on a paragraph ending in a tracked deletion, then typing, save the text after the deleted text', async ({ page }) => {
@@ -507,7 +506,7 @@ test('End and Enter on a paragraph ending in a tracked deletion, then typing, sa
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
   await page.keyboard.type('z');
-  expect(await savedTexts(page)).toEqual(['Keep this', '-[ tail]z', 'Other paragraph']);
+  expect(await savedTexts(page)).toEqual(['Keep this-[ tail]', 'z', 'Other paragraph']);
 });
 // Issue #1928: Tab just before such content types a tab, and the caret goes after it. Chromium typed the next character
 // before the tab, unless a direction mark holds the caret after it, as after Shift+Enter. ArrowRight across a tab there

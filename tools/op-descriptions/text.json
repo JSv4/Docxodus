@@ -117,7 +117,8 @@
       "result": "EditResult",
       "args": [
         { "name": "anchorId", "type": "anchor", "required": true },
-        { "name": "characterOffset", "type": "int", "required": true }
+        { "name": "characterOffset", "type": "int", "required": true },
+        { "name": "deletedTextSide", "type": "string", "required": false }
       ],
       "transports": {
         "wasm": { "method": "SplitParagraph" },

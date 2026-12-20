@@ -1204,7 +1204,22 @@ public sealed partial class DocxSession
             PropertySnapshot(originalPPr, W.pPr, W.pPrChange, W.rPr, W.sectPr), stamp, W.rPr, W.sectPr);
     }
 
-    public EditResult SplitParagraph(string anchorId, int characterOffset)
+    public EditResult SplitParagraph(string anchorId, int characterOffset) =>
+        SplitParagraph(anchorId, characterOffset, null);
+
+    /// <summary>
+    /// <see cref="SplitParagraph(string, int)"/> at an offset next to content that takes no room in the offsets: tracked
+    /// deleted text, a picture, a field that counts no text, a note citation. Such content at the offset goes into the new
+    /// paragraph with the text after it, as Enter just before it does; <paramref name="side"/>
+    /// <see cref="DeletedTextSide.After"/> keeps all of it, several citations included, at the end of the first paragraph,
+    /// as Enter just after it does (issue #1958). An editor knows which side the caret was on; the offset alone names both.
+    /// Range markers past that content go with the text after it. A field is kept or moved whole, and a move's source range
+    /// left open past the content is refused. With none of it at the offset the side has no effect.
+    /// </summary>
+    public EditResult SplitParagraph(string anchorId, int characterOffset, DeletedTextSide side) =>
+        SplitParagraph(anchorId, characterOffset, (DeletedTextSide?)side);
+
+    private EditResult SplitParagraph(string anchorId, int characterOffset, DeletedTextSide? side)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
         var target = FindAnchor(anchorId);
@@ -1229,14 +1244,24 @@ public sealed partial class DocxSession
                 "choose a boundary before or after that container", anchorId);
         // A field whose begin and end are both here stays whole: an offset between its begin and
         // end marks would leave one in each paragraph. Its edges stay splittable.
-        if (SplitWouldCutAField(element, characterOffset))
+        if (SplitWouldCutAField(element, characterOffset, side))
             return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
                 "SplitParagraph offset falls between a field's begin and end marks; split before or after the field",
                 anchorId);
+        // Accepting a native move deletes everything between its source range markers: content kept on the requested side
+        // stays outside that range, as for an insertion (ReplaceTextAtSpan), and a range that goes on past it is refused.
+        if (side == DeletedTextSide.After && LastContentTakingNoRoomAt(element, characterOffset) is { } kept
+            && OutsideMoveSourceRange(kept, forward: true) is null)
+            return EditResult.Fail(EditErrorCode.UnsupportedInlineBoundary,
+                "the requested side of a move source is outside this paragraph; resolve the move first", anchorId);
 
         _history.RecordPreOp(TakeSnapshot());
         try
         {
+            // With a side, a run holding both text and content that takes no room is cut between them at the offset, so
+            // the side places that content, as for an insertion (issue #1898).
+            if (side is { } placed && RunTextBesideContentTakingNoRoom(element, characterOffset, placed) is { } cutAt)
+                CutRunBefore(cutAt);
             var pPr = element.Element(W.pPr);
             var second = new XElement(W.p);
             XElement? newPPr = null;
@@ -1258,7 +1283,7 @@ public sealed partial class DocxSession
             // Split any run that straddles the offset (descends into hyperlinks/sdts),
             // then split any container (hyperlink) that still straddles, then move all
             // inline children + markers at-or-past the offset to `second`.
-            SplitParagraphContent(element, characterOffset, second, NextRevisionId);
+            SplitParagraphContent(element, characterOffset, second, NextRevisionId, side);
 
             if (newPPr is not null)
             {

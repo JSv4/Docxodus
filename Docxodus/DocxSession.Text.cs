@@ -793,7 +793,9 @@ public sealed partial class DocxSession
         int depth = 0;
         foreach (var e in siblings)
         {
-            if (IsInlineMarker(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
+            // A run that holds nothing but empty text, as a deletion of a run's whole text leaves it, shows nothing: it is
+            // passed over as a marker is, so a citation after it is still alone at the boundary (issue #1958).
+            if (IsContentless(e) || e.Name == W.moveFromRangeStart || e.Name == W.moveFromRangeEnd) continue;
             if (!TakesNoRoom(e))
             {
                 // A note citation takes no room in the offsets either, but it shows its number, so it is content of its

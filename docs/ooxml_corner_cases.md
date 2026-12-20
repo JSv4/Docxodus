@@ -10462,3 +10462,30 @@ line.
 
 Code: `ConvertAlignedTabRuns` and `WidthOfShownTextPast` in `Docxodus/WmlToHtmlConverter.cs`. Tests:
 `Docxodus.Tests/WmlToHtmlConverterFieldLinkTabTests.cs`.
+
+## A tab on the line a line break starts (#1961)
+
+A line break (`w:br`, or `w:cr`) ends a line inside a paragraph; a tab after it is measured from the start of the line it
+starts:
+
+```xml
+<w:p>
+  <w:r><w:t>Line one</w:t></w:r><w:r><w:br/></w:r>
+  <w:r><w:tab/></w:r><w:r><w:t>two</w:t></w:r>            <!-- default stops every half inch -->
+</w:p>
+```
+
+The converter draws a tab as a box that holds the text before it and the tab and ends on the stop, so the browser's glyph
+widths go to the tab. Before #1961 that text reached back across the break: the box held both lines, with the break
+inside it, so the tab and the text after it were drawn beside the first line. The tab's width was already measured from
+the start of the second line. Letter, one-inch margins, positions in points from the page's left edge:
+
+| | LibreOffice 25.8.7.3 | Docxodus before | Docxodus after |
+|---|---|---|---|
+| `two` | on the second line, from 107.6 (72 + one 36pt stop) | on the first line, after a box holding both lines | on the second line, after a half-inch tab |
+
+Text before a tab that a break ends a line of is now laid out in normal flow, as text that wraps before a tab is (#891,
+`TransformElementsPrecedingTab`), and the tab follows it at its measured width. A link's tabs already did this
+(`ConvertLinkTabs`), and the aligned-segment path (`ConvertAlignedTabRuns`) leaves a run holding a break to these paths.
+In the editor, the box put the last character of the paragraph on its first line, so ArrowDown from that line took it for
+the paragraph's last and went on to the next paragraph.
