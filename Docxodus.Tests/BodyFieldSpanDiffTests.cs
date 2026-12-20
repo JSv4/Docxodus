@@ -1011,6 +1011,17 @@ public class BodyFieldSpanDiffTests
     }
 
     [Fact]
+    public void Compare_RemovedFieldWithBookmarkedResult_StaysRemovedOnAcceptance()
+    {
+        string value = BookmarkStart("Amount") + R("Fifty") + BookmarkEnd;
+        string prefix = """<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF Sum </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>""";
+        string suffix = """<w:r><w:fldChar w:fldCharType="end"/></w:r>""";
+        var original = IrTestDocuments.FromBodyXml(Para(R("Total "), prefix, value, suffix, R(" units")) + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(Para(R("Total "), value, R(" units")) + P(Tail));
+        AssertShapesSurviveRoundTrip(original, revised, DocxCompare.Compare(original, revised), "bookmarked result", markers: true);
+    }
+
+    [Fact]
     public void Compare_ContentsLastEntryReworded_StoresTheFieldOnce_WhenItEndsInAParagraphOfItsOwn()
     {
         // The closing side of #1952: the paragraph holding only the field's end, unchanged, was taken for an empty one

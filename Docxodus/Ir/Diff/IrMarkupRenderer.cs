@@ -6634,6 +6634,10 @@ internal static partial class IrMarkupRenderer
             foreach (var child in paragraph.Elements().Where(e => e.Name != W.pPr))
                 if (Marker(child) is { } marker && shared.Contains(Key(marker)))
                 {
+                    // Interleaving at a bookmark inside a field would put the
+                    // other copy's text into this field's result.
+                    if (IrReader.UnmatchedFieldCharacterTypes(gap.SelectMany(e => e.Descendants(W.fldChar))).Contains("begin"))
+                        return null;
                     parts.Add((gap, child));
                     gap = new List<XElement>();
                 }
