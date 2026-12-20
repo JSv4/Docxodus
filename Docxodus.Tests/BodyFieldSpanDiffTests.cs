@@ -1170,6 +1170,9 @@ public class BodyFieldSpanDiffTests
         {
             var entries = Contents(FieldEnd.LastEntry, ["Station", "Harbour", "Wharf"])[P("Contents").Length..]
                 .Replace("_Toc", prefix, StringComparison.Ordinal);
+            if (inControl)
+                entries = entries.Replace("</w:instrText></w:r>", "</w:instrText></w:r><w:r><w:rPr><w:i/></w:rPr></w:r>",
+                    StringComparison.Ordinal);
             if (!links)
             {
                 var body = XElement.Parse($"<w:body xmlns:w=\"{W.w}\">{entries}</w:body>");

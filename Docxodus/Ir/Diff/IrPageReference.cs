@@ -29,7 +29,8 @@ internal sealed record IrPageReference(List<XElement> Runs, XElement? Link)
             if ((string?)separate.Attribute(W.fldCharType) != "separate" || separate.Parent is not { } run)
                 continue;
             var runs = new List<XElement>();
-            while (Previous(run) is XElement previous && previous.Name == W.r && previous.Element(W.instrText) != null &&
+            // Word can leave an empty formatted run just before the separator.
+            while (Previous(run) is XElement previous && previous.Name == W.r &&
                 previous.Elements().All(e => e.Name == W.rPr || e.Name == W.instrText))
             {
                 runs.Add(previous);
