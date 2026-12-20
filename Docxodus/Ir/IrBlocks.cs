@@ -145,6 +145,15 @@ internal sealed record IrParagraph : IrBlock
     public IrHash FieldEnvelopeDigest { get; init; }
 
     /// <summary>
+    /// <see cref="FieldEnvelopeDigest"/> without each modeled field's own entry (its position, instruction, form and
+    /// scaffold): the field characters spanning into or out of the paragraph, fields with no separator, field-form
+    /// hyperlink state and textbox summaries. Two paragraphs whose envelopes differ only in their modeled fields have
+    /// equal residues, and the edit builder compares those fields itself (issue #1971). <c>default(IrHash)</c> when
+    /// there is no such entry.
+    /// </summary>
+    public IrHash FieldEnvelopeResidueDigest { get; init; }
+
+    /// <summary>
     /// The oracle's <c>WmlToMarkdownConverter.IsListItem</c> verdict for this paragraph: a purely
     /// <em>structural</em> predicate — true iff a <c>w:numPr</c> is present inline (<c>w:pPr/w:numPr</c>)
     /// OR anywhere up the <c>pStyle → basedOn</c> chain, <b>regardless of whether that numPr carries a

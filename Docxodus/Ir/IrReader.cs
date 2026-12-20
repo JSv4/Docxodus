@@ -935,7 +935,7 @@ internal static class IrReader
         // A non-hyperlink field's code and begin-state are deliberately transparent to content/token alignment:
         // the cached result is what is visible. Keep their independent structural carrier digest so a same-result
         // PAGE→NUMPAGES/REF retarget (or dirty/locked state change) is still reversible on Accept and Reject.
-        var fieldEnvelopeDigest = FieldEnvelopeDigestFor(p, processed, ctx);
+        var fieldEnvelopeDigest = FieldEnvelopeDigestFor(p, processed, ctx, out var fieldEnvelopeResidueDigest);
 
         // Resolve the auto-number marker against the LIVE package while we have it (see
         // IrParagraph.ResolvedListMarker for the rationale). RetrieveListItem returns null for
@@ -963,6 +963,7 @@ internal static class IrReader
             MarkFormat = pPr?.Element(W + "rPr") is { } markRPr ? MapRunFormat(markRPr) : null,
             InlineEnvelopeDigest = inlineEnvelopeDigest,
             FieldEnvelopeDigest = fieldEnvelopeDigest,
+            FieldEnvelopeResidueDigest = fieldEnvelopeResidueDigest,
             ResolvedListMarker = resolvedMarker,
             // The oracle's structural IsListItem verdict (numPr present inline or via the style chain,
             // numId-agnostic) — drives the emitter's trailing-blank rule for heading/Subtitle styles
@@ -1200,7 +1201,8 @@ internal static class IrReader
     /// code or state takes the whole-carrier path while a cached-result edit stays on the token path, as a
     /// run-based field's does.
     /// </summary>
-    private static IrHash FieldEnvelopeDigestFor(XElement paragraph, IReadOnlyList<IrInline> inlines, ReadContext ctx)
+    private static IrHash FieldEnvelopeDigestFor(XElement paragraph, IReadOnlyList<IrInline> inlines, ReadContext ctx,
+        out IrHash residue)
     {
         var fields = new List<XElement>();
         AppendFieldEnvelopeEntries(inlines, "", fields);
@@ -1211,6 +1213,9 @@ internal static class IrReader
         if (UnmatchedFieldCharacterTypes(paragraph).Any())
             fields.Add(new XElement("spanningField",
                 new XAttribute("unmatched", string.Join(" ", UnmatchedFieldCharacters(paragraph)))));
+        // Everything but each modeled field's own entry (issue #1971): see IrParagraph.FieldEnvelopeResidueDigest.
+        var others = fields.Where(entry => entry.Name != "field").ToList();
+        residue = others.Count == 0 ? default : IrHasher.CanonicalHash(new XElement("fieldEnvelopes", others), ctx.RelResolver);
         return fields.Count == 0
             ? default
             : IrHasher.CanonicalHash(new XElement("fieldEnvelopes", fields), ctx.RelResolver);

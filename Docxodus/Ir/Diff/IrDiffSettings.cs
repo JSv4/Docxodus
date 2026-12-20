@@ -93,6 +93,14 @@ internal sealed record IrDiffSettings
     internal bool KeepSplitContributions { get; init; }
 
     /// <summary>
+    /// Draw a paired paragraph whose shown text is the same on both sides, and whose only change is a field's instruction
+    /// or a field added around that text, as one paragraph with the field's characters and instruction
+    /// tracked, rather than as a deleted and an inserted copy (issue #1971; <c>IrEditOp.FieldCodeChanges</c>). Off by
+    /// default: the two-way comparison turns it on; Consolidate and the semantic diff keep such a paragraph whole.
+    /// </summary>
+    internal bool DrawFieldCodeChangesInPlace { get; init; }
+
+    /// <summary>
     /// DIFF-TIME setting. How formatting is compared at both the token level (the differ's
     /// FormatChanged post-pass) and the block level (the aligner's FormatOnly classification). Default
     /// <see cref="IrFormatComparison.ModeledOnly"/> — see that member for the evidence.

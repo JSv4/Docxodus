@@ -83,6 +83,19 @@ internal static class IrEditScriptJson
             writer.WriteBoolean("requiresWholeParagraphReplace", true);
         if (op.RelocationGroupId is { } relocation)
             writer.WriteNumber("relocationGroupId", relocation);
+        if (op.FieldCodeChanges is { } fieldCodeChanges)
+        {
+            // Issue #1971: the paragraph is drawn in place, each field's code change tracked; null for a field one side lacks.
+            writer.WriteStartArray("fieldCodeChanges");
+            foreach (var change in fieldCodeChanges)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("leftInstruction", change.LeftInstruction);
+                writer.WriteString("rightInstruction", change.RightInstruction);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
         if (op.TokenDiff is { } diff)
         {
             writer.WritePropertyName("tokenDiff");
@@ -398,9 +411,18 @@ internal static class IrEditScriptJson
                 list.Add(ReadOp(child));
             wrapperOps = IrNodeList.From(list);
         }
+        IrNodeList<IrFieldCodeChange>? fieldCodeChanges = null;
+        if (element.TryGetProperty("fieldCodeChanges", out var fcc))
+        {
+            var list = new List<IrFieldCodeChange>();
+            foreach (var change in fcc.EnumerateArray())
+                list.Add(new IrFieldCodeChange(change.GetProperty("leftInstruction").GetString(), change.GetProperty("rightInstruction").GetString()));
+            fieldCodeChanges = IrNodeList.From(list);
+        }
         return new IrEditOp(kind, leftAnchor, rightAnchor, tokenDiff, moveGroupId, isMoveSource,
             tableDiff, textboxDiffs, splitMergeAnchors, segmentDiffs, bodyFullRewriteGroupId,
-            requiresWholeParagraphReplace, RelocationGroupId: relocationGroupId, WrapperOps: wrapperOps);
+            requiresWholeParagraphReplace, RelocationGroupId: relocationGroupId, WrapperOps: wrapperOps,
+            FieldCodeChanges: fieldCodeChanges);
     }
 
     private static IrTableDiff ReadTableDiff(JsonElement element)

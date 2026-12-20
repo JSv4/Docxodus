@@ -11,6 +11,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 using Docxodus.Internal;
+using Docxodus.Ir;
 using Docxodus.Ir.Diff;
 using Docxodus.Tests.Ir;
 using Xunit;
@@ -1399,5 +1400,573 @@ public class BodyFieldSpanDiffTests
         AssertStoredFieldsWhole(redline);
         AssertNoFieldFindings(redline);
         AssertFieldsSurviveRoundTrip(baseline, merged, redline, "consolidate");
+    }
+
+    // ---- a field's code changed, its shown text not (issue #1971) ---------------------------------------------------
+
+    private static string Simple(string instruction, string result) =>
+        $"<w:fldSimple w:instr=\" {instruction} \">" + R(result) + "</w:fldSimple>";
+
+    /// <summary>The paragraphs of <paramref name="redline"/> holding a field: none has a tracked mark, and the only
+    /// insertions and deletions in them hold field characters and instructions.</summary>
+    private static void AssertOnlyFieldCodeTracked(WmlDocument redline)
+    {
+        var paragraphs = Body(redline.DocumentByteArray).Descendants(W.p).Where(p => p.Descendants(W.fldChar).Any() ||
+            p.Descendants().Any(e => e.Name == W.instrText || e.Name == W.delInstrText)).ToList();
+        Assert.NotEmpty(paragraphs);
+        Assert.All(paragraphs, p => Assert.DoesNotContain(p.Element(W.pPr)?.Element(W.rPr)?.Elements() ?? [], e => e.Name == W.ins || e.Name == W.del));
+        var tracked = paragraphs.SelectMany(p => p.Elements().Where(e => e.Name != W.pPr).DescendantsAndSelf())
+            .Where(e => e.Name == W.ins || e.Name == W.del).ToList();
+        Assert.NotEmpty(tracked);
+        Assert.All(tracked.SelectMany(t => t.Descendants()), e => Assert.True(e.Name != W.t && e.Name != W.delText && e.Name != W.tab,
+            $"{e.Name.LocalName} is tracked beside the field's code"));
+    }
+
+    public static IEnumerable<object[]> FieldCodeChanges() => new[]
+    {
+        new object[] { "cross-reference retargeted",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")) },
+        new object[] { "page reference retargeted, two fields",
+            Para(R("See page "), Field("PAGEREF _RefWarranty \\h", "4"), R(" and page "), Field("PAGEREF _RefIndemnity \\h", "9"), R(".")),
+            Para(R("See page "), Field("PAGEREF _RefWarranty \\h", "4"), R(" and page "), Field("PAGEREF _RefSurvival \\h", "9"), R(".")) },
+        new object[] { "simple field retargeted",
+            Para(R("Refer to page "), Simple("PAGEREF _RefSchedule \\h", "12"), R(" for the rates.")),
+            Para(R("Refer to page "), Simple("PAGEREF _RefAnnex \\h", "12"), R(" for the rates.")) },
+        new object[] { "text became a field",
+            Para(R("The tenant pays the deposit amount on signing.")),
+            Para(R("The tenant pays the "), Field("REF _RefDeposit \\h", "deposit amount"), R(" on signing.")) },
+        new object[] { "instruction split into runs differently",
+            Para(R("Payment falls due as clause "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>",
+                "<w:r><w:rPr><w:b/></w:rPr><w:instrText xml:space=\"preserve\"> REF </w:instrText></w:r><w:r><w:instrText>_RefDueDate</w:instrText></w:r>",
+                "<w:r><w:instrText xml:space=\"preserve\"> \\w \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("7.2"),
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")) },
+        new object[] { "a form field's instruction changed",
+            Para(R("Name: "), "<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"Text1\"/><w:enabled/><w:calcOnExit w:val=\"0\"/><w:textInput/></w:ffData></w:fldChar></w:r>",
+                "<w:r><w:instrText xml:space=\"preserve\"> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("Alice"), "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(".")),
+            Para(R("Name: "), "<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"Text1\"/><w:enabled/><w:calcOnExit w:val=\"0\"/><w:textInput/></w:ffData></w:fldChar></w:r>",
+                "<w:r><w:instrText xml:space=\"preserve\"> FORMTEXT \\* Upper </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("Alice"), "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(".")) },
+        new object[] { "a field with data retargeted",
+            Para(R("Payment falls due as clause "), "<w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData xml:space=\"preserve\">AAAA</w:fldData></w:fldChar></w:r>",
+                "<w:r><w:instrText xml:space=\"preserve\"> REF _RefDueDate \\w \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("7.2"), "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" provides.")),
+            Para(R("Payment falls due as clause "), "<w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData xml:space=\"preserve\">AAAA</w:fldData></w:fldChar></w:r>",
+                "<w:r><w:instrText xml:space=\"preserve\"> REF _RefNoticeDate \\w \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("7.2"), "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" provides.")) },
+        new object[] { "retargeted, the paragraph centred too",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")).Replace("<w:p>", "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>", StringComparison.Ordinal) },
+        new object[] { "retargeted, a bookmark only in the original",
+            Para(BookmarkStart("_RefClause"), R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides."), BookmarkEnd),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")) },
+    };
+
+    [Theory]
+    [MemberData(nameof(FieldCodeChanges))]
+    public void Compare_OnlyAFieldsCodeChanged_TracksTheCodeInPlace(string name, string left, string right)
+    {
+        // Issue #1971: a paragraph whose shown text is the same on both sides and whose only change is a field's code (an
+        // instruction retargeted, or a field added or removed around text both show) was replaced whole, every word struck
+        // and inserted again. It is now one paragraph with the code alone tracked.
+        var original = IrTestDocuments.FromBodyXml(left + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(right + P(Tail));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertOnlyFieldCodeTracked(redline);
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        // A simple field whose code is tracked is written in run form, as the redline writes any simple field it tracks.
+        AssertFieldsSurviveRoundTrip(InRunForm(original), InRunForm(revised), redline, name);
+        AssertExactViewsAndOneDrawing(original, revised, redline, name);
+    }
+
+    /// <summary><paramref name="document"/> with each <c>w:fldSimple</c> written as the run-based field it stands for.</summary>
+    private static WmlDocument InRunForm(WmlDocument document) => EditBody(document, body =>
+    {
+        static XElement Run(string type) => new(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, type)));
+        foreach (var simple in body.Descendants(W.fldSimple).ToList())
+            simple.ReplaceWith(new object[] { Run("begin"), new XElement(W.r, new XElement(W.instrText, (string?)simple.Attribute(W.instr))), Run("separate") }
+                .Concat(simple.Elements()).Append(Run("end")));
+    });
+
+    [Fact]
+    public void GetRevisions_OnlyAFieldsCodeChanged_ReportsTheInstructions()
+    {
+        // Issue #1971: the revisions name the instructions the redline tracks, not the paragraph's text.
+        var original = IrTestDocuments.FromBodyXml(Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")));
+        var revised = IrTestDocuments.FromBodyXml(Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")));
+
+        var revisions = DocxDiff.GetRevisions(original, revised);
+
+        Assert.Equal(new[] { (DocxDiffRevisionType.Deleted, "REF _RefDueDate \\w \\h"), (DocxDiffRevisionType.Inserted, "REF _RefNoticeDate \\w \\h") },
+            revisions.Select(r => (r.Type, r.Text)));
+        Assert.Contains("\"fieldCodeChanges\"", DocxDiff.GetEditScriptJson(original, revised), StringComparison.Ordinal);
+    }
+
+    /// <summary>A table of contents written without links, as <c>TOC \o "1-3"</c> writes it: its first entry opens the
+    /// field and its last entry ends it, each entry its heading, a tab and a <c>PAGEREF</c> to <paramref name="prefix"/>
+    /// and the entry's number.</summary>
+    private static string ContentsWithoutLinks(string prefix, params string[] headings) => string.Concat(headings.Select((heading, i) =>
+        "<w:p>" + (i == 0 ? "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>" : "") +
+        R(heading) + Tab + Field($"PAGEREF {prefix}{i} \\h", (i + 2).ToString(System.Globalization.CultureInfo.InvariantCulture)) +
+        (i == headings.Length - 1 ? "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>" : "") + "</w:p>"));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compare_ContentsWithoutLinksRegenerated_TracksEachEntrysPageReferenceInPlace(bool runsSplitAfresh)
+    {
+        // Issue #1971: Word names its contents bookmarks afresh each time it rebuilds the contents. Without links, an entry
+        // differs only in its page reference's bookmark name. Every entry after the first, the last one ending the field
+        // included, now tracks just that name. The first entry opens the contents field, which takes the rest of the
+        // entry, its page reference among it, into its own result: the IR does not model that nested field, so the first
+        // entry is still replaced whole.
+        // Word may also split an entry's runs afresh when it rebuilds the contents.
+        string[] headings = { "Definitions", "Grant of the lease", "Rent review", "Forfeiture" };
+        var original = IrTestDocuments.FromBodyXml(ContentsWithoutLinks("_TocOld", headings) + P(Tail));
+        var rebuilt = ContentsWithoutLinks("_TocNew", headings);
+        if (runsSplitAfresh)
+            rebuilt = rebuilt.Replace(R("Grant of the lease"), R("Grant of ") + R("the lease"), StringComparison.Ordinal)
+                .Replace(R("Rent review"), R("Rent") + R(" review"), StringComparison.Ordinal);
+        var revised = IrTestDocuments.FromBodyXml(rebuilt + P(Tail));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        var entries = Body(redline.DocumentByteArray).Elements(W.p).Where(p => p.Descendants().Any(e => e.Name == W.instrText || e.Name == W.delInstrText)).ToList();
+        static bool MarkTracked(XElement p) => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true;
+        Assert.Equal(new[] { true, true, false, false, false }, entries.Select(MarkTracked));
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "contents without links regenerated");
+    }
+
+    [Fact]
+    public void Compare_WordAuthoredContentsPageReferenceRetargeted_TracksItInPlace()
+    {
+        // Issue #1971 in the contents Word wrote, its entries links: a page reference retargeted under an unchanged link.
+        // In the first entry, which opens the contents field, the page reference is a field nested in that field; the
+        // contents field keeps its code, so the nested change is tracked in place too.
+        static XElement PageReference(XElement entry) => entry.Descendants(W.instrText).Single(i => i.Value.Contains("PAGEREF", StringComparison.Ordinal));
+        var original = WordContentsAtBodyLevel(FieldEnd.OwnParagraph);
+        var revised = WordContentsAtBodyLevel(FieldEnd.OwnParagraph, entries =>
+            entries.Take(2).ToList().ForEach(entry => PageReference(entry).Value = " PAGEREF _TocRetargeted" + entries.IndexOf(entry) + " \\h "));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertOnlyFieldCodeTracked(redline);
+        AssertStoredFieldsWhole(redline);
+        AssertNoFieldFindings(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "Word's page references retargeted");
+    }
+
+    [Fact]
+    public void Compare_WordAuthoredContentsRegenerated_ReplacesEachEntryWhole()
+    {
+        // A pinned trade-off of #1971. Rebuilding Word's contents renames both each entry's link target and its page
+        // reference. OOXML cannot track a link's target, so the link would have to be replaced; and replacing a link that
+        // holds a field in place keeps the wrong target on Reject, so each entry stays replaced whole, as before.
+        static void Rename(List<XElement> entries)
+        {
+            foreach (var entry in entries)
+            {
+                var link = entry.Descendants(W.hyperlink).Single();
+                var anchor = (string)link.Attribute(W.anchor)!;
+                link.SetAttributeValue(W.anchor, anchor + "Rebuilt");
+                foreach (var instruction in entry.Descendants(W.instrText).Where(i => i.Value.Contains(anchor, StringComparison.Ordinal)))
+                    instruction.Value = instruction.Value.Replace(anchor, anchor + "Rebuilt", StringComparison.Ordinal);
+            }
+        }
+        var original = WordContentsAtBodyLevel(FieldEnd.OwnParagraph);
+        var revised = WordContentsAtBodyLevel(FieldEnd.OwnParagraph, Rename);
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        var entries = Body(redline.DocumentByteArray).Elements(W.p).Where(p => p.Descendants(W.hyperlink).Any()).ToList();
+        Assert.All(entries, entry => Assert.NotNull(entry.Element(W.pPr)?.Element(W.rPr)?.Elements().FirstOrDefault(e => e.Name == W.ins || e.Name == W.del)));
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "Word's contents rebuilt");
+    }
+
+    public static IEnumerable<object[]> FieldCodeChangesKeptWhole() => new[]
+    {
+        new object[] { "a word edited beside the retargeted field",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" states.")) },
+        new object[] { "instruction and result changed",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "8.1"), R(" provides.")) },
+        new object[] { "an index entry with no result added",
+            Para(R("Rent is payable quarterly.")),
+            Para(R("Rent is payable"), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> XE \"Rent\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" quarterly.")) },
+        new object[] { "an index entry with no result retargeted",
+            Para(R("Rent is payable"), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> XE \"Rent\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" quarterly.")),
+            Para(R("Rent is payable"), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> XE \"Rent:quarterly\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" quarterly.")) },
+        new object[] { "a field nested in a field's code changed",
+            Para(R("The fee is "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> IF </w:instrText></w:r>",
+                Field("REF _RefTierOne \\h", "1"), "<w:r><w:instrText xml:space=\"preserve\"> = 1 \"waived\" \"due\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("due"),
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" on demand.")),
+            Para(R("The fee is "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> IF </w:instrText></w:r>",
+                Field("REF _RefTierTwo \\h", "1"), "<w:r><w:instrText xml:space=\"preserve\"> = 1 \"waived\" \"due\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("due"),
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" on demand.")) },
+        new object[] { "a run's format changed beside the retargeted field",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para("<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">Payment falls due as clause </w:t></w:r>", Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")) },
+        new object[] { "only the field's state changed",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2").Replace("w:fldCharType=\"begin\"", "w:fldCharType=\"begin\" w:dirty=\"true\"", StringComparison.Ordinal), R(" provides.")) },
+        new object[] { "an inline content control around the retargeted field",
+            Para(R("Payment falls due as clause "), "<w:sdt><w:sdtPr><w:alias w:val=\"Clause number\"/></w:sdtPr><w:sdtContent>" + Field("REF _RefDueDate \\w \\h", "7.2") + "</w:sdtContent></w:sdt>", R(" provides.")),
+            Para(R("Payment falls due as clause "), "<w:sdt><w:sdtPr><w:alias w:val=\"Clause number\"/></w:sdtPr><w:sdtContent>" + Field("REF _RefNoticeDate \\w \\h", "7.2") + "</w:sdtContent></w:sdt>", R(" provides.")) },
+        new object[] { "a link written as a field retargeted",
+            Para(R("As set out in "), Field("HYPERLINK \\l \"_RefRates\"", "the schedule of rates"), R(" for each year.")),
+            Para(R("As set out in "), Field("HYPERLINK \\l \"_RefCharges\"", "the schedule of rates"), R(" for each year.")) },
+        new object[] { "a section break paragraph",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")).Replace("<w:p>", "<w:p><w:pPr><w:sectPr/></w:pPr>", StringComparison.Ordinal),
+            Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")) },
+    };
+
+    [Theory]
+    [MemberData(nameof(FieldCodeChangesKeptWhole))]
+    public void Compare_FieldCodeChangeBesideAnotherChange_ReplacesTheParagraphWhole(string name, string left, string right)
+    {
+        // Controls for #1971: the paragraph is replaced whole, as before, whenever anything but its fields' code changed,
+        // or the change is to a field the IR does not model as one or that has no result to stand around.
+        var original = IrTestDocuments.FromBodyXml(left + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(right + P(Tail));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        Assert.Contains(Body(redline.DocumentByteArray).Elements(W.p),
+            p => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true);
+        Assert.DoesNotContain("fieldCodeChanges", DocxDiff.GetEditScriptJson(original, revised), StringComparison.Ordinal);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, name);
+    }
+
+    [Theory]
+    [InlineData("table cell")]
+    [InlineData("table cell, another cell edited")]
+    [InlineData("content control")]
+    [InlineData("textbox")]
+    [InlineData("separator sharing its run with the result")]
+    public void Compare_OnlyAFieldsCodeChangedInAContainer_KeepsEachSidesFieldCharacters(string container)
+    {
+        // #1971 wherever a paragraph is drawn: in a table cell, in a block content control, in a textbox. Drawn in place
+        // or whole, each view keeps its own instruction, and the revisions report what the redline draws.
+        string Clause(string bookmark) => container == "separator sharing its run with the result"
+            ? Para(R("Payment falls due as clause "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>",
+                $"<w:r><w:instrText xml:space=\"preserve\"> REF {bookmark} \\w \\h </w:instrText></w:r>",
+                "<w:r><w:fldChar w:fldCharType=\"separate\"/><w:t>7.2</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" provides."))
+            : Para(R("Payment falls due as clause "), Field($"REF {bookmark} \\w \\h", "7.2"), R(" provides."));
+        WmlDocument Make(string bookmark, string otherCell) => container switch
+        {
+            "content control" => IrTestDocuments.FromBodyXml("<w:sdt><w:sdtPr><w:alias w:val=\"Terms\"/></w:sdtPr><w:sdtContent>" +
+                Clause(bookmark) + P("A second paragraph of the terms.") + "</w:sdtContent></w:sdt>" + P(Tail)),
+            "textbox" => IrTestDocuments.FromBodyXmlWithDrawingNamespaces("<w:p><w:r><w:pict><v:shape id=\"terms\" style=\"width:200pt;height:60pt\"><v:textbox><w:txbxContent>" +
+                Clause(bookmark) + "</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>" + P(Tail)),
+            "separator sharing its run with the result" => IrTestDocuments.FromBodyXml(Clause(bookmark) + P(Tail)),
+            _ => IrTestDocuments.FromBodyXml("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4500\"/><w:gridCol w:w=\"4500\"/></w:tblGrid><w:tr><w:tc>" +
+                Clause(bookmark) + "</w:tc><w:tc>" + P(otherCell) + "</w:tc></w:tr></w:tbl>" + P(Tail)),
+        };
+        var original = Make("_RefDueDate", "The other cell.");
+        var revised = Make("_RefNoticeDate", container.Contains("edited", StringComparison.Ordinal) ? "The other cell, edited." : "The other cell.");
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertStoredFieldsWhole(redline);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, container);
+        var drawnInPlace = Body(redline.DocumentByteArray).Descendants(W.p).Any(p => p.Descendants(W.delInstrText).Any() &&
+            p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) != true &&
+            !p.Descendants(W.delText).Any());
+        var revisions = DocxDiff.GetRevisions(original, revised).Select(r => r.Text).ToList();
+        Assert.Equal(drawnInPlace, revisions.Contains("REF _RefDueDate \\w \\h"));
+        // Every route but a textbox's draws the change in place.
+        Assert.Equal(container != "textbox", drawnInPlace);
+    }
+
+    /// <summary>Each paragraph of the body as what a field's code change must keep: text with its run formatting, tabs,
+    /// field characters with their state, instructions, bookmark ends and starts by name, comment marks, and the edges of
+    /// links (with their anchors) and content controls. A simple field reads as the run-based field it stands for.</summary>
+    private static List<string> StrictShape(byte[] bytes)
+    {
+        var body = new XElement(Body(bytes));
+        static XElement Run(string type) => new(W.r, new XElement(W.fldChar, new XAttribute(W.fldCharType, type)));
+        foreach (var simple in body.Descendants(W.fldSimple).ToList())
+            simple.ReplaceWith(new object[] { Run("begin"), new XElement(W.r, new XElement(W.instrText, (string?)simple.Attribute(W.instr))), Run("separate") }
+                .Concat(simple.Elements()).Append(Run("end")));
+        var names = body.Descendants(W.bookmarkStart).GroupBy(b => (string?)b.Attribute(W.id) ?? "")
+            .ToDictionary(g => g.Key, g => (string?)g.First().Attribute(W.name) ?? "");
+        var result = new List<string>();
+        foreach (var p in body.Descendants(W.p))
+        {
+            var parts = new List<string>();
+            void Walk(XElement element)
+            {
+                foreach (var e in element.Elements())
+                {
+                    if (e.Name == W.pPr || e.Name == W.rPr || e.Name == W.txbxContent)
+                        continue;
+                    if (e.Name == W.t)
+                        parts.Add("\"" + e.Value + "\"" + string.Concat(e.Parent!.Element(W.rPr)?.Elements().Select(x => "{" + x.Name.LocalName + "}") ?? []));
+                    else if (e.Name == W.instrText)
+                        parts.Add("[" + e.Value.Trim() + "]");
+                    else if (e.Name == W.tab && e.Parent?.Name == W.r)
+                        parts.Add("TAB");
+                    else if (e.Parent?.Name == W.r && (e.Name == W.sym || e.Name == W.noBreakHyphen || e.Name == W.softHyphen ||
+                             e.Name == W.br || e.Name == W.cr))
+                        parts.Add(e.Name.LocalName.ToUpperInvariant() + string.Concat(e.Attributes().Select(a => "(" + a.Value + ")")));
+                    else if (e.Name == W.fldChar)
+                        parts.Add(((string?)e.Attribute(W.fldCharType) ?? "?").ToUpperInvariant() +
+                            string.Concat(e.Attributes().Where(a => a.Name != W.fldCharType).Select(a => "(" + a.Name.LocalName + "=" + a.Value + ")")));
+                    else if (e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd)
+                        parts.Add((e.Name == W.bookmarkStart ? "BS:" : "BE:") + names.GetValueOrDefault((string?)e.Attribute(W.id) ?? ""));
+                    else if (e.Name == W.commentRangeStart || e.Name == W.commentRangeEnd || e.Name == W.commentReference)
+                        parts.Add(e.Name.LocalName);
+                    else if (e.Name == W.hyperlink || e.Name == W.sdt)
+                    {
+                        parts.Add("<" + e.Name.LocalName + " " + (string?)e.Attribute(W.anchor) + ">");
+                        Walk(e);
+                        parts.Add("</" + e.Name.LocalName + ">");
+                    }
+                    else
+                        Walk(e);
+                }
+            }
+            Walk(p);
+            // Adjacent text runs of one formatting read as one.
+            var merged = new List<string>();
+            foreach (var part in parts)
+            {
+                if (merged.Count > 0 && part.StartsWith('"') && merged[^1].StartsWith('"') &&
+                    part[(part.LastIndexOf('"') + 1)..] == merged[^1][(merged[^1].LastIndexOf('"') + 1)..])
+                    merged[^1] = merged[^1][..merged[^1].LastIndexOf('"')] + part[1..];
+                else
+                    merged.Add(part);
+            }
+            result.Add(string.Join(" ", merged));
+        }
+        return result;
+    }
+
+    /// <summary>Accept All and Reject All of <paramref name="redline"/> read as the revised and the original document do
+    /// (<see cref="StrictShape"/>), and the edit script reports a field-code change exactly when the redline draws one.</summary>
+    private static void AssertExactViewsAndOneDrawing(WmlDocument original, WmlDocument revised, WmlDocument redline, string name)
+    {
+        Assert.Equal(StrictShape(revised.DocumentByteArray), StrictShape(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+        Assert.Equal(StrictShape(original.DocumentByteArray), StrictShape(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        var drawnInPlace = !Body(redline.DocumentByteArray).Descendants(W.p)
+            .Any(p => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true);
+        Assert.True(drawnInPlace == DocxDiff.GetEditScriptJson(original, revised).Contains("fieldCodeChanges", StringComparison.Ordinal),
+            $"{name}: the edit script and the redline disagree on drawing the change in place");
+    }
+
+    private const string LinkTarget = "<w:p><w:bookmarkStart w:id=\"9\" w:name=\"_Target\"/><w:r><w:t>Target</w:t></w:r><w:bookmarkEnd w:id=\"9\"/></w:p>";
+
+    private const string SymbolRun = "<w:r><w:sym w:font=\"Symbol\" w:char=\"F0A7\"/></w:r>";
+    private const string NonBreakingHyphenRun = "<w:r><w:noBreakHyphen/></w:r>";
+
+    public static IEnumerable<object[]> FieldsOnlyTheOriginalHas() => new[]
+    {
+        new object[] { "a field became its text",
+            Para(R("The tenant pays the "), Field("REF _RefDeposit \\h", "deposit amount"), R(" on signing.")),
+            Para(R("The tenant pays the deposit amount on signing.")) },
+        new object[] { "a simple field became its text",
+            Para(R("The tenant pays the "), Simple("REF _RefDeposit \\h", "deposit amount"), R(" on signing.")),
+            Para(R("The tenant pays the deposit amount on signing.")) },
+        new object[] { "a field right after a comment's end and reference",
+            Para(R("Pay the "), CommentStart, R("deposit "), CommentEnd, CommentReference, Field("REF _RefPayment \\h", "on signing"), R(".")),
+            Para(R("Pay the "), CommentStart, R("deposit "), CommentEnd, CommentReference, R("on signing.")) },
+        new object[] { "a field after a bookmark start and an empty run",
+            Para(R("See "), BookmarkStart("_RefKeep"), "<w:r><w:rPr><w:b/></w:rPr></w:r>", Field("REF _RefX \\h", "Clause 4"), R(" for terms."), BookmarkEnd),
+            Para(R("See "), BookmarkStart("_RefKeep"), "<w:r><w:rPr><w:b/></w:rPr></w:r>", R("Clause 4"), R(" for terms."), BookmarkEnd) },
+        new object[] { "a field after a bookmark start and a page-break marker run",
+            Para(R("See "), BookmarkStart("_RefKeep"), "<w:r><w:lastRenderedPageBreak/></w:r>", Field("REF _RefX \\h", "Clause 4"), R(" for terms."), BookmarkEnd),
+            Para(R("See "), BookmarkStart("_RefKeep"), "<w:r><w:lastRenderedPageBreak/></w:r>", R("Clause 4"), R(" for terms."), BookmarkEnd) },
+        new object[] { "a field right after a symbol",
+            Para(R("See "), SymbolRun, Field("REF _RefX \\h", "5.2"), R(" below.")),
+            Para(R("See "), SymbolRun, R("5.2 below.")) },
+        new object[] { "a field right after a non-breaking hyphen",
+            Para(R("Sub"), NonBreakingHyphenRun, Field("REF _RefX \\h", " clause 4"), R(" applies.")),
+            Para(R("Sub"), NonBreakingHyphenRun, R(" clause 4 applies.")) },
+        new object[] { "the second of two adjacent fields",
+            Para(R("See clause "), Field("REF _RefPart \\n \\h", "5.2"), Field("REF _RefLimb \\r \\h", "(b)"), R(" below.")),
+            Para(R("See clause "), Field("REF _RefPart \\n \\h", "5.2"), R("(b)"), R(" below.")) },
+        new object[] { "both of two adjacent fields",
+            Para(R("See clause "), Field("REF _RefPart \\n \\h", "5.2"), Field("REF _RefLimb \\r \\h", "(b)"), R(" below.")),
+            Para(R("See clause 5.2(b) below.")) },
+        new object[] { "the second of two adjacent fields, the first retargeted",
+            Para(R("See clause "), Field("REF _RefPart \\n \\h", "5.2"), Field("REF _RefLimb \\r \\h", "(b)"), R(" below.")),
+            Para(R("See clause "), Field("REF _RefOther \\n \\h", "5.2"), R("(b) below.")) },
+        new object[] { "the second of two adjacent fields, in a table cell",
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4500\"/></w:tblGrid><w:tr><w:tc>" + Para(R("See clause "), Field("REF _RefPart \\n \\h", "5.2"), Field("REF _RefLimb \\r \\h", "(b)"), R(" below.")) + "</w:tc></w:tr></w:tbl>",
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4500\"/></w:tblGrid><w:tr><w:tc>" + Para(R("See clause "), Field("REF _RefPart \\n \\h", "5.2"), R("(b) below.")) + "</w:tc></w:tr></w:tbl>" },
+        new object[] { "a field ending at its link's end",
+            LinkTarget + Para("<w:hyperlink w:anchor=\"_Target\">", R("see "), Field("REF _RefX \\h", "Clause 4"), "</w:hyperlink>", R(" for terms.")),
+            LinkTarget + Para("<w:hyperlink w:anchor=\"_Target\">", R("see Clause 4"), "</w:hyperlink>", R(" for terms.")) },
+        new object[] { "a field filling its link",
+            LinkTarget + Para(R("See "), "<w:hyperlink w:anchor=\"_Target\">", Field("REF _RefX \\h", "Clause 4"), "</w:hyperlink>", R(" for terms.")),
+            LinkTarget + Para(R("See "), "<w:hyperlink w:anchor=\"_Target\">", R("Clause 4"), "</w:hyperlink>", R(" for terms.")) },
+        new object[] { "a field inside a bookmark",
+            Para(R("See "), BookmarkStart("_RefKeep"), Field("REF _RefX \\h", "Clause 4"), BookmarkEnd, R(" for terms.")),
+            Para(R("See "), BookmarkStart("_RefKeep"), R("Clause 4"), BookmarkEnd, R(" for terms.")) },
+        new object[] { "a field around a bookmark",
+            Para(R("See "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> REF _RefX \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>",
+                BookmarkStart("_RefKeep"), R("Clause 4"), BookmarkEnd, "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" for terms.")),
+            Para(R("See "), BookmarkStart("_RefKeep"), R("Clause 4"), BookmarkEnd, R(" for terms.")) },
+        new object[] { "a field inside a comment range",
+            Para(R("See "), CommentStart, Field("REF _RefX \\h", "Clause 4"), CommentEnd, CommentReference, R(" for terms.")),
+            Para(R("See "), CommentStart, R("Clause 4"), CommentEnd, CommentReference, R(" for terms.")) },
+    };
+
+    [Theory]
+    [MemberData(nameof(FieldsOnlyTheOriginalHas))]
+    public void Compare_FieldOnlyTheOriginalHas_IsDrawnWholeAndExact(string name, string left, string right)
+    {
+        // Review findings on #1971: a field only the original has was put back on Reject All at a text offset of the
+        // revision's paragraph, which a neighbouring field, a bookmark or comment mark, an empty run, a symbol or a link's
+        // edge can make name more than one place; it came back inside the field beside it, on the wrong side of a mark, or
+        // across a link's edge. Such a pair is now replaced whole, as before #1971, so each view is exact.
+        WmlDocument Make(string body) => body.Contains("commentR", StringComparison.Ordinal)
+            ? IrTestDocuments.WithComment("A", "A", "2020-01-01T00:00:00Z", "note", body + P(Tail))
+            : IrTestDocuments.FromBodyXml(body + P(Tail));
+        var original = Make(left);
+        var revised = Make(right);
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        Assert.DoesNotContain("fieldCodeChanges", DocxDiff.GetEditScriptJson(original, revised), StringComparison.Ordinal);
+        AssertExactViewsAndOneDrawing(original, revised, redline, name);
+    }
+
+    public static IEnumerable<object[]> FieldCodeChangesReportedWhole() => new[]
+    {
+        new object[] { "a field whose code holds a field, its own code changed",
+            Para(R("The fee is "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> IF </w:instrText></w:r>",
+                Field("REF _RefTier \\h", "1"), "<w:r><w:instrText xml:space=\"preserve\"> = 1 \"waived\" \"due\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("due"),
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" on demand.")),
+            Para(R("The fee is "), "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> IF </w:instrText></w:r>",
+                Field("REF _RefTier \\h", "1"), "<w:r><w:instrText xml:space=\"preserve\"> = 2 \"waived\" \"due\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", R("due"),
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", R(" on demand.")), false },
+        new object[] { "the inputs' own revisions kept, one pending in the revision",
+            Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")),
+            Para(R("Payment "), "<w:del w:id=\"502\" w:author=\"Earlier\" w:date=\"2020-01-01T00:00:00Z\"><w:r><w:delText xml:space=\"preserve\">soon </w:delText></w:r></w:del>",
+                R("falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")), true },
+    };
+
+    [Theory]
+    [MemberData(nameof(FieldCodeChangesReportedWhole))]
+    public void Compare_FieldCodeChangeDrawnWhole_IsReportedWhole(string name, string left, string right, bool preserveInputRevisions)
+    {
+        // A review finding on #1971: the edit script and the revisions reported these as field-code changes drawn in place
+        // while the redline replaced the paragraph whole. The builder now reads the same XML the renderer draws from and
+        // keeps both whole.
+        var original = IrTestDocuments.FromBodyXml(left + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(right + P(Tail));
+        var settings = new DocxDiffSettings { PreserveInputRevisions = preserveInputRevisions };
+
+        Assert.DoesNotContain("fieldCodeChanges", DocxDiff.GetEditScriptJson(original, revised, settings), StringComparison.Ordinal);
+        Assert.DoesNotContain(DocxDiff.GetRevisions(original, revised, settings), r => r.Text.StartsWith("REF", StringComparison.Ordinal) || r.Text.StartsWith("IF", StringComparison.Ordinal));
+        if (!preserveInputRevisions)
+            AssertExactViewsAndOneDrawing(original, revised, DocxCompare.Compare(original, revised), name);
+    }
+
+    [Fact]
+    public void EditScriptJson_FieldCodeChanges_RoundTripAndRenderTracked()
+    {
+        // A review finding on #1971: the edit script's JSON dropped the field-code changes on the way back in, and a pair
+        // rendered without them drew the revised code bare, which Reject All kept. The JSON now reads them back, and a pair
+        // whose field code differs is drawn whole when they are missing.
+        var original = IrTestDocuments.FromBodyXml(Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")) + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")) + P(Tail));
+        var settings = new IrDiffSettings { DrawFieldCodeChangesInPlace = true };
+        var (left, right) = (IrReader.Read(original, DocxDiff.RenderReadOpts), IrReader.Read(revised, DocxDiff.RenderReadOpts));
+        var script = IrEditScriptBuilder.Build(left, right, settings);
+        Assert.Contains(script.Operations, op => op.FieldCodeChanges is not null);
+
+        var readBack = IrEditScriptJson.Read(IrEditScriptJson.Write(script));
+        var stripped = script with { Operations = IrNodeList.From(script.Operations.Select(op => op with { FieldCodeChanges = null }).ToList()) };
+
+        Assert.Equal(IrEditScriptJson.Write(script), IrEditScriptJson.Write(readBack));
+        foreach (var drawn in new[] { readBack, stripped })
+        {
+            var redline = IrMarkupRenderer.Render(drawn, original, revised, settings, left, right);
+            Assert.Equal(StrictShape(original.DocumentByteArray), StrictShape(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+            Assert.Equal(StrictShape(revised.DocumentByteArray), StrictShape(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+        }
+    }
+
+    [Fact]
+    public void Compare_LinkTargetChangedAroundAField_ReplacesTheParagraphWhole()
+    {
+        // A control for #1971 and a fix found with it: a link whose target alone changed, holding a field, was drawn as one
+        // link under the new target with the old and new text inside it, so Reject All kept the new target. Such a
+        // paragraph is replaced whole, which keeps each view's link.
+        static WmlDocument Entry(string anchor) => IrTestDocuments.FromBodyXml(
+            $"<w:p><w:hyperlink w:anchor=\"{anchor}\" w:history=\"1\">" + R("Interpretation") + Tab + Field("PAGEREF _TocKept \\h", "3") + "</w:hyperlink></w:p>" + P(Tail));
+        var original = Entry("_TocEarlier");
+        var revised = Entry("_TocLater");
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        static IEnumerable<string?> Anchors(byte[] bytes) => Body(bytes).Descendants(W.hyperlink).Select(h => (string?)h.Attribute(W.anchor));
+        Assert.Equal(new[] { "_TocLater" }, Anchors(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+        Assert.Equal(new[] { "_TocEarlier" }, Anchors(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "link target changed around a field");
+    }
+
+    [Fact]
+    public void Compare_ContentsWithoutLinksInTheirContentControlRegenerated_KeepEachSidesFieldCharacters()
+    {
+        // A pinned limit of #1971: Word writes its table of contents in a content control. A field spanning that control's
+        // paragraphs makes the comparison replace the whole control, before any paragraph in it is compared, so a rebuilt
+        // contents in its control is still replaced whole; Accept All and Reject All stay exact.
+        string[] headings = { "Definitions", "Grant of the lease", "Rent review" };
+        static string InControl(string contents) =>
+            "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>" +
+            contents + "</w:sdtContent></w:sdt>";
+        var original = IrTestDocuments.FromBodyXml(InControl(ContentsWithoutLinks("_TocOld", headings)) + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(InControl(ContentsWithoutLinks("_TocNew", headings)) + P(Tail));
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        Assert.DoesNotContain("fieldCodeChanges", DocxDiff.GetEditScriptJson(original, revised), StringComparison.Ordinal);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "contents in their control rebuilt");
+    }
+
+    [Theory]
+    [InlineData("header")]
+    [InlineData("footnote")]
+    public void Compare_OnlyAFieldsCodeChangedInAnotherStory_TracksTheCodeInPlace(string story)
+    {
+        // #1971 in a header and in a footnote, whose paragraphs go through the same renderer and field pass.
+        WmlDocument Make(string paragraph) => story == "header"
+            ? IrTestDocuments.FromBodyAndHeaderXml(P("Body"), "<w:p>" + paragraph + "</w:p>")
+            : IrTestDocuments.FromBodyXmlWithFootnoteParagraph(Para(R("Body"), "<w:r><w:footnoteReference w:id=\"1\"/></w:r>"), paragraph);
+        var original = Make(R("As agreed in clause ") + Field("REF _RefTermination \\w \\h", "14"));
+        var revised = Make(R("As agreed in clause ") + Field("REF _RefExpiry \\w \\h", "14"));
+
+        var redline = DocxCompare.Compare(original, revised).DocumentByteArray;
+
+        Assert.Equal(StoryParagraphs(revised.DocumentByteArray, story), StoryParagraphs(DocxDiffOps.AcceptRevisions(redline), story));
+        Assert.Equal(StoryParagraphs(original.DocumentByteArray, story), StoryParagraphs(DocxDiffOps.RejectRevisions(redline), story));
+        AssertNoNewValidationErrors(new WmlDocument("redline.docx", redline), original, revised);
+        using var stream = new MemoryStream(redline);
+        using var document = WordprocessingDocument.Open(stream, false);
+        var main = document.MainDocumentPart!;
+        var root = story == "header" ? main.HeaderParts.Single().GetXDocument().Root! : main.FootnotesPart!.GetXDocument().Root!;
+        var paragraph = root.Descendants(W.p).Single(p => p.Descendants(W.delInstrText).Any());
+        Assert.DoesNotContain(paragraph.Descendants(), e => e.Name == W.delText);
+    }
+
+    [Fact]
+    public void Consolidate_ReviewerRetargetsAField_ReplacesTheParagraphWhole()
+    {
+        // A control for #1971: Consolidate keeps the whole-paragraph replacement for a field-code change.
+        var original = IrTestDocuments.FromBodyXml(Para(R("Payment falls due as clause "), Field("REF _RefDueDate \\w \\h", "7.2"), R(" provides.")) + P(Tail));
+        var revised = IrTestDocuments.FromBodyXml(Para(R("Payment falls due as clause "), Field("REF _RefNoticeDate \\w \\h", "7.2"), R(" provides.")) + P(Tail));
+
+        var redline = DocxCompare.Consolidate(original, [new DocxDiffReviewer { Document = revised, Author = "Reviewer" }]);
+
+        Assert.Contains(Body(redline.DocumentByteArray).Elements(W.p),
+            p => p.Element(W.pPr)?.Element(W.rPr)?.Elements().Any(e => e.Name == W.ins || e.Name == W.del) == true);
+        AssertFieldsSurviveRoundTrip(original, revised, redline, "consolidate");
     }
 }

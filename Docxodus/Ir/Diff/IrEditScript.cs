@@ -159,6 +159,10 @@ internal enum IrEditOpKind
 /// <item><see cref="RequiresWholeParagraphReplace"/>: a paired paragraph whose structural carrier
 /// differs or whose short complete-rewrite policy preserves whole sentences. Its token diff remains
 /// available for apply, consensus and diagnostics; renderers emit whole old/new paragraphs.</item>
+/// <item><see cref="FieldCodeChanges"/>: set only on a <see cref="IrEditOpKind.ModifyBlock"/> pairing two paragraphs
+/// whose shown text is equal token for token and whose only change is to their fields' code: an instruction changed,
+/// or a field added around text both show (issue #1971). The renderers draw it as one paragraph with the
+/// field's instruction or characters tracked, rather than whole old/new paragraphs.</item>
 /// </list>
 /// </remarks>
 internal sealed record IrEditOp(
@@ -176,7 +180,15 @@ internal sealed record IrEditOp(
     bool RequiresWholeParagraphReplace = false,
     IrNodeList<IrCrossParagraphCell>? CrossParagraphCells = null,
     int? RelocationGroupId = null,
-    IrNodeList<IrEditOp>? WrapperOps = null);
+    IrNodeList<IrEditOp>? WrapperOps = null,
+    IrNodeList<IrFieldCodeChange>? FieldCodeChanges = null);
+
+/// <summary>
+/// One field whose code changed in a paragraph drawn in place (<see cref="IrEditOp.FieldCodeChanges"/>): its
+/// instruction in the original (<paramref name="LeftInstruction"/>) and in the revision
+/// (<paramref name="RightInstruction"/>); the original's is null for a field only the revision has, around text both show.
+/// </summary>
+internal sealed record IrFieldCodeChange(string? LeftInstruction, string? RightInstruction);
 
 /// <summary>
 /// One output-paragraph "cell" of a <see cref="IrEditOpKind.CrossParagraphRunBlock"/> — the factoring of

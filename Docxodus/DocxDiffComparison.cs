@@ -136,7 +136,7 @@ public sealed class DocxDiffComparison
         _markupBuild = new(() =>
         {
             var (irLeft, irRight) = _ir.Value;
-            return IrEditScriptBuilder.Build(irLeft, irRight, _settings.ToIrDiffSettings(), alignment: _alignment.Value);
+            return IrEditScriptBuilder.Build(irLeft, irRight, IrSettings(), alignment: _alignment.Value);
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
         // The DATA script (CrossParagraphTokenDiff forced off, exactly as GetRevisions and GetEditScriptJson
@@ -160,7 +160,7 @@ public sealed class DocxDiffComparison
             if (!IrRelocationPairer.TouchesBody(paired))
                 return (FinalizeStories(paired, diff), null);
             var (data, markup) = IrRelocationPairer.ApplyToBoth(script, _markupBuild.Value, irLeft, irRight, diff);
-            return (FinalizeStories(data, diff), FinalizeStories(markup, _settings.ToIrDiffSettings()));
+            return (FinalizeStories(data, diff), FinalizeStories(markup, IrSettings()));
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
         _redline = new(BuildRedline, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -187,7 +187,7 @@ public sealed class DocxDiffComparison
                 return Array.Empty<DocxDiffRevision>();
             }
 
-            var diff = _settings.ToIrDiffSettings() with { CrossParagraphTokenDiff = false };
+            var diff = IrSettings() with { CrossParagraphTokenDiff = false };
             var (irLeft, irRight) = _ir.Value;
             return IrRevisionRenderer.Render(_scripts.Value.Data, irLeft, irRight, diff)
                 .Select(DocxDiffRevision.FromIr).ToList();
@@ -267,7 +267,7 @@ public sealed class DocxDiffComparison
         if (DocxCompare.HasIdenticalPackageBytes(left, right))
             return new WmlDocument(left);
 
-        var diff = s.ToIrDiffSettings();
+        var diff = IrSettings();
         var (irLeft, irRight) = _ir.Value;
         // Without a cross-paragraph run the markup build has no fused paragraph, so pairing it on its own is
         // exactly the joint pairing — and skips building the data script for a redline-only caller.
@@ -281,7 +281,12 @@ public sealed class DocxDiffComparison
         return IrMarkupRenderer.Render(script, left, right, diff, irLeft, irRight, _preservedSources.Value);
     }
 
-    private IrDiffSettings DataSettings() => _settings.ToIrDiffSettings() with { CrossParagraphTokenDiff = false };
+    /// <summary>The engine settings of this two-way comparison. It draws a paragraph whose only change is a field's
+    /// instruction, or a field added around text both documents show, in place (issue #1971); Consolidate and
+    /// the semantic diff, which build their scripts through the same builder, keep such a paragraph whole.</summary>
+    private IrDiffSettings IrSettings() => _settings.ToIrDiffSettings() with { DrawFieldCodeChangesInPlace = true };
+
+    private IrDiffSettings DataSettings() => IrSettings() with { CrossParagraphTokenDiff = false };
 
     private IrEditScript FinalizeStories(IrEditScript script, IrDiffSettings settings)
     {
