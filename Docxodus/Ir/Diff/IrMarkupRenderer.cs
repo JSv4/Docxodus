@@ -6972,11 +6972,17 @@ internal static partial class IrMarkupRenderer
         return null;
     }
 
+    internal static readonly XName FieldCodeChangeMark = XNamespace.Get("urn:docxodus:redline:field-code-change") + "tracked";
+
     internal static bool NormalizeFieldsInRoot(XElement root)
     {
         static bool IsBareRun(XElement r) => !r.Ancestors().Any(a => a.Name == W.ins || a.Name == W.del);
 
-        bool changed = false;
+        // Keep deliberate instruction edits even when the displayed result is unchanged.
+        var deliberate = root.Descendants().Where(e => e.Attribute(FieldCodeChangeMark) is not null).ToHashSet();
+        foreach (var wrapper in deliberate)
+            wrapper.Attribute(FieldCodeChangeMark)!.Remove();
+        bool changed = deliberate.Count > 0;
         foreach (var p in root.Descendants(W.p))
         {
             // A whole paired paragraph is already a complete w:del/w:ins carrier. Do not infer field context
@@ -7041,7 +7047,7 @@ internal static partial class IrMarkupRenderer
                 if (!toBare)
                     continue; // wholly deleted/inserted field: plumbing already toggles with it
                 foreach (var pr in plumbing)
-                    if (!IsBareRun(pr) && LiftRunBare(pr))
+                    if (!IsBareRun(pr) && !deliberate.Contains(pr.Parent!) && LiftRunBare(pr))
                         changed = true;
             }
         }
@@ -8096,6 +8102,17 @@ internal static partial class IrMarkupRenderer
             if (op.LeftAnchor != null) EmitWholeBlock(op.LeftAnchor, state.Left, state, sink, RevKind.Del, false);
             if (op.RightAnchor != null) EmitWholeBlock(op.RightAnchor, state.RightSource, state, sink, RevKind.Ins, true);
             return;
+        }
+
+        if (op.FieldCodeChanges is { } changes)
+        {
+            var entry = new XElement(rightPara);
+            if (IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
+            {
+                state.RegisterMediaReferences(entry);
+                sink.Add(StripUnids(entry));
+                return;
+            }
         }
 
         var leftRuns = new SourceRunModel(leftPara);

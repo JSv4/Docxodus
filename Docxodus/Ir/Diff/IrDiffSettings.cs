@@ -92,6 +92,9 @@ internal sealed record IrDiffSettings
     /// <summary>Keep the membership of a whole-replacement split until reviewer contributions have been resolved.</summary>
     internal bool KeepSplitContributions { get; init; }
 
+    /// <summary>Track changed instructions around unchanged field results.</summary>
+    internal bool DrawFieldCodeChangesInPlace { get; init; }
+
     /// <summary>
     /// DIFF-TIME setting. How formatting is compared at both the token level (the differ's
     /// FormatChanged post-pass) and the block level (the aligner's FormatOnly classification). Default

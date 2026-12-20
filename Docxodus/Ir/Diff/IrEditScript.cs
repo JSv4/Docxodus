@@ -159,6 +159,7 @@ internal enum IrEditOpKind
 /// <item><see cref="RequiresWholeParagraphReplace"/>: a paired paragraph whose structural carrier
 /// differs or whose short complete-rewrite policy preserves whole sentences. Its token diff remains
 /// available for apply, consensus and diagnostics; renderers emit whole old/new paragraphs.</item>
+/// <item><see cref="FieldCodeChanges"/> tracks changed instructions around unchanged text.</item>
 /// </list>
 /// </remarks>
 internal sealed record IrEditOp(
@@ -176,7 +177,11 @@ internal sealed record IrEditOp(
     bool RequiresWholeParagraphReplace = false,
     IrNodeList<IrCrossParagraphCell>? CrossParagraphCells = null,
     int? RelocationGroupId = null,
-    IrNodeList<IrEditOp>? WrapperOps = null);
+    IrNodeList<IrEditOp>? WrapperOps = null,
+    IrNodeList<IrFieldCodeChange>? FieldCodeChanges = null);
+
+/// <summary>A missing instruction means that side has no field.</summary>
+internal sealed record IrFieldCodeChange(string? LeftInstruction, string? RightInstruction);
 
 /// <summary>
 /// One output-paragraph "cell" of a <see cref="IrEditOpKind.CrossParagraphRunBlock"/> — the factoring of

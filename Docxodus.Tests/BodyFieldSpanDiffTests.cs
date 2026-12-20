@@ -1160,6 +1160,107 @@ public class BodyFieldSpanDiffTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void RebuiltContents_TrackOnlyTheDestinations(bool inControl, bool links)
+    {
+        WmlDocument Make(string prefix)
+        {
+            var entries = Contents(FieldEnd.LastEntry, ["Station", "Harbour", "Wharf"])[P("Contents").Length..]
+                .Replace("_Toc", prefix, StringComparison.Ordinal);
+            if (!links)
+            {
+                var body = XElement.Parse($"<w:body xmlns:w=\"{W.w}\">{entries}</w:body>");
+                foreach (var link in body.Descendants(W.hyperlink).ToList())
+                    link.ReplaceWith(link.Nodes());
+                entries = string.Concat(body.Elements().Select(p => p.ToString(SaveOptions.DisableFormatting)));
+            }
+            if (inControl)
+                entries = "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/></w:docPartObj></w:sdtPr>" +
+                    "<w:sdtContent>" + entries + "</w:sdtContent></w:sdt>";
+            return IrTestDocuments.FromBodyXml(P("Map") + entries + P(Tail));
+        }
+
+        var original = Make("_TocWest");
+        var revised = Make("_TocEast");
+        var result = DocxCompare.Compare(original, revised);
+        var body = Body(result.DocumentByteArray);
+        AssertStoredFieldsWhole(result);
+        AssertNoNewValidationErrors(result, original, revised);
+        Assert.Empty(body.Descendants(W.delText));
+        Assert.Empty(body.Descendants(W.ins).Descendants(W.t));
+        Assert.Equal(links ? 6 : 3, body.Descendants(W.delInstrText).Count());
+        var revisions = DocxDiff.GetRevisions(original, revised);
+        Assert.Equal(links ? 12 : 6, revisions.Count);
+        Assert.All(revisions, rev => Assert.True(rev.Text.StartsWith("HYPERLINK ", StringComparison.Ordinal) ||
+            rev.Text.StartsWith("PAGEREF ", StringComparison.Ordinal)));
+        Assert.Equal(inControl ? 1 : 0, body.Descendants(W.sdt).Count());
+        foreach (var (doc, prefix) in new[] { (RevisionProcessor.AcceptRevisions(result), "_TocEast"),
+                     (RevisionProcessor.RejectRevisions(result), "_TocWest") })
+        {
+            var view = Body(doc.DocumentByteArray);
+            var codes = view.Descendants(W.instrText).Select(t => t.Value.Trim()).ToArray();
+            var targets = new[] { "Station", "Harbour", "Wharf" }.Select(t => prefix + t).ToArray();
+            Assert.Equal(targets.Select(t => "PAGEREF " + t + " \\h"), codes.Where(c => c.StartsWith("PAGEREF ", StringComparison.Ordinal)));
+            if (links)
+                Assert.Equal(targets.Select(t => "#" + t), codes.Select(HyperlinkInstruction.Target).OfType<string>());
+            Assert.Equal("MapStation1Harbour1Wharf1" + Tail, string.Concat(view.Descendants(W.t).Select(t => t.Value)));
+        }
+    }
+
+    [Theory]
+    [InlineData("_TocEast", "Pier")]
+    [InlineData("_TocEast&quot; bad", "Harbour")]
+    public void RebuiltContents_KeepOtherEditsAndNeverEmbedAnUnsafeAnchor(string anchor, string label)
+    {
+        static WmlDocument Draft(string target, string title) => IrTestDocuments.FromBodyXml(
+            Entry(title, true, false).Replace("_Toc" + title, target, StringComparison.Ordinal) +
+            Entry("Station", false, true) + P(Tail));
+        var original = Draft("_TocWest", "Harbour");
+        var revised = Draft(anchor, label);
+        var result = DocxCompare.Compare(original, revised);
+        Assert.DoesNotContain(Body(result.DocumentByteArray).Descendants(W.instrText),
+            e => e.Value.Contains("HYPERLINK", StringComparison.Ordinal));
+        AssertFieldsSurviveRoundTrip(original, revised, result, label);
+    }
+
+    [Fact]
+    public void Consolidate_ThreeReviewersEditTheTitleAndFirstEntry_KeepOneContentsField()
+    {
+        static WmlDocument Draft(string title, string opening) => IrTestDocuments.FromBodyXml(
+            P(title) + Entry(opening, true, false) + Entry("Routes", false, true) + P(Tail));
+        var original = Draft("Timetable", "Introduction");
+        var reviewers = new[] { "Railway", "Ferry", "Bus" }.Select(name => new DocxDiffReviewer
+        {
+            Author = name, Document = Draft(name + " schedule", name + " connections"),
+        }).ToArray();
+        var result = DocxCompare.Consolidate(original, reviewers);
+        AssertStoredFieldsWhole(result);
+        Assert.Single(Body(DocxDiffOps.AcceptRevisions(result.DocumentByteArray))
+            .Descendants(W.instrText), t => t.Value.Contains("TOC ", StringComparison.Ordinal));
+        Assert.Equal(Paragraphs(original.DocumentByteArray), Paragraphs(DocxDiffOps.RejectRevisions(result.DocumentByteArray)));
+    }
+
+    [Fact]
+    public void Consolidate_ContentsInANote_KeepOneFieldEnd()
+    {
+        static WmlDocument Note(string last) => IrTestDocuments.FromBodyXmlWithFootnoteParagraph(
+            Para(R("Ports"), "<w:r><w:footnoteReference w:id=\"1\"/></w:r>"),
+            Entry("Harbour", true, false)[5..^6], Entry(last, false, true)[5..^6]);
+        var original = Note("Pier");
+        var revised = Note("Ferry terminal");
+        var result = DocxCompare.Consolidate(original, [new DocxDiffReviewer { Author = "A", Document = revised }]);
+        var stored = string.Join(" ", StoryParagraphs(result.DocumentByteArray, "footnote")).Split(' ');
+        Assert.Equal(stored.Count(s => s == "BEGIN"), stored.Count(s => s == "END"));
+        Assert.Equal(StoryParagraphs(original.DocumentByteArray, "footnote"),
+            StoryParagraphs(DocxDiffOps.RejectRevisions(result.DocumentByteArray), "footnote"));
+        Assert.Equal(StoryParagraphs(revised.DocumentByteArray, "footnote"),
+            StoryParagraphs(DocxDiffOps.AcceptRevisions(result.DocumentByteArray), "footnote"));
+    }
+
+    [Theory]
     [InlineData("ins")]
     [InlineData("del")]
     [InlineData("paragraph")]

@@ -676,7 +676,8 @@ internal static class PackageMerge
             if (document is null || GetIntAttribute(definition, W.abstractNumId) is not int id ||
                 GetIntAttribute(level, W.ilvl) is not int depth ||
                 (string?)level.Element(W.numFmt)?.Attribute(W.val) is not ("decimal" or "lowerLetter" or "upperLetter" or "lowerRoman" or "upperRoman") ||
-                (string?)fonts.Attribute(W.ascii) is not { } face ||
+                (string?)level.Element(W.lvlText)?.Attribute(W.val) is not { } label || label.Any(c => c > 127) ||
+                (string?)fonts.Attribute(W.ascii) is not { Length: > 0 } face ||
                 fonts.Attributes().Any(a => a.Name != W.ascii && (a.Name != W.hAnsi || a.Value != face)))
                 return false;
 
@@ -699,7 +700,7 @@ internal static class PackageMerge
         /// compares every source definition with every destination one without normalizing any of them twice. A copy
         /// adds definitions but never changes one already in place, so a remembered form stays right.
         /// </summary>
-        private static Func<XElement, XElement> AbstractNumComparisonForms(
+        internal static Func<XElement, XElement> AbstractNumComparisonForms(
             XDocument from, Ir.IrDocument? source, Ir.IrDocument? destination)
         {
             var forms = new Dictionary<XElement, XElement>(ReferenceEqualityComparer.Instance);
@@ -708,8 +709,7 @@ internal static class PackageMerge
                 : forms[abstractNum] = NormalizeAbstractNumForComparison(abstractNum, abstractNum.Document == from ? source : destination);
         }
 
-        /// <summary>Whether the instances <paramref name="numId"/> and <paramref name="otherNumId"/> of the numbering part
-        /// <paramref name="numbering"/> number alike: the same definition and the same level overrides (issue #1949).</summary>
+        /// <summary>The list definition and level overrides used when comparing reviewer changes.</summary>
         internal static string? ListKey(Ir.IrDocument document, int numId, int abstractId)
         {
             var numbering = document.Numbering.Source!;
