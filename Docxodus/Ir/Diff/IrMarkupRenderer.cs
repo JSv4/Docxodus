@@ -520,7 +520,8 @@ internal static partial class IrMarkupRenderer
                 var numIdMap = PackageMerge.CopyMissingNumberingFromOneDocToAnother(
                     wDocRight, wDoc, rightStream.GetPackage(), streamDoc.GetPackage(),
                     CollectAlignedNumIdPairs(script, state),
-                    CollectRightNumberingUsage(wDocRight.MainDocumentPart, rightImportedStyles));
+                    CollectRightNumberingUsage(wDocRight.MainDocumentPart, rightImportedStyles),
+                    source: irRight, destination: irLeft);
                 RebindRightNumberingReferences(main, numIdMap, state);
                 RebindRightImportedStyleNumberingReferences(
                     main.StyleDefinitionsPart, rightImportedStyles, numIdMap);
@@ -6975,11 +6976,17 @@ internal static partial class IrMarkupRenderer
         return null;
     }
 
+    internal static readonly XName FieldCodeChangeMark = XNamespace.Get("urn:docxodus:redline:field-code-change") + "tracked";
+
     internal static bool NormalizeFieldsInRoot(XElement root)
     {
         static bool IsBareRun(XElement r) => !r.Ancestors().Any(a => a.Name == W.ins || a.Name == W.del);
 
-        bool changed = false;
+        // Keep deliberate instruction edits even when the displayed result is unchanged.
+        var deliberate = root.Descendants().Where(e => e.Attribute(FieldCodeChangeMark) is not null).ToHashSet();
+        foreach (var wrapper in deliberate)
+            wrapper.Attribute(FieldCodeChangeMark)!.Remove();
+        bool changed = deliberate.Count > 0;
         foreach (var p in root.Descendants(W.p))
         {
             // A whole paired paragraph is already a complete w:del/w:ins carrier. Do not infer field context
@@ -7044,7 +7051,7 @@ internal static partial class IrMarkupRenderer
                 if (!toBare)
                     continue; // wholly deleted/inserted field: plumbing already toggles with it
                 foreach (var pr in plumbing)
-                    if (!IsBareRun(pr) && LiftRunBare(pr))
+                    if (!IsBareRun(pr) && !deliberate.Contains(pr.Parent!) && LiftRunBare(pr))
                         changed = true;
             }
         }
@@ -8101,14 +8108,6 @@ internal static partial class IrMarkupRenderer
             return;
         }
 
-        var leftRuns = new SourceRunModel(leftPara);
-        var rightRuns = new SourceRunModel(rightPara);
-
-        // Resolve token char spans: a token op's left span is [left[LeftStart].StartChar, left[LeftEnd-1].EndChar)
-        // and likewise right. We resolve via the tokenizers so char coordinates match the diff's exactly.
-        var leftTokens = ParagraphRenderTokens(op.LeftAnchor, state.Left, state.Settings);
-        var rightTokens = ParagraphRenderTokens(op.RightAnchor, state.RightSource, state.Settings);
-
         // The new paragraph: clone the RIGHT paragraph's pPr (accepted-state paragraph properties) and rebuild
         // its run-level content from the spans.
         var newPara = new XElement(W.p);
@@ -8121,6 +8120,26 @@ internal static partial class IrMarkupRenderer
         }
         ApplyBlockFormatChanges(newPara, leftPara, rightPara, state);
         StampResolvedNumberingChange(newPara, op.LeftAnchor, op.RightAnchor, state);
+
+        if (op.FieldCodeChanges is { } changes)
+        {
+            var entry = new XElement(rightPara);
+            if (IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
+            {
+                newPara.Add(StripUnids(entry).Elements().Where(e => e.Name != W.pPr));
+                state.RegisterMediaReferences(newPara);
+                sink.Add(newPara);
+                return;
+            }
+        }
+
+        var leftRuns = new SourceRunModel(leftPara);
+        var rightRuns = new SourceRunModel(rightPara);
+
+        // Resolve token char spans: a token op's left span is [left[LeftStart].StartChar, left[LeftEnd-1].EndChar)
+        // and likewise right. We resolve via the tokenizers so char coordinates match the diff's exactly.
+        var leftTokens = ParagraphRenderTokens(op.LeftAnchor, state.Left, state.Settings);
+        var rightTokens = ParagraphRenderTokens(op.RightAnchor, state.RightSource, state.Settings);
 
         newPara.Add(BuildTokenOpContent(tokenDiff, leftTokens, rightTokens, leftRuns, rightRuns, state,
             syncSourceBoundaries: true));

@@ -228,14 +228,14 @@ internal static class IrCompositeMarkupRenderer
                         ? IrMarkupRenderer.CollectAlignedNumIdPairs(baseIr, reviewerIrs[r], comparison.Operations,
                             comparison.NoteOps?.Select(note => (IEnumerable<IrEditOp>)note.Ops) ?? [])
                         : null;
-                    var ownLists = OwnLists(main, state.ParagraphSources, r, aligned, baseIr.Numbering,
+                    var ownLists = OwnLists(main, state.ParagraphSources, r, aligned, baseIr, reviewerIrs[r],
                         wDocRev.MainDocumentPart?.NumberingDefinitionsPart?.GetXDocument());
                     foreach (var element in importedIds)
                         if (int.TryParse((string?)element.Attribute(W.val), out var id) && id > 0 && !baseIr.Numbering.Nums.ContainsKey(id))
                             ownLists.Add(id);
                     var numIdMap = PackageMerge.CopyMissingNumberingFromOneDocToAnother(
                         wDocRev, wDoc, revStream.GetPackage(), streamDoc.GetPackage(), reservedNumIds: reservedNumIds,
-                        ownFromNumIds: ownLists);
+                        ownFromNumIds: ownLists, source: reviewerIrs[r], destination: baseIr);
                     styleIdRemap.ApplyToChildrenAddedSince(main.NumberingDefinitionsPart, numberingBeforeCopy);
                     var ownMap = numIdMap.Where(m => ownLists.Contains(m.Key)).ToDictionary(m => m.Key, m => m.Value);
                     var copies = new Dictionary<int, int>();
@@ -323,24 +323,25 @@ internal static class IrCompositeMarkupRenderer
     /// <summary>
     /// The lists of reviewer <paramref name="reviewer"/>'s own (issue #1955): the numIds the paragraphs taken from its
     /// document name (<paramref name="sources"/>) that are not one of the base's lists. Each copy starts as the base, so
-    /// an id the base defines (<paramref name="baseNumbering"/>) names the base's list in every copy, and a change a
+    /// an id the base defines (<paramref name="baseIr"/>) names the base's list in every copy, and a change a
     /// reviewer makes to such a list is decided with the base's lists. An id past them names a list only in its own copy,
     /// so Word numbers the next list each copy adds alike, and two reviewers' new lists can both be 2; it is the base's
     /// only when the reviewer's comparison aligns a paragraph on it with a base paragraph whose list numbers alike, as
     /// Compare's copy reads one list across two documents.
     /// </summary>
     private static HashSet<int> OwnLists(MainDocumentPart main, Dictionary<XElement, int> sources, int reviewer,
-        IReadOnlyCollection<(int FromNumId, int ToNumId)>? aligned, IrNumberingRegistry baseNumbering, XDocument? reviewerNumbering)
+        IReadOnlyCollection<(int FromNumId, int ToNumId)>? aligned, IrDocument baseIr, IrDocument reviewerIr, XDocument? reviewerNumbering)
     {
         var own = new HashSet<int>();
         if (aligned is null || reviewerNumbering is null)
             return own;
         // With no numbering part yet, the base has no lists, and every list the reviewer's paragraphs name is its own.
         var numbering = main.NumberingDefinitionsPart?.GetXDocument();
+        var definitionsMatch = PackageMerge.CompareDefinitions(reviewerNumbering, reviewerIr, baseIr);
         foreach (var id in Stories(main).SelectMany(part => part.GetXDocument().Descendants(W.p))
                      .Where(p => sources.TryGetValue(p, out var source) && source == reviewer).Select(LiveNumId).OfType<int>().Distinct())
-            if (!baseNumbering.Nums.ContainsKey(id) && !aligned.Any(pair => pair.FromNumId == id &&
-                    numbering is not null && PackageMerge.NumberAlike(reviewerNumbering, id, numbering, pair.ToNumId)))
+            if (!baseIr.Numbering.Nums.ContainsKey(id) && !aligned.Any(pair => pair.FromNumId == id &&
+                    numbering is not null && PackageMerge.NumberAlike(reviewerNumbering, id, numbering, pair.ToNumId, definitionsMatch)))
                 own.Add(id);
         return own;
     }

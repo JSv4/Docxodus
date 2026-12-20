@@ -122,7 +122,8 @@ internal static class PackageMerge
         internal static Dictionary<int, int> CopyMissingNumberingFromOneDocToAnother(WordprocessingDocument wDocFrom, WordprocessingDocument wDocTo,
             Package fromPackage, Package toPackage,
             IReadOnlyCollection<(int FromNumId, int ToNumId)>? alignedNumIdPairs = null,
-            IReadOnlySet<int>? usedFromNumIds = null, IReadOnlySet<int>? reservedNumIds = null, IReadOnlySet<int>? ownFromNumIds = null)
+            IReadOnlySet<int>? usedFromNumIds = null, IReadOnlySet<int>? reservedNumIds = null, IReadOnlySet<int>? ownFromNumIds = null,
+            Ir.IrDocument? source = null, Ir.IrDocument? destination = null)
         {
             var numIdMap = new Dictionary<int, int>();
             var fromNumberingPart = wDocFrom.MainDocumentPart!.NumberingDefinitionsPart;
@@ -152,10 +153,11 @@ internal static class PackageMerge
             var fromNumberingXDoc = fromNumberingPart.GetXDocument();
             var import = new NumberingChildImport(fromNumberingPart, toNumberingPart, fromPackage, toPackage);
 
+            var definitionsMatch = CompareDefinitions(fromNumberingXDoc, source, destination);
             if (alignedNumIdPairs != null)
             {
                 var identityNumIdMap = CopyNumberingPreservingListIdentity(
-                    fromNumberingXDoc, toNumberingXDoc, import, alignedNumIdPairs, usedFromNumIds);
+                    fromNumberingXDoc, toNumberingXDoc, import, alignedNumIdPairs, usedFromNumIds, definitionsMatch);
                 toNumberingPart.PutXDocument(toNumberingXDoc);
                 return identityNumIdMap;
             }
@@ -165,7 +167,6 @@ internal static class PackageMerge
 
             // Dictionary to track abstractNumId remapping (source ID -> destination ID)
             var abstractNumIdMap = new Dictionary<int, int>();
-            var normalized = AbstractNumComparisonForms();
 
             // The definitions only the source's own lists use are copied with those lists, below.
             bool IsOwn(XElement num) => ownFromNumIds?.Contains(GetIntAttribute(num, W.numId) ?? -1) == true;
@@ -200,12 +201,10 @@ internal static class PackageMerge
                 if (fromAbstractNumId == null || ownDefinitions.Contains(fromAbstractNumId))
                     continue; // Skip malformed elements, and the definitions of the source's own lists
 
-                var normalizedFrom = normalized(abstractNum);
-
                 // First, check if ANY existing abstractNum has matching content (regardless of ID)
                 var matchingByContent = toNumberingXDoc.Root!
                     .Elements(W.abstractNum)
-                    .FirstOrDefault(e => XNode.DeepEquals(normalized(e), normalizedFrom));
+                    .FirstOrDefault(e => definitionsMatch(e, abstractNum));
 
                 if (matchingByContent != null)
                 {
@@ -283,7 +282,7 @@ internal static class PackageMerge
                         .FirstOrDefault(e => GetIntAttribute(e, W.abstractNumId) == fromAbstractNumIdRef);
                     bool sameDefinition = existingAbstractNumIdRef == mappedAbstractNumId ||
                         existingDefinition is not null && sourceDefinition is not null &&
-                        XNode.DeepEquals(normalized(existingDefinition), normalized(sourceDefinition));
+                        definitionsMatch(existingDefinition, sourceDefinition);
                     if (sameDefinition &&
                         XNode.DeepEquals(NormalizeNumOverridesForComparison(existingNum), NormalizeNumOverridesForComparison(num)))
                     {
@@ -356,7 +355,7 @@ internal static class PackageMerge
         private static Dictionary<int, int> CopyNumberingPreservingListIdentity(
             XDocument fromNumberingXDoc, XDocument toNumberingXDoc, NumberingChildImport import,
             IReadOnlyCollection<(int FromNumId, int ToNumId)> alignedNumIdPairs,
-            IReadOnlySet<int>? usedFromNumIds)
+            IReadOnlySet<int>? usedFromNumIds, Func<XElement, XElement, bool> definitionsMatch)
         {
             var numIdMap = new Dictionary<int, int>();
 
@@ -377,7 +376,6 @@ internal static class PackageMerge
             // instance must never land on a content-matched destination abstract.
             var forkedAbstractIds = new Dictionary<int, int>();
             var dedupedAbstractIds = new Dictionary<int, int>();
-            var normalized = AbstractNumComparisonForms();
 
             int ResolveTargetAbstractId(XElement fromAbstract, int fromAbstractId, bool allowContentDedup)
             {
@@ -387,10 +385,9 @@ internal static class PackageMerge
 
                 if (allowContentDedup)
                 {
-                    var normalizedFrom = normalized(fromAbstract);
                     var matchingByContent = toNumberingXDoc.Root!
                         .Elements(W.abstractNum)
-                        .FirstOrDefault(e => XNode.DeepEquals(normalized(e), normalizedFrom));
+                        .FirstOrDefault(e => definitionsMatch(e, fromAbstract));
                     var matchingId = matchingByContent == null
                         ? null
                         : GetIntAttribute(matchingByContent, W.abstractNumId);
@@ -417,7 +414,7 @@ internal static class PackageMerge
             {
                 if (GetIntAttribute(FindNum(fromNumberingXDoc, source)?.Element(W.abstractNumId), W.val) is int sourceId &&
                     GetIntAttribute(FindNum(toNumberingXDoc, target)?.Element(W.abstractNumId), W.val) is int targetId &&
-                    NumberAlike(fromNumberingXDoc, source, toNumberingXDoc, target))
+                    NumberAlike(fromNumberingXDoc, source, toNumberingXDoc, target, definitionsMatch))
                     continued.TryAdd(sourceId, targetId);
             }
 
@@ -432,7 +429,6 @@ internal static class PackageMerge
                 if (fromAbstract == null)
                     continue; // Dangling source reference — nothing to import (the caller's repair pass owns refs)
 
-                var normalizedFrom = normalized(fromAbstract);
                 var normalizedOverrides = NormalizeNumOverridesForComparison(num);
 
                 // Identity test: this source instance is "the same list" as a destination instance
@@ -456,7 +452,7 @@ internal static class PackageMerge
                         continue;
                     var candidateAbstract = FindAbstract(toNumberingXDoc, candidateAbstractRef.Value);
                     if (candidateAbstract != null &&
-                        XNode.DeepEquals(normalized(candidateAbstract), normalizedFrom) &&
+                        definitionsMatch(candidateAbstract, fromAbstract) &&
                         XNode.DeepEquals(NormalizeNumOverridesForComparison(candidateNum), normalizedOverrides))
                     {
                         sameListNumId = candidateId;
@@ -612,7 +608,7 @@ internal static class PackageMerge
         /// is written, so a re-indented or re-serialized numbering part defines the same lists
         /// (issues #1939, #1941).
         /// </summary>
-        private static XElement NormalizeAbstractNumForComparison(XElement abstractNum)
+        private static XElement NormalizeAbstractNumForComparison(XElement abstractNum, Ir.IrDocument? document = null)
         {
             var normalized = new XElement(abstractNum);
             Ir.IrHasher.NormalizeForComparison(normalized);
@@ -650,6 +646,7 @@ internal static class PackageMerge
                     start.Remove();
                     Ir.IrHasher.NormalizeForComparison(indent);
                 }
+                NormalizeNumberFont(document, abstractNum, level);
                 level.Attribute(W.tentative)?.Remove();
                 level.Attribute(W.tplc)?.Remove();
                 if ((string?)level.Element(W.lvlJc)?.Attribute(W.val) is "left" or "start")
@@ -660,29 +657,80 @@ internal static class PackageMerge
             return normalized;
         }
 
-        /// <summary>
-        /// <see cref="NormalizeAbstractNumForComparison"/> remembered for each definition it is asked for, so one copy
-        /// compares every source definition with every destination one without normalizing any of them twice. A copy
-        /// adds definitions but never changes one already in place, so a remembered form stays right.
-        /// </summary>
-        private static Func<XElement, XElement> AbstractNumComparisonForms()
+        // Compare Latin number labels by the face they use. A level with mixed inherited
+        // fonts must stay distinct from one that forces the same face on every item.
+        private static void NormalizeNumberFont(Ir.IrDocument? document, XElement definition, XElement level)
         {
-            var forms = new Dictionary<XElement, XElement>(ReferenceEqualityComparer.Instance);
-            return abstractNum => forms.TryGetValue(abstractNum, out var form)
-                ? form
-                : forms[abstractNum] = NormalizeAbstractNumForComparison(abstractNum);
+            if (document is null || GetIntAttribute(definition, W.abstractNumId) is not int id ||
+                GetIntAttribute(level, W.ilvl) is not int depth ||
+                (string?)level.Element(W.numFmt)?.Attribute(W.val) is not ("decimal" or "lowerLetter" or "upperLetter" or "lowerRoman" or "upperRoman") ||
+                (string?)level.Element(W.lvlText)?.Attribute(W.val) is not { } label || label.Any(c => c > 127))
+                return;
+
+            var run = level.Element(W.rPr);
+            var fonts = run?.Element(W.rFonts);
+            if (fonts?.HasAttributes == true)
+            {
+                if (fonts.Attribute(W.ascii) is { } face && fonts.Attribute(W.hAnsi)?.Value == face.Value)
+                    fonts.Attribute(W.hAnsi)!.Remove();
+                return;
+            }
+            var inherited = NumberFonts.GetValue(document, InheritedNumberFonts).GetValueOrDefault((id, depth));
+            if (inherited is null)
+                return;
+            if (run is null)
+                level.Add(run = new XElement(W.rPr));
+            if (fonts is null)
+                run.AddFirst(fonts = new XElement(W.rFonts));
+            fonts.SetAttributeValue(W.ascii, inherited);
         }
 
-        /// <summary>Whether the instances <paramref name="numId"/> and <paramref name="otherNumId"/> of the numbering part
-        /// <paramref name="numbering"/> number alike: the same definition and the same level overrides (issue #1949).</summary>
-        internal static string? ListKey(XDocument numbering, int numId, int abstractId)
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Ir.IrDocument,
+            Dictionary<(int Id, int Depth), string?>> NumberFonts = new();
+
+        private static Dictionary<(int Id, int Depth), string?> InheritedNumberFonts(Ir.IrDocument document)
         {
+            var formats = new Ir.IrEffectiveFormats(document);
+            var faces = new Dictionary<(int, int), string?>();
+            foreach (var block in document.AnchorIndex.Values)
+            {
+                if (block is not Ir.IrParagraph { List: { AbstractNumId: { } id } list } item)
+                    continue;
+                var key = (id, list.Ilvl);
+                var mark = item.Source.Element?.Element(W.pPr)?.Element(W.rPr);
+                var face = formats.ResolveRun(item, Ir.IrReader.MapRunFormat(mark)).FontAscii;
+                faces[key] = faces.TryGetValue(key, out var other) && face != other ? null : face;
+            }
+            return faces;
+        }
+
+        // Equal definitions still match if a new item inherits a different face.
+        // Resolve fonts only to compare a written face with an inherited one.
+        internal static Func<XElement, XElement, bool> CompareDefinitions(
+            XDocument from, Ir.IrDocument? source, Ir.IrDocument? destination)
+        {
+            var forms = new Dictionary<(XElement, bool), XElement>();
+            XElement Form(XElement definition, bool resolve)
+            {
+                if (forms.TryGetValue((definition, resolve), out var form))
+                    return form;
+                var document = definition.Document == from ? source : destination;
+                return forms[(definition, resolve)] = NormalizeAbstractNumForComparison(definition, resolve ? document : null);
+            }
+            return (a, b) => XNode.DeepEquals(Form(a, false), Form(b, false)) ||
+                XNode.DeepEquals(Form(a, true), Form(b, true));
+        }
+
+        /// <summary>The list definition and level overrides used when comparing reviewer changes.</summary>
+        internal static string? ListKey(Ir.IrDocument document, int numId, int abstractId, bool resolveFonts)
+        {
+            var numbering = document.Numbering.Source!;
             var num = numbering.Root?.Elements(W.num).FirstOrDefault(n => GetIntAttribute(n, W.numId) == numId);
             var definition = numbering.Root?.Elements(W.abstractNum).FirstOrDefault(n => GetIntAttribute(n, W.abstractNumId) == abstractId);
             if (num is null || definition is null)
                 return null;
             return Ir.IrHasher.CanonicalHash(new XElement(W.numbering,
-                NormalizeAbstractNumForComparison(definition), NormalizeNumOverridesForComparison(num))).ToString();
+                NormalizeAbstractNumForComparison(definition, resolveFonts ? document : null), NormalizeNumOverridesForComparison(num))).ToString();
         }
 
         internal static bool NumberAlike(XDocument numbering, int numId, int otherNumId) =>
@@ -691,14 +739,16 @@ internal static class PackageMerge
         /// <summary>Whether the instance <paramref name="numId"/> of the numbering part <paramref name="numbering"/> and
         /// the instance <paramref name="otherNumId"/> of <paramref name="otherNumbering"/> number alike: definitions
         /// alike and the same level overrides, as a list of one document reads in another (issue #1955).</summary>
-        internal static bool NumberAlike(XDocument numbering, int numId, XDocument otherNumbering, int otherNumId)
+        internal static bool NumberAlike(XDocument numbering, int numId, XDocument otherNumbering, int otherNumId,
+            Func<XElement, XElement, bool>? definitionsMatch = null)
         {
+            definitionsMatch ??= (a, b) => XNode.DeepEquals(NormalizeAbstractNumForComparison(a), NormalizeAbstractNumForComparison(b));
             static XElement? Num(XDocument part, int id) => part.Root?.Elements(W.num).FirstOrDefault(e => GetIntAttribute(e, W.numId) == id);
             static XElement? Definition(XDocument part, XElement num) => part.Root!.Elements(W.abstractNum).FirstOrDefault(e =>
                 GetIntAttribute(e, W.abstractNumId) == GetIntAttribute(num.Element(W.abstractNumId), W.val));
             return Num(numbering, numId) is { } a && Num(otherNumbering, otherNumId) is { } b &&
                 Definition(numbering, a) is { } definitionA && Definition(otherNumbering, b) is { } definitionB &&
-                XNode.DeepEquals(NormalizeAbstractNumForComparison(definitionA), NormalizeAbstractNumForComparison(definitionB)) &&
+                definitionsMatch(definitionA, definitionB) &&
                 XNode.DeepEquals(NormalizeNumOverridesForComparison(a), NormalizeNumOverridesForComparison(b));
         }
 

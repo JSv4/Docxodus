@@ -1982,6 +1982,12 @@ internal static class IrEditScriptBuilder
         if (storyFinalPair && !nest && PlainTextPair(lp, rp))
             tokenDiff = ApplyStoryFinalWeakPairFlush(tokenDiff, diffLeft, diffRight);
 
+        if (!nest && settings.DrawFieldCodeChangesInPlace && !settings.PreserveInputRevisions &&
+            lp.FieldEnvelopeDigest != default && lp.Source.Element is { } left && rp.Source.Element is { } right &&
+            IrPageReference.Changes(left, right) is { } changes)
+            return new IrEditOp(IrEditOpKind.ModifyBlock, lp.Anchor.ToString(), rp.Anchor.ToString(),
+                tokenDiff, null, null, FieldCodeChanges: changes);
+
         return new IrEditOp(IrEditOpKind.ModifyBlock,
             lp.Anchor.ToString(), rp.Anchor.ToString(),
             tokenDiff, null, null, null,

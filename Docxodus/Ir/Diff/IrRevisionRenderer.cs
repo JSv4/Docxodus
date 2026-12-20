@@ -704,6 +704,22 @@ internal static class IrRevisionRenderer
             EmitParagraphScopeFormatChanged(op, ctx, sink);
             EmitInlineSectionFormatChanged(op, ctx, sink);
 
+            if (op.FieldCodeChanges is { } changes)
+            {
+                // A new link target also changes the match key of every word in the link.
+                // Report the instruction once and leave the displayed words alone.
+                foreach (var change in changes)
+                {
+                    if (change.LeftInstruction is { } oldCode)
+                        sink.Add(new IrRevision(IrRevisionType.Deleted, oldCode.Trim(), ctx.Author, ctx.Date,
+                            LeftAnchor: op.LeftAnchor, RightAnchor: op.RightAnchor));
+                    if (change.RightInstruction is { } newCode)
+                        sink.Add(new IrRevision(IrRevisionType.Inserted, newCode.Trim(), ctx.Author, ctx.Date,
+                            LeftAnchor: op.LeftAnchor, RightAnchor: op.RightAnchor));
+                }
+                return;
+            }
+
             var leftTokens = ParagraphTokens(op.LeftAnchor, ctx.Left, ctx.Settings);
             var rightTokens = ParagraphTokens(op.RightAnchor, ctx.Right, ctx.Settings);
             RenderTokenOps(tokenDiff, leftTokens, rightTokens, op.LeftAnchor, op.RightAnchor, ctx, sink);

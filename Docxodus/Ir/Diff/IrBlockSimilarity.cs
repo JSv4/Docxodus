@@ -624,6 +624,18 @@ internal sealed class IrBlockSimilarity
                     ContentWordTexts.Add(token.Text);
         }
 
+        // Regenerating the contents gives every heading a new bookmark. Pair the
+        // entries by what they show. The token diff still compares the actual targets.
+        private static string PairingKey(IrDiffToken token, IrParagraph paragraph, IrDiffSettings settings)
+        {
+            var key = token.MatchKey;
+            if (!settings.DrawFieldCodeChangesInPlace || settings.PreserveInputRevisions || paragraph.FieldEnvelopeDigest == default)
+                return key;
+            const string bookmark = "\u0001lnk:#_Toc";
+            int target = key.IndexOf(bookmark, System.StringComparison.Ordinal);
+            return target < 0 ? key : key[..(target + bookmark.Length)];
+        }
+
         public static MatchKeyBag Build(IrParagraph paragraph, IrDiffSettings settings)
         {
             var tokens = IrDiffTokenizer.Tokenize(paragraph, settings);
@@ -637,21 +649,22 @@ internal sealed class IrBlockSimilarity
             int wordCount = 0, pairingWordCount = 0, junctionWordCount = 0;
             foreach (var t in tokens)
             {
-                counts[t.MatchKey] = counts.TryGetValue(t.MatchKey, out int c) ? c + 1 : 1;
+                string key = PairingKey(t, paragraph, settings);
+                counts[key] = counts.TryGetValue(key, out int c) ? c + 1 : 1;
                 if (t.Kind is not (IrDiffTokenKind.Separator or IrDiffTokenKind.Textbox))
-                    contentCounts[t.MatchKey] = contentCounts.TryGetValue(t.MatchKey, out int k) ? k + 1 : 1;
+                    contentCounts[key] = contentCounts.TryGetValue(key, out int k) ? k + 1 : 1;
                 if (t.Kind == IrDiffTokenKind.Word)
                 {
-                    wordCounts[t.MatchKey] = wordCounts.TryGetValue(t.MatchKey, out int w) ? w + 1 : 1;
+                    wordCounts[key] = wordCounts.TryGetValue(key, out int w) ? w + 1 : 1;
                     wordCount++;
                     if (ContainsLetter(t.Text))
                     {
-                        pairingWordCounts[t.MatchKey] = pairingWordCounts.TryGetValue(t.MatchKey, out int p) ? p + 1 : 1;
+                        pairingWordCounts[key] = pairingWordCounts.TryGetValue(key, out int p) ? p + 1 : 1;
                         pairingWordCount++;
                     }
                     if (ContainsLetter(t.Text) || IsCalendarYear(t.Text))
                     {
-                        junctionWordCounts[t.MatchKey] = junctionWordCounts.TryGetValue(t.MatchKey, out int j) ? j + 1 : 1;
+                        junctionWordCounts[key] = junctionWordCounts.TryGetValue(key, out int j) ? j + 1 : 1;
                         junctionWordCount++;
                     }
                     if (IsCalendarYear(t.Text))
@@ -748,7 +761,8 @@ internal sealed class IrBlockSimilarity
                     case IrParagraph p:
                         foreach (var t in IrDiffTokenizer.Tokenize(p, settings))
                         {
-                            counts[t.MatchKey] = counts.TryGetValue(t.MatchKey, out int c) ? c + 1 : 1;
+                            string key = PairingKey(t, p, settings);
+                            counts[key] = counts.TryGetValue(key, out int c) ? c + 1 : 1;
                             total++;
                             if (t.Kind == IrDiffTokenKind.Word)
                                 wordCount++;

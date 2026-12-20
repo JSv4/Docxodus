@@ -3016,7 +3016,8 @@ internal static class IrCompositeMerger
                 continue;
             var changes = new List<(int Reviewer, string Key)>();
             for (int i = 0; i < reviewers.Count; i++)
-                if (used[i].ContainsKey(id) && DefinitionKey(reviewers[i].Ir, id) is { } other && other != key)
+                if (used[i].ContainsKey(id) && DefinitionKey(reviewers[i].Ir, id) is { } other && other != key &&
+                    DefinitionKey(original, id, false) != DefinitionKey(reviewers[i].Ir, id, false))
                     changes.Add((i, other));
             if (changes.Count == 0)
                 continue;
@@ -3070,14 +3071,14 @@ internal static class IrCompositeMerger
             numbering.Nums.ContainsKey(styleNumId) ? styleNumId : id;
     }
 
-    private static string? DefinitionKey(IrDocument document, int id)
+    private static string? DefinitionKey(IrDocument document, int id, bool resolveFonts = true)
     {
         var numbering = document.Numbering;
         int source = DefinitionList(document, id);
         if (numbering.Source is null || !numbering.Nums.TryGetValue(source, out var num))
             return null;
-        var key = PackageMerge.ListKey(numbering.Source, id, num.AbstractNumId);
-        return source == id ? key : key + PackageMerge.ListKey(numbering.Source, source, num.AbstractNumId);
+        var key = PackageMerge.ListKey(document, id, num.AbstractNumId, resolveFonts);
+        return source == id ? key : key + PackageMerge.ListKey(document, source, num.AbstractNumId, resolveFonts);
     }
 
     private static (int ShellReviewer, string? ShellAnchor) ComposeCellShell(

@@ -1197,6 +1197,100 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
     }
 
+    [Theory]
+    [InlineData("Georgia", false)]
+    [InlineData("Consolas", true)]
+    public void ExplicitNumberFontChangesOnlyWhenItDiffersFromTheInheritedFont(string face, bool changed)
+    {
+        static WmlDocument Items(string? face) => Ir.IrTestDocuments.FromParts(
+            ListItem("West", 1) + ListItem("East", 1),
+            """<w:style w:type="paragraph" w:styleId="Body" w:default="1"><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/></w:rPr></w:style>""",
+            ListDefinition(0, "decimal").Replace("</w:lvl>", face == null ? "</w:lvl>" :
+                $"<w:rPr><w:rFonts w:ascii=\"{face}\" w:hAnsi=\"{face}\"/></w:rPr></w:lvl>") +
+            """<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>""");
+
+        var original = Items(null);
+        var saved = Items(face);
+        foreach (var (left, right) in new[] { (original, saved), (saved, original) })
+            Assert.Equal(changed ? 2 : 0, OpenParts(DocxDiff.Compare(left, right)).Main.Descendants(W + "pPrChange").Count());
+
+        var reviewers = new[]
+        {
+            new DocxDiffReviewer { Author = "Typesetter", Document = saved },
+            new DocxDiffReviewer { Author = "Editor", Document = WithListRestartedAtFive(original) },
+        };
+        Assert.Equal(changed ? 1 : 0, DocxDiff.GetConflicts(original, reviewers).Count);
+        var result = DocxDiff.Consolidate(original, reviewers);
+        Assert.Equal(Labels(changed ? original : reviewers[1].Document), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void ReusingAListPreservesTheNewItemsInheritedNumberFont(bool consolidate, bool fixedFont)
+    {
+        const string styles = """
+            <w:style w:type="paragraph" w:styleId="Body" w:default="1"><w:rPr><w:rFonts w:ascii="Georgia"/></w:rPr></w:style>
+            <w:style w:type="paragraph" w:styleId="Code"><w:rPr><w:rFonts w:ascii="Consolas"/></w:rPr></w:style>
+            """;
+        const string instance = """<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>""";
+        var definition = ListDefinition(0, "decimal");
+        var body = ListItem("West", 1) + ListItem("East", 1);
+        var before = fixedFont ? definition.Replace("</w:lvl>", "<w:rPr><w:rFonts w:ascii=\"Georgia\"/></w:rPr></w:lvl>") : definition;
+        var original = Ir.IrTestDocuments.FromParts(body, styles, before + instance);
+        var revised = Ir.IrTestDocuments.FromParts(body + ListItem("South", 1)
+            .Replace("<w:pPr>", "<w:pPr><w:pStyle w:val=\"Code\"/>"), styles, definition + instance);
+
+        var result = consolidate ? DocxDiff.Consolidate(original, [new DocxDiffReviewer { Author = "A", Document = revised }])
+            : DocxDiff.Compare(original, revised);
+        static string? Font(WmlDocument doc)
+        {
+            var numbering = OpenParts(doc).Numbering.Root!;
+            var id = NumIds(doc).Last();
+            var list = numbering.Elements(W + "num").Single(n => (string?)n.Attribute(W + "numId") == id);
+            var key = (string?)list.Element(W + "abstractNumId")?.Attribute(W + "val");
+            var definition = numbering.Elements(W + "abstractNum").Single(a => (string?)a.Attribute(W + "abstractNumId") == key);
+            return (string?)definition.Descendants(W + "rFonts").SingleOrDefault()?.Attribute(W + "ascii");
+        }
+        Assert.Null(Font(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(fixedFont ? "Georgia" : null, Font(RevisionProcessor.RejectRevisions(result)));
+        if (!fixedFont)
+            Assert.Empty(OpenParts(result).Main.Descendants(W + "pPrChange"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RetargetedPageReferenceKeepsANewDefaultStyleOrShiftedListNumber(bool numbered)
+    {
+        WmlDocument Draft(bool revised)
+        {
+            string style = revised && !numbered ? "After" : "Before";
+            string text = "<w:r><w:t>See the departure table on page </w:t></w:r>" +
+                "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" +
+                $"<w:r><w:instrText> PAGEREF {(revised ? "_East" : "_West")} </w:instrText></w:r>" +
+                "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>3</w:t></w:r>" +
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+            string paragraph = numbered ? ListItem("", 1).Replace("<w:r><w:t></w:t></w:r>", text) : "<w:p>" + text + "</w:p>";
+            return Ir.IrTestDocuments.FromParts((numbered && revised ? ListItem("Opening times", 1) : "") + paragraph,
+                $"<w:style w:type=\"paragraph\" w:styleId=\"{style}\" w:default=\"1\"><w:name w:val=\"{style}\"/></w:style>",
+                ListDefinition(0, "decimal") + """<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>""");
+        }
+
+        var result = DocxDiff.Compare(Draft(false), Draft(true));
+        var entry = OpenParts(result).Main.Descendants(W + "delInstrText").Single().Ancestors(W + "p").Single();
+        if (numbered)
+            Assert.NotNull(entry.Descendants(W + "numberingChange").Single().Attribute(W + "original"));
+        else
+        {
+            Assert.Equal("After", (string?)entry.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val"));
+            Assert.Empty(OpenParts(RevisionProcessor.RejectRevisions(result)).Main.Descendants(W + "pStyle"));
+        }
+    }
+
     [Fact]
     public void Consolidate_LeftAndStartIndentsDoNotCompeteWithARestart()
     {
