@@ -702,6 +702,8 @@ public class DocxDiffNumberingRemapTests
 
         var result = Consolidate(original, ("Reviewer", reviewer));
 
+        Assert.Equal(new[] { "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@-", "decimal@-" }, Lists(RevisionProcessor.RejectRevisions(result)));
         Assert.All(OpenParts(result).Numbering.Root!.Elements(W + "num"),
             num => Assert.True(int.Parse((string)num.Attribute(W + "numId")!) > 0));
     }
@@ -1208,6 +1210,51 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "3. gamma item three" }, Labels(RevisionProcessor.RejectRevisions(result)));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void StyleSwitchingToARestartedList_RejectRestoresInheritedNumbering(bool markers, bool idTaken)
+    {
+        // The raw paragraph properties match. The style changes from list 1 to 2, which may need a new id on import.
+        var original = StyleNumberedList(null, spareRestart: idTaken);
+        var revised = StyleNumberedList(5, numId: 2);
+        var result = DocxDiff.Compare(original, revised, new DocxDiffSettings { TrackNumberingChanges = markers });
+
+        Assert.Equal(Labels(revised), Labels(RevisionProcessor.AcceptRevisions(result)));
+        var rejected = RevisionProcessor.RejectRevisions(result);
+        Assert.Equal(Labels(original), Labels(rejected));
+        Assert.Empty(OpenParts(rejected).Main.Descendants(W + "numPr"));
+    }
+
+    [Fact]
+    public void Consolidate_ReservesAllReviewersIds_WhenBothNumberingIdRangesReachTheMaximum()
+    {
+        // The first two reviewers each add list 2. The third owns 3, so even on wraparound it must stay free.
+        static WmlDocument AtMax(WmlDocument doc) => WithNumbering(doc, root =>
+        {
+            root.AddFirst(XElement.Parse($"<w:abstractNum xmlns:w='{W}' w:abstractNumId='{int.MaxValue}'/>"));
+            root.Add(new XElement(W + "num", new XAttribute(W + "numId", int.MaxValue),
+                new XElement(W + "abstractNumId", new XAttribute(W + "val", int.MaxValue))));
+        });
+        var original = AtMax(TwoItemList());
+        var first = AtMax(TwoItemList("decimal", afterMiddle: ListItem("first item", 2)));
+        var second = AtMax(TwoItemList("bullet", afterClosing: ListItem("second item", 2)));
+        var third = WithNumbering(AtMax(TwoItemList("upperRoman", itemsList: 3)), root =>
+            root.Elements(W + "num").Single(n => (string?)n.Attribute(W + "numId") == "2").SetAttributeValue(W + "numId", 3));
+
+        var result = Consolidate(original, ("First", first), ("Second", second), ("Third", third));
+
+        var numbering = OpenParts(result).Numbering.Root!;
+        var ids = numbering.Elements(W + "abstractNum").Select(e => (int)e.Attribute(W + "abstractNumId")!).ToArray();
+        Assert.All(ids, id => Assert.True(id >= 0));
+        Assert.Equal(ids.Length, ids.Distinct().Count());
+        Assert.Equal(new[] { "I. alpha item one", "II. beta item two", "1. first item", "• second item" },
+            Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
     [Fact]
     public void ListAParagraphStyleNumbers_RestartedUnderTheHighestId_GetsNoNegativeId()
     {
@@ -1216,6 +1263,8 @@ public class DocxDiffNumberingRemapTests
         var result = DocxDiff.Compare(StyleNumberedList(restartAt: null, numId: int.MaxValue),
             StyleNumberedList(restartAt: 5, numId: int.MaxValue));
 
+        Assert.Equal(new[] { "5. alpha item one", "6. beta item two", "7. gamma item three" }, Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "1. alpha item one", "2. beta item two", "3. gamma item three" }, Labels(RevisionProcessor.RejectRevisions(result)));
         var (main, numbering) = OpenParts(result);
         Assert.All(numbering.Root!.Elements(W + "num"), num => Assert.True(int.Parse((string)num.Attribute(W + "numId")!) > 0));
         Assert.All(main.Descendants(W + "numId"), id => Assert.True(int.Parse((string)id.Attribute(W + "val")!) > 0));

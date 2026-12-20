@@ -108,9 +108,8 @@ internal static class PackageMerge
         /// legacy content-dedup treatment, so they are not needlessly duplicated. Null
         /// <paramref name="alignedNumIdPairs"/> keeps the legacy content-dedup behavior for the
         /// WmlComparer and Consolidate call sites.</para>
-        /// <para>The legacy copy gives a renumbered source instance an id above both the destination's highest numId and
-        /// <paramref name="numIdFloor"/>: Consolidate passes the highest numId of the base and of every reviewer, so the
-        /// copy of a list a reviewer restarted never takes the id of a list another source adds (issue #1949).</para>
+        /// <para>Consolidate reserves the base's and every reviewer's ids in <paramref name="reservedNumIds"/> so a
+        /// restart never takes the id of a list another source adds, even at the integer limit (issue #1949).</para>
         /// <para><paramref name="ownFromNumIds"/> are source lists no other document has, such as a list a reviewer adds:
         /// each is copied onto a definition of its own, never onto a destination definition alike, whose count it would
         /// share, and under a fresh id when another list holds its own, as the alignment-aware copy imports a list
@@ -123,7 +122,7 @@ internal static class PackageMerge
         internal static Dictionary<int, int> CopyMissingNumberingFromOneDocToAnother(WordprocessingDocument wDocFrom, WordprocessingDocument wDocTo,
             Package fromPackage, Package toPackage,
             IReadOnlyCollection<(int FromNumId, int ToNumId)>? alignedNumIdPairs = null,
-            IReadOnlySet<int>? usedFromNumIds = null, int numIdFloor = 0, IReadOnlySet<int>? ownFromNumIds = null)
+            IReadOnlySet<int>? usedFromNumIds = null, IReadOnlySet<int>? reservedNumIds = null, IReadOnlySet<int>? ownFromNumIds = null)
         {
             var numIdMap = new Dictionary<int, int>();
             var fromNumberingPart = wDocFrom.MainDocumentPart!.NumberingDefinitionsPart;
@@ -161,18 +160,8 @@ internal static class PackageMerge
                 return identityNumIdMap;
             }
 
-            // Find the maximum IDs in the destination document to avoid conflicts
-            int maxAbstractNumId = toNumberingXDoc.Root!
-                .Elements(W.abstractNum)
-                .Select(e => (int?)e.Attribute(W.abstractNumId) ?? 0)
-                .DefaultIfEmpty(0)
-                .Max();
-
-            int maxNumId = toNumberingXDoc.Root!
-                .Elements(W.num)
-                .Select(e => (int?)e.Attribute(W.numId) ?? 0)
-                .Append(numIdFloor)
-                .Max();
+            var nextAbstractId = AllocateIds(fromNumberingXDoc, toNumberingXDoc, W.abstractNum, W.abstractNumId);
+            var nextNumId = AllocateIds(fromNumberingXDoc, toNumberingXDoc, W.num, W.numId, reservedNumIds);
 
             // Dictionary to track abstractNumId remapping (source ID -> destination ID)
             var abstractNumIdMap = new Dictionary<int, int>();
@@ -197,8 +186,7 @@ internal static class PackageMerge
                     .FirstOrDefault(e => GetIntAttribute(e, W.abstractNumId) == fromAbstractId);
                 if (sourceDefinition is null)
                     return null;
-                copyId = toNumberingXDoc.Root!.Elements(W.abstractNum)
-                    .Select(e => GetIntAttribute(e, W.abstractNumId) ?? 0).DefaultIfEmpty(-1).Max() + 1;
+                copyId = nextAbstractId();
                 var definitionCopy = new XElement(sourceDefinition);
                 definitionCopy.SetAttributeValue(W.abstractNumId, copyId);
                 import.Add(definitionCopy);
@@ -235,18 +223,7 @@ internal static class PackageMerge
                     .Elements(W.abstractNum)
                     .FirstOrDefault(e => GetIntAttribute(e, W.abstractNumId) == fromAbstractNumId);
 
-                int targetId;
-                if (existingWithSameId != null)
-                {
-                    // ID conflict - assign a new ID
-                    maxAbstractNumId++;
-                    targetId = maxAbstractNumId;
-                }
-                else
-                {
-                    // ID is free, use it
-                    targetId = fromAbstractNumId.Value;
-                }
+                int targetId = existingWithSameId == null ? fromAbstractNumId.Value : nextAbstractId();
 
                 var cloned = new XElement(abstractNum);
                 cloned.SetAttributeValue(W.abstractNumId, targetId);
@@ -284,9 +261,7 @@ internal static class PackageMerge
                         ? shared : CopyOfDefinition(fromAbstractNumIdRef.Value);
                     if (ownDefinition is not { } ownDefinitionId)
                         continue; // A dangling reference: nothing to copy.
-                    var ownNumId = fromNumId.Value;
-                    if (existingNum != null && !TryTakeNextId(ref maxNumId, out ownNumId))
-                        continue; // No id is left to give it.
+                    var ownNumId = existingNum == null ? fromNumId.Value : nextNumId();
                     var ownCopy = new XElement(num);
                     ownCopy.SetAttributeValue(W.numId, ownNumId);
                     ownCopy.Element(W.abstractNumId)!.SetAttributeValue(W.val, ownDefinitionId);
@@ -323,8 +298,9 @@ internal static class PackageMerge
                     int? definition = sameDefinition ? existingAbstractNumIdRef
                         : importedDefinitions.Contains(mappedAbstractNumId) ? mappedAbstractNumId
                         : CopyOfDefinition(fromAbstractNumIdRef.Value);
-                    if (definition is null || !TryTakeNextId(ref maxNumId, out var newNumId))
-                        continue; // No definition to give it, or no id left to give it.
+                    if (definition is null)
+                        continue; // A dangling reference: nothing to copy.
+                    var newNumId = nextNumId();
                     resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, definition.Value);
                     var cloned = new XElement(num);
                     cloned.SetAttributeValue(W.numId, newNumId);
@@ -382,21 +358,8 @@ internal static class PackageMerge
         {
             var numIdMap = new Dictionary<int, int>();
 
-            // Seed the id high-water marks with BOTH sides' maxima so a freshly-allocated id can
-            // never collide with a source id processed later in the loop.
-            int maxAbstractNumId = toNumberingXDoc.Root!
-                .Elements(W.abstractNum)
-                .Concat(fromNumberingXDoc.Root!.Elements(W.abstractNum))
-                .Select(e => (int?)e.Attribute(W.abstractNumId) ?? 0)
-                .DefaultIfEmpty(0)
-                .Max();
-
-            int maxNumId = toNumberingXDoc.Root!
-                .Elements(W.num)
-                .Concat(fromNumberingXDoc.Root!.Elements(W.num))
-                .Select(e => (int?)e.Attribute(W.numId) ?? 0)
-                .DefaultIfEmpty(0)
-                .Max();
+            var nextAbstractId = AllocateIds(fromNumberingXDoc, toNumberingXDoc, W.abstractNum, W.abstractNumId);
+            var nextNumId = AllocateIds(fromNumberingXDoc, toNumberingXDoc, W.num, W.numId);
 
             static XElement? FindAbstract(XDocument numberingXDoc, int id) => numberingXDoc.Root!
                 .Elements(W.abstractNum)
@@ -438,7 +401,7 @@ internal static class PackageMerge
 
                 var targetId = FindAbstract(toNumberingXDoc, fromAbstractId) == null
                     ? fromAbstractId
-                    : ++maxAbstractNumId;
+                    : nextAbstractId();
                 var clonedAbstract = new XElement(fromAbstract);
                 clonedAbstract.SetAttributeValue(W.abstractNumId, targetId);
                 import.Add(clonedAbstract);
@@ -518,8 +481,7 @@ internal static class PackageMerge
                     if (GetIntAttribute(existingNum.Element(W.abstractNumId), W.val) == targetAbstractId &&
                         XNode.DeepEquals(NormalizeNumOverridesForComparison(existingNum), normalizedOverrides))
                         continue;
-                    if (!TryTakeNextId(ref maxNumId, out targetNumId))
-                        continue; // No id is left to give it.
+                    targetNumId = nextNumId();
                     numIdMap[fromNumId.Value] = targetNumId;
                 }
 
@@ -595,16 +557,27 @@ internal static class PackageMerge
             }
         }
 
-        /// <summary>The id after <paramref name="highest"/>, which then becomes the highest; false, with no id taken, when
-        /// <paramref name="highest"/> is already the highest id a document can hold, so a copy never wraps around to a
-        /// negative one (issues #1949, #1955).</summary>
-        private static bool TryTakeNextId(ref int highest, out int id)
+        /// <summary>Allocate fresh ids above both documents' ids when possible. If a writer already used the
+        /// highest id, fill positive gaps instead. Reserve even source ids we have not copied yet, including those
+        /// of later reviewers. Never wrap to a negative id or silently drop a list (issues #1949, #1955).</summary>
+        private static Func<int> AllocateIds(XDocument from, XDocument to, XName element, XName attribute,
+            IReadOnlySet<int>? reserved = null)
         {
-            id = 0;
-            if (highest == int.MaxValue)
-                return false;
-            id = ++highest;
-            return true;
+            var taken = from.Root!.Elements(element).Concat(to.Root!.Elements(element))
+                .Select(e => GetIntAttribute(e, attribute)).OfType<int>().ToHashSet();
+            if (reserved is not null)
+                taken.UnionWith(reserved);
+            long next = Math.Max(0, taken.DefaultIfEmpty().Max()) + 1L;
+            return () =>
+            {
+                if (next > int.MaxValue)
+                    next = 1;
+                while (next <= int.MaxValue && !taken.Add((int)next))
+                    next++;
+                if (next > int.MaxValue)
+                    throw new InvalidOperationException($"No positive {attribute.LocalName} remains for a numbering import.");
+                return (int)next++;
+            };
         }
 
         /// <summary>

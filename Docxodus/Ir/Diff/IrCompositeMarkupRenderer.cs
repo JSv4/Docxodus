@@ -202,7 +202,7 @@ internal static class IrCompositeMarkupRenderer
                 var styleIdRemap = new StyleIdRemap();
                 // A list a reviewer restarted, or a list of the reviewer's own whose id another list holds, is copied
                 // under an id no document uses (issues #1949, #1955).
-                var numIdFloor = reviewers.Select(r => HighestNumId(r.Doc)).Append(HighestNumId(baseDoc)).Max();
+                var reservedNumIds = reviewers.SelectMany(r => DefinedNumIds(r.Doc)).ToHashSet();
                 var listChanges = new List<(int Reviewer, Dictionary<int, int> Copies)>();
                 for (int r = 0; r < reviewers.Count; r++)
                 {
@@ -222,7 +222,7 @@ internal static class IrCompositeMarkupRenderer
                     var ownLists = OwnLists(main, state.ParagraphSources, r, aligned, baseIr.Numbering,
                         wDocRev.MainDocumentPart?.NumberingDefinitionsPart?.GetXDocument());
                     var numIdMap = PackageMerge.CopyMissingNumberingFromOneDocToAnother(
-                        wDocRev, wDoc, revStream.GetPackage(), streamDoc.GetPackage(), numIdFloor: numIdFloor,
+                        wDocRev, wDoc, revStream.GetPackage(), streamDoc.GetPackage(), reservedNumIds: reservedNumIds,
                         ownFromNumIds: ownLists);
                     styleIdRemap.ApplyToChildrenAddedSince(main.NumberingDefinitionsPart, numberingBeforeCopy);
                     RenumberOwnLists(main, state.ParagraphSources, r,
@@ -393,16 +393,16 @@ internal static class IrCompositeMarkupRenderer
         state.AuthorOverride = savedAuthor;
     }
 
-    /// <summary>The highest <c>w:numId</c> <paramref name="document"/>'s numbering part defines, or 0; an id that is not
-    /// a number is skipped, as the numbering copy skips it.</summary>
-    private static int HighestNumId(WmlDocument document)
+    /// <summary>Reserve every list id, including those on unused instances, skipping malformed ids as the copy does.
+    /// The destination already reserves the base's ids.</summary>
+    private static int[] DefinedNumIds(WmlDocument document)
     {
         using var stream = new System.IO.MemoryStream(document.DocumentByteArray, writable: false);
         using var package = WordprocessingDocument.Open(stream, false);
         return package.MainDocumentPart?.NumberingDefinitionsPart?.GetXDocument().Root?.Elements(W.num)
             .Select(num => int.TryParse((string?)num.Attribute(W.numId), System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : 0)
-            .DefaultIfEmpty(0).Max() ?? 0;
+            .ToArray() ?? [];
     }
 
     /// <summary>

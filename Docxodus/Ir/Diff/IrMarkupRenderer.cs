@@ -7513,8 +7513,23 @@ internal static partial class IrMarkupRenderer
         // The live paragraph names its list itself whether or not the marker is written: a list its style numbers
         // reaches the revised document's instance of it, such as a restart, through this reference (issue #1955), so
         // the accepted numbering cannot depend on an option that only governs the marker.
-        ExplicitNumbering(paragraph, right.List);
-        StampOriginalNumberingMarker(paragraph, right.List, left.ResolvedListMarker, state);
+        var properties = paragraph.Element(W.pPr);
+        if (state.Settings.TrackParagraphFormatChanges && properties?.Element(W.numPr) is null &&
+            properties?.Element(W.pPrChange) is null)
+        {
+            // A style can switch lists without changing the paragraph XML. Archive the inherited properties
+            // before adding a direct reference, even when the new id needs no translation on import.
+            var original = SourceElement(leftAnchor, state.Left)?.Element(W.pPr);
+            var history = new XElement(W.pPrChange, state.RevisionAttributes(), StripUnids(PPrForCompare(original)));
+            if (properties is null)
+                paragraph.AddFirst(new XElement(W.pPr, history));
+            else
+                properties.Add(history);
+        }
+        if (!state.Settings.TrackNumberingChanges)
+            ExplicitNumbering(paragraph, right.List);
+        else
+            StampOriginalNumberingMarker(paragraph, right.List, left.ResolvedListMarker, state);
     }
 
     /// <summary>
