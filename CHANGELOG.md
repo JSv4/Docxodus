@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Word markup starts with red for the first author and blue for the second. The eight author colours and the green for moves follow the colours reported for a fresh Word session (#1981).
+
 - `DocxSession.ReplaceTextAtSpan`'s `DeletedTextSide` (`deletedTextSide` on the wire, `deleted_text_side` in Python) also puts a zero-length insertion beside a note citation, one in a tracked insertion of its own included, when the citation is the only content at the offset that takes no room in the text (#1940). Beside any other such content, another citation included, the side stops before the citation, as it did. A call without a side places the text as before.
 - `DocxSession.SplitParagraph` takes an optional `DeletedTextSide` (`deletedTextSide` on the wire and over MCP's `split_paragraph`, `deleted_text_side` in Python, the third argument of the npm session's `splitParagraph`) for an offset next to content that takes no room in the text: tracked deleted text, a picture, a field that shows nothing, note citations (#1958). `After` keeps all of that content at the end of the first paragraph, as Enter right after a footnote's citation does in Word; `Before` moves it into the new paragraph with the text after it. A field goes whole either way, range markers past the content go with the text after it, and a move's source range left open past the content is refused. A call without a side splits as before, moving that content into the new paragraph.
 

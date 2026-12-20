@@ -2366,13 +2366,12 @@ namespace Docxodus
 
         /// <summary>
         /// The colours of the Word presentation's authors, by author number, wrapping after the last.
-        /// The first two are Word's, measured from Word-printed All Markup PDFs (issue #1300); the
-        /// other six are this implementation's choice, not measured from Word.
+        /// Start each document with the colours reported for a fresh Word session (#1981).
         /// <see cref="WmlToHtmlConverterSettings.AuthorColors"/> overrides them per author.
         /// </summary>
         private static readonly string[] WordAuthorPalette =
         {
-            "#0078D4", "#D13438", "#5C2E91", "#038387", "#CA5010", "#498205", "#C239B3", "#986F0B",
+            "#D13438", "#0078D4", "#881798", "#498205", "#E3008C", "#8764B8", "#038387", "#986F0B",
         };
 
         /// <summary>
@@ -2431,8 +2430,8 @@ namespace Docxodus
             sb.AppendLf("/* Tracked Changes CSS (Word presentation) */");
             sb.AppendLf($"ins.{prefix}ins {{ text-decoration: underline; }}");
             sb.AppendLf($"del.{prefix}del {{ text-decoration: line-through; }}");
-            sb.AppendLf($"ins.{prefix}move-to {{ text-decoration: underline double; color: #00B050; }}");
-            sb.AppendLf($"del.{prefix}move-from {{ text-decoration: line-through double; color: #00B050; }}");
+            sb.AppendLf($"ins.{prefix}move-to {{ text-decoration: underline double; color: #2C6234; }}");
+            sb.AppendLf($"del.{prefix}move-from {{ text-decoration: line-through double; color: #2C6234; }}");
             sb.AppendLf($"span.{prefix}del-marker, span.{prefix}move-from-marker {{");
             sb.AppendLf("    display: inline-block;");
             sb.AppendLf("    width: 2px;");

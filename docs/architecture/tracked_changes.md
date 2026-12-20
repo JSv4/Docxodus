@@ -597,9 +597,9 @@ All phases completed. The tracked changes HTML rendering feature is fully implem
   `data-font-family`; the pagination staging element names the Balloon Text font. Only the
   `"balloons"` comment placement reads them; see `all_markup_layout.md`.
 
-The first two palette colours (`#0078D4`, `#D13438`) and the change-bar offset were measured from
-Word-printed All Markup PDFs (issue #1300); the other six colours are this implementation's choice,
-not measured from Word, and the cell shading is Word's default. The setting
+The palette follows the reported order for a fresh Word session (#1981). Word can continue assigning
+colours across open documents. Each conversion starts with red for the first author.
+The change-bar offset comes from Word-printed All Markup PDFs (#1300). The setting
 applies to full renders. A block render numbers authors within its one block, so
 `HtmlConversionOps` leaves block renders in the default presentation. Surfaces:
 `HtmlConversionOptions.RevisionPresentation` (0/1), the WASM `ConvertDocxToHtmlComplete` trailing
