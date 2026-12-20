@@ -261,11 +261,10 @@ internal sealed record IrSdtBlock : IrBlock
 
     /// <summary>Whether a complex field opens in one of the wrapper's paragraphs and closes in another, as the
     /// TOC field of a table of contents does (it begins in the first entry paragraph and ends paragraphs later).
-    /// Such a wrapper is still replaced whole. The flag was added when the paragraph diff moved a begin or end
-    /// character between paragraphs without a mark; the paragraph diff now records those characters itself
-    /// (<see cref="IrParagraph.FieldEnvelopeDigest"/>, issue #1156), and relaxing this fallback is a separate
-    /// change. Like <see cref="HasBlockLevelMarkers"/>, it stops at a nested wrapper.</summary>
+    /// A Word table of contents can use the paragraph renderer, which already tracks its field characters.</summary>
     public bool HasParagraphSpanningField { get; init; }
+
+    public bool IsTableOfContents { get; init; }
 
     /// <summary>Whether two wrappers are the same kind with the same own markup (<see cref="ShellDigest"/>), so
     /// only the blocks they carry can differ. This is the wrapper's identity: the aligner pairs two such
@@ -276,14 +275,14 @@ internal sealed record IrSdtBlock : IrBlock
 
     /// <summary>Whether the diff may align two wrappers' children inside one copy of the wrapper: the same
     /// shell, and on neither side content the children alone would not carry: a bookmark or comment range
-    /// between blocks (<see cref="HasBlockLevelMarkers"/>) or a field spanning paragraphs
+    /// between blocks (<see cref="HasBlockLevelMarkers"/>) or a non-TOC field spanning paragraphs
     /// (<see cref="HasParagraphSpanningField"/>). Otherwise the wrapper is replaced whole, which copies each
     /// side's markers and field characters with it.</summary>
     public static bool CanDiffInPlace(IrSdtBlock left, IrSdtBlock right) =>
         SameShell(left, right) && DiffsInPlace(left) && DiffsInPlace(right);
 
     private static bool DiffsInPlace(IrSdtBlock wrapper) =>
-        !wrapper.HasBlockLevelMarkers && !wrapper.HasParagraphSpanningField;
+        !wrapper.HasBlockLevelMarkers && (!wrapper.HasParagraphSpanningField || wrapper.IsTableOfContents);
 }
 
 /// <summary>A table row. <paramref name="Source"/> is equality-neutral provenance.</summary>

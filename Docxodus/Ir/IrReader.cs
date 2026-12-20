@@ -833,6 +833,8 @@ internal static class IrReader
                 ctx.RelResolver),
             HasBlockLevelMarkers = blockLevelMarkers,
             HasParagraphSpanningField = paragraphSpanningField,
+            IsTableOfContents = (string?)sdt.Element(W + "sdtPr")?.Element(W + "docPartObj")?
+                .Element(W + "docPartGallery")?.Attribute(W + "val") == "Table of Contents",
             ContentHash = contentBuilder.Build(),
             // Phase 1 deliberately treats every envelope change as structural content, never a
             // format-only update: there is no safe pPr-like native marker for arbitrary sdt metadata.
@@ -3805,6 +3807,7 @@ internal static class IrReader
             return new IrNumberingRegistry(nums, abstractNums)
             {
                 PartUri = numberingPart.Uri,
+                Source = root.Document,
             };
         }
         catch (Exception e) when (IsTolerableRegistryException(e))

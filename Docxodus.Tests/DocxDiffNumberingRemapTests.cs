@@ -569,6 +569,54 @@ public class DocxDiffNumberingRemapTests
         Assert.Equal(new[] { "decimal@5", "decimal@5", "bullet@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
     }
 
+    [Theory]
+    [InlineData(ConflictResolution.BaseWins, "decimal@-")]
+    [InlineData(ConflictResolution.FirstReviewerWins, "decimal@5")]
+    [InlineData(ConflictResolution.StackAll, "decimal@5")]
+    public void Consolidate_ReportsOneConflictForCompetingChangesToAList(ConflictResolution policy, string expected)
+    {
+        var original = TwoItemList();
+        var reviewers = new[]
+        {
+            new DocxDiffReviewer { Author = "A", Document = WithListRestartedAtFive(original) },
+            new DocxDiffReviewer { Author = "B", Document = ContinuedList("lowerLetter") },
+        };
+        var settings = new DocxDiffConsolidateSettings { ConflictResolution = policy };
+        Assert.Single(DocxDiff.GetConflicts(original, reviewers, settings));
+        var result = DocxDiff.Consolidate(original, reviewers, settings);
+        Assert.Equal(new[] { expected, expected }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Theory]
+    [InlineData(ConflictResolution.BaseWins, "decimal@-")]
+    [InlineData(ConflictResolution.FirstReviewerWins, "decimal@5")]
+    public void Consolidate_ResolvesAMoveAgainstARestart(ConflictResolution policy, string expected)
+    {
+        var original = TwoItemList();
+        var reviewers = new[]
+        {
+            new DocxDiffReviewer { Author = "A", Document = WithListRestartedAtFive(original) },
+            new DocxDiffReviewer { Author = "B", Document = TwoItemList("upperRoman", itemsList: 2) },
+        };
+        var settings = new DocxDiffConsolidateSettings { ConflictResolution = policy };
+        Assert.Single(DocxDiff.GetConflicts(original, reviewers, settings));
+        var result = DocxDiff.Consolidate(original, reviewers, settings);
+        Assert.Equal(new[] { expected, expected }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_ContinuationFollowsTheWinningList()
+    {
+        var original = TwoItemList();
+        var addition = ListItem("Later item", 2);
+        var result = Consolidate(original, ("First", ContinuedList("lowerLetter", afterClosing: addition)),
+            ("Second", ContinuedList("upperRoman")));
+        Assert.Equal(Labels(ContinuedList("decimal", afterClosing: addition)), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
     [Fact]
     public void Consolidate_LeavesTheBasesList_WhenTwoReviewersRestartItDifferently()
     {
@@ -587,10 +635,8 @@ public class DocxDiffNumberingRemapTests
     }
 
     [Fact]
-    public void Consolidate_LeavesAListAParagraphStyleNumbers_Whole()
+    public void Consolidate_RestartsAListAParagraphStyleNumbers()
     {
-        // Control for #1949: a list whose first and last items are numbered by their paragraph style and whose middle item
-        // names the list itself. Moving only the middle item to the reviewer's restart would split the list in three.
         static WmlDocument Doc(bool restart) => Ir.IrTestDocuments.FromParts(
             "<w:p><w:pPr><w:pStyle w:val=\"Item\"/></w:pPr><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
             "<w:p><w:pPr><w:pStyle w:val=\"Item\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>" +
@@ -602,7 +648,8 @@ public class DocxDiffNumberingRemapTests
 
         var result = Consolidate(Doc(restart: false), ("Reviewer", Doc(restart: true)));
 
-        Assert.Equal(new[] { "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@5", "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(Doc(false)), Labels(RevisionProcessor.RejectRevisions(result)));
     }
 
     [Theory]
@@ -610,7 +657,6 @@ public class DocxDiffNumberingRemapTests
     [InlineData("+1")]
     public void Consolidate_RecognizesEquivalentStyleListIds_WhenTheDefinitionChanges(string styleNumId)
     {
-        // Moving only the direct reference would split one list across two definitions.
         WmlDocument Doc(string format) => Ir.IrTestDocuments.FromParts(
             "<w:p><w:pPr><w:pStyle w:val=\"Item\"/></w:pPr><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
             ListItem("beta item two", 1),
@@ -621,8 +667,8 @@ public class DocxDiffNumberingRemapTests
         var original = Doc("decimal");
         var result = Consolidate(original, ("Reviewer", Doc("bullet")));
 
-        Assert.Empty(ChangeAuthors(result));
-        Assert.Equal(Labels(original), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "Reviewer", "Reviewer" }, ChangeAuthors(result));
+        Assert.Equal(Labels(Doc("bullet")), Labels(RevisionProcessor.AcceptRevisions(result)));
         Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
     }
 
@@ -747,10 +793,8 @@ public class DocxDiffNumberingRemapTests
     }
 
     [Fact]
-    public void Consolidate_LeavesAListAStyleNumbersThroughItsParent_Whole()
+    public void Consolidate_RestartsAListAStyleNumbersThroughItsParent()
     {
-        // A review finding on the fix for #1949: a style that numbers its paragraphs through the style it is based on
-        // was not seen as numbering the list, so its restart moved only the item that names the list itself.
         static WmlDocument Doc(bool restart) => Ir.IrTestDocuments.FromParts(
             "<w:p><w:pPr><w:pStyle w:val=\"ItemChild\"/></w:pPr><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
             "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>" +
@@ -763,14 +807,13 @@ public class DocxDiffNumberingRemapTests
 
         var result = Consolidate(Doc(restart: false), ("Reviewer", Doc(restart: true)));
 
-        Assert.Equal(new[] { "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@5", "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(Doc(false)), Labels(RevisionProcessor.RejectRevisions(result)));
     }
 
     [Fact]
-    public void Consolidate_LeavesAListTheDefaultParagraphStyleNumbers_Whole()
+    public void Consolidate_RestartsAListTheDefaultParagraphStyleNumbers()
     {
-        // A review finding on the fix for #1949: paragraphs that name no style take the default paragraph style's
-        // numbering, which the guard did not see, so the restart moved only the item that names the list itself.
         static WmlDocument Doc(bool restart) => Ir.IrTestDocuments.FromParts(
             "<w:p><w:r><w:t>alpha item one</w:t></w:r></w:p>" +
             "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>beta item two</w:t></w:r></w:p>" +
@@ -782,7 +825,8 @@ public class DocxDiffNumberingRemapTests
 
         var result = Consolidate(Doc(restart: false), ("Reviewer", Doc(restart: true)));
 
-        Assert.Equal(new[] { "decimal@-" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "decimal@5", "decimal@5", "decimal@5" }, Lists(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(Doc(false)), Labels(RevisionProcessor.RejectRevisions(result)));
     }
 
     [Fact]
@@ -1117,6 +1161,67 @@ public class DocxDiffNumberingRemapTests
     }
 
     [Fact]
+    public void Consolidate_CarriesAChangedDefinitionWhenEveryItemIsReplaced()
+    {
+        var original = NumberedDoc("decimal", "first provision", "second provision");
+        var revised = NumberedDoc("bullet", "Alternative language", "Entirely new terms");
+        var result = Consolidate(original, ("Editor", revised));
+        Assert.Equal(Labels(revised), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_RenamesAParagraphStylesListWhenAnEarlierReviewerUsedItsId()
+    {
+        var original = TwoItemList();
+        var first = TwoItemList("lowerLetter", afterMiddle: ListItem("First addition", 2));
+        var second = Ir.IrTestDocuments.FromParts(
+            ListItem("alpha item one", 1) + ListItem("beta item two", 1) +
+            """<w:p><w:r><w:t>middle text</w:t></w:r></w:p><w:p><w:r><w:t>closing text</w:t></w:r></w:p>""" +
+            """<w:p><w:pPr><w:pStyle w:val="Terms"/></w:pPr><w:r><w:t>Second addition</w:t></w:r></w:p>""",
+            """<w:style w:type="paragraph" w:styleId="Terms"><w:name w:val="Terms"/><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>""",
+            ListDefinition(0, "decimal") + ListDefinition(1, "upperRoman") +
+            """<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>""");
+        var result = Consolidate(original, ("First", first), ("Second", second));
+        Assert.Equal(Labels(first).Append(Labels(second).Last()), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_CarriesChangesThroughANumberingStyle()
+    {
+        var original = ItemsOnAStyleDefinedList("Format", "upperRoman");
+        var revised = ItemsOnAStyleDefinedList("Format", "lowerLetter");
+        var result = Consolidate(original, ("Editor", revised));
+        Assert.Equal(Labels(revised), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(original), Labels(RevisionProcessor.RejectRevisions(result)));
+    }
+
+    [Fact]
+    public void Consolidate_LeftAndStartIndentsDoNotCompeteWithARestart()
+    {
+        static WmlDocument Indented(string name) => WithNumbering(TwoItemList(), root =>
+            root.Descendants(W + "lvl").First().Add(new XElement(W + "pPr",
+                new XElement(W + "ind", new XAttribute(W + name, 800), new XAttribute(W + "hanging", 200)))));
+        var original = Indented("left");
+        var restart = WithListRestartedAtFive(original);
+        var result = Consolidate(original, ("Other", Indented("start")), ("Editor", restart));
+        Assert.Equal(Labels(restart), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(new[] { "Editor", "Editor" }, ChangeAuthors(result));
+    }
+
+    [Fact]
+    public void Consolidate_UnusedInstanceDoesNotJoinAnIndependentListToTheBase()
+    {
+        var original = TwoItemList();
+        var reviewer = WithNumbering(TwoItemList("decimal", afterClosing: ListItem("Independent", 2)), root =>
+            root.Add(new XElement(W + "num", new XAttribute(W + "numId", 3),
+                new XElement(W + "abstractNumId", new XAttribute(W + "val", 1)))));
+        var result = Consolidate(original, ("Editor", reviewer));
+        Assert.Equal(Labels(reviewer), Labels(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    [Fact]
     public void Consolidate_KeepsAReviewersChangeToAListsDefinition()
     {
         // Issue #1955: a reviewer turned the list's numbers into bullets by changing its definition, leaving its items
@@ -1414,6 +1519,7 @@ public class DocxDiffNumberingRemapTests
         var result = Consolidate(original, ("Reviewer", reviewer));
 
         Assert.Equal(Labels(reviewer), Labels(RevisionProcessor.AcceptRevisions(result)));
+        Assert.Equal(Labels(reviewer), Labels(RevisionProcessor.AcceptRevisions(DocxCompare.Compare(original, reviewer))));
     }
 
     [Fact]

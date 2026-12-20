@@ -237,7 +237,8 @@ internal sealed record IrCompositeScript(
     IrComposedShellRef? TrailingSectPr = null,
     IrNodeList<IrReviewerComparison>? ReviewerComparisons = null,
     IrMarkupRenderer.CompositeBookmarkPlan? Bookmarks = null,
-    IrCommentAttachments? CommentAttachments = null);
+    IrCommentAttachments? CommentAttachments = null,
+    IReadOnlyDictionary<int, int>? ListReviewers = null);
 
 /// <summary>The parts of one reviewer's own two-way comparison with the base that the composite renderer reads
 /// (<see cref="IrCompositeScript.ReviewerComparisons"/>): the body ops and the note diffs.</summary>
