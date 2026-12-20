@@ -65,7 +65,7 @@ public class MarkupBalloonTests
 
         var change = html.Descendants(Html + "span").Single(e => HasClass(e, "rev-format-change"));
         Assert.Equal(wording, Data(change, "format-description"));
-        Assert.Equal("#0078D4", Data(change, "author-color"));
+        Assert.Equal("#D13438", Data(change, "author-color"));
         // The tooltip is the balloon's text: one describer.
         Assert.Equal(BalloonText(wording), (string?)change.Attribute("title"));
     }
@@ -90,7 +90,7 @@ public class MarkupBalloonTests
 
         var paragraph = html.Descendants().Single(e => HasClass(e, "rev-para-format-change"));
         Assert.Equal(wording, Data(paragraph, "format-description"));
-        Assert.Equal("#0078D4", Data(paragraph, "author-color"));
+        Assert.Equal("#D13438", Data(paragraph, "author-color"));
         Assert.Equal(BalloonText(wording), (string?)paragraph.Attribute("title"));
     }
 
@@ -141,8 +141,8 @@ public class MarkupBalloonTests
         var notes = Notes(Render(body, comments));
         var recoloured = Notes(Render(body, comments, colors: new Dictionary<string, string> { ["Omar Quist"] = "olive" }));
 
-        Assert.Equal(("OQ", "#0078D4", "Cambria"), (Data(notes["5"], "initials"), Data(notes["5"], "author-color"), Data(notes["5"], "font-family")));
-        Assert.Equal(((string?)null, "#D13438"), (Data(notes["6"], "initials"), Data(notes["6"], "author-color")));
+        Assert.Equal(("OQ", "#D13438", "Cambria"), (Data(notes["5"], "initials"), Data(notes["5"], "author-color"), Data(notes["5"], "font-family")));
+        Assert.Equal(((string?)null, "#0078D4"), (Data(notes["6"], "initials"), Data(notes["6"], "author-color")));
         Assert.Equal("olive", Data(recoloured["5"], "author-color"));
     }
 

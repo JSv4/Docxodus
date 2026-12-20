@@ -152,8 +152,8 @@ test('balloons hold comments, replies and formatting changes in Word\'s wording,
   ]);
   // Revision and comment authors are numbered on their own; Alice comes first in both.
   expect(result.balloons.map(b => b.border)).toEqual([
-    'rgb(0, 120, 212)', 'rgb(0, 120, 212)', 'rgb(0, 120, 212)', 'rgb(209, 52, 56)',
-    'rgb(209, 52, 56)', 'rgb(0, 120, 212)', 'rgb(209, 52, 56)',
+    'rgb(209, 52, 56)', 'rgb(209, 52, 56)', 'rgb(209, 52, 56)', 'rgb(0, 120, 212)',
+    'rgb(0, 120, 212)', 'rgb(209, 52, 56)', 'rgb(0, 120, 212)',
   ]);
   expect(result.leaders).toBe(result.balloons.length);
   // Word prints no comment reference marks.

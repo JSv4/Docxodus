@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Word markup starts with red for the first author and blue for the second. The eight author colours and the green for moves follow the colours reported for a fresh Word session (#1981).
+
 - `DocxSession.ReplaceTextAtSpan`'s `DeletedTextSide` (`deletedTextSide` on the wire, `deleted_text_side` in Python) also puts a zero-length insertion beside a note citation, one in a tracked insertion of its own included, when the citation is the only content at the offset that takes no room in the text (#1940). Beside any other such content, another citation included, the side stops before the citation, as it did. A call without a side places the text as before.
 
 ### Fixed
