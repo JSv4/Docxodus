@@ -273,8 +273,7 @@ internal static partial class IrMarkupRenderer
         // post-pass mirroring WmlComparer.SimplifyMoveMarkupToDelIns (a Word-compat workaround). Operates on
         // the assembled blocks in place before they enter the package.
         if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-            foreach (var block in bodyBlocks)
-                SimplifyMoveMarkup(block);
+            SimplifyMoveMarkup(bodyBlocks);
 
         // Reproduce Word's compare-output normalization of fixed-width tables (materialize the hairline
         // cell-margin/table-indent inset Word backfills), so rendered tables land where Word's do instead
@@ -3174,6 +3173,14 @@ internal static partial class IrMarkupRenderer
         }
     }
 
+    private static void SimplifyMoveMarkup(List<XElement> blocks)
+    {
+        // A preserved range may end between blocks, where the marker has no parent to remove it from.
+        blocks.RemoveAll(b => b.Name == W.moveFromRangeEnd || b.Name == W.moveToRangeEnd);
+        foreach (var block in blocks)
+            SimplifyMoveMarkup(block);
+    }
+
     /// <summary>In-place rewrite of native move markup under one block to plain del/ins (mirrors
     /// <c>WmlComparer</c>'s <c>SimplifyMoveMarkupToDelIns</c>): <c>w:moveFrom</c> → <c>w:del</c>,
     /// <c>w:moveTo</c> → <c>w:ins</c>, and all four range markers removed.</summary>
@@ -3309,8 +3316,7 @@ internal static partial class IrMarkupRenderer
             var noteBlocks = new List<XElement>();
             RenderBlockOpsWordShaped(diff.Ops, state, noteBlocks);
             if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-                foreach (var b in noteBlocks)
-                    SimplifyMoveMarkup(b);
+                SimplifyMoveMarkup(noteBlocks);
 
             // Strip engine-internal pt bookkeeping from the rendered blocks.
             foreach (var b in noteBlocks)
@@ -3547,8 +3553,7 @@ internal static partial class IrMarkupRenderer
         var blocks = new List<XElement>();
         RenderBlockOpsWordShaped(diff.Ops, state, blocks);
         if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-            foreach (var b in blocks)
-                SimplifyMoveMarkup(b);
+            SimplifyMoveMarkup(blocks);
         newRoot.Add(blocks);
 
         ImportStorySourcedRelationships(diff, state, clonesBefore, newPart, rightMain,
@@ -3756,8 +3761,7 @@ internal static partial class IrMarkupRenderer
         var blocks = new List<XElement>();
         RenderBlockOpsWordShaped(diff.Ops, state, blocks);
         if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-            foreach (var b in blocks)
-                SimplifyMoveMarkup(b);
+            SimplifyMoveMarkup(blocks);
 
         // The story's bookmarks and comment ranges between blocks ride with the rendered blocks (issue #1149).
         root.Elements().Where(e => IsBlockContent(e) || IsBlockLevelMarker(e)).Remove();

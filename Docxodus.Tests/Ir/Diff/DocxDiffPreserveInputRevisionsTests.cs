@@ -7,6 +7,8 @@ using System.Xml.Linq;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using Docxodus;
+using Docxodus.Ir;
+using Docxodus.Ir.Diff;
 using Docxodus.Tests.Ir;
 using Xunit;
 using WordType = DocumentFormat.OpenXml.WordprocessingDocumentType;
@@ -355,6 +357,49 @@ public class DocxDiffPreserveInputRevisionsTests
         Assert.Equal(2, foreignIds.Count);
         Assert.Equal(foreignIds.Count, foreignIds.Distinct().Count());
         Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(result));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_move_ends_after_its_paragraph_when_another_paragraph_changes(bool moveParagraphMark)
+    {
+        string Half(string kind, int id)
+        {
+            const string revision = "w:author=\"Ada\" w:date=\"2024-02-01T00:00:00Z\"";
+            string mark = moveParagraphMark
+                ? $"<w:pPr><w:rPr><w:{kind} w:id=\"{id + 2}\" {revision}/></w:rPr></w:pPr>"
+                : "";
+            return $"<w:p>{mark}<w:{kind}RangeStart w:id=\"{id}\" w:name=\"route\" {revision}/>" +
+                $"<w:{kind} w:id=\"{id + 1}\" {revision}>{R("North pier")}</w:{kind}></w:p>" +
+                $"<w:{kind}RangeEnd w:id=\"{id}\"/>";
+        }
+
+        WmlDocument Draft(string day) => IrTestDocuments.FromBodyXml(
+            $"<w:p>{R("Depart on " + day)}</w:p>" + Half("moveFrom", 20) +
+            $"<w:p>{R("South pier")}</w:p>" + Half("moveTo", 30));
+
+        var left = Draft("Friday");
+        var right = Draft("Saturday");
+        var result = DocxDiff.Compare(left, right, Preserve());
+        var body = MainXDoc(result).Descendants(W + "body").Single();
+        foreach (string kind in new[] { "moveFrom", "moveTo" })
+        {
+            var start = body.Descendants(W + (kind + "RangeStart")).Single();
+            var end = body.Elements(W + (kind + "RangeEnd")).Single();
+            Assert.Equal((string?)start.Attribute(W + "id"), (string?)end.Attribute(W + "id"));
+            Assert.Same(start.Parent, end.ElementsBeforeSelf().Last());
+            Assert.Equal("North pier", start.ElementsAfterSelf(W + kind).Single().Value);
+        }
+        Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(result));
+        Assert.Equal(BodyText(RevisionProcessor.RejectRevisions(left)), BodyText(RevisionProcessor.RejectRevisions(result)));
+
+        var settings = new IrDiffSettings { PreserveInputRevisions = true, SimplifyMoveMarkup = true };
+        var read = new IrReaderOptions { RevisionView = Docxodus.Ir.RevisionView.Accept };
+        var script = IrEditScriptBuilder.Build(IrReader.Read(left, read), IrReader.Read(right, read), settings);
+        var simplified = IrMarkupRenderer.Render(script, left, right, settings);
+        Assert.DoesNotContain(MainXDoc(simplified).Descendants(),
+            e => e.Name.LocalName.StartsWith("move", StringComparison.Ordinal));
     }
 
     [Fact]
