@@ -279,6 +279,8 @@ internal static class IrCompositeMarkupRenderer
 
                 // The base's and the reviewers' surviving bookmarks can share ids; renumber them unique,
                 // each start kept with its own end (issue #840).
+                if (IrMarkupRenderer.JoinCompositeBookmarks(bodyEl))
+                    main.PutXDocument();
                 BookmarkIds.MakeUnique(main);
 
                 // Declare the namespaces the reviewers' cloned content uses on the output part roots —

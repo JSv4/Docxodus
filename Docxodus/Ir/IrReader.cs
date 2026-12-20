@@ -707,14 +707,16 @@ internal static class IrReader
     internal static string BookmarkEndName(XElement marker)
     {
         var id = (string?)marker.Attribute(W + "id") ?? string.Empty;
-        var names = marker.Document is { } document
-            ? BookmarkNamesById.GetValue(document, d => d.Descendants(W + "bookmarkStart")
-                .Where(s => s.Attribute(W + "id") is not null && s.Attribute(W + "name") is not null)
-                .GroupBy(s => (string)s.Attribute(W + "id")!)
-                .ToDictionary(g => g.Key, g => (string)g.First().Attribute(W + "name")!, StringComparer.Ordinal))
-            : null;
+        var names = marker.Document is { } document ? BookmarkNames(document) : null;
         return names?.GetValueOrDefault(id) ?? "#" + id;
     }
+
+    /// <summary>The names of the bookmarks of one source part, by id, read once per part.</summary>
+    internal static Dictionary<string, string> BookmarkNames(XDocument document) =>
+        BookmarkNamesById.GetValue(document, d => d.Descendants(W + "bookmarkStart")
+            .Where(s => s.Attribute(W + "id") is not null && s.Attribute(W + "name") is not null)
+            .GroupBy(s => (string)s.Attribute(W + "id")!)
+            .ToDictionary(g => g.Key, g => (string)g.First().Attribute(W + "name")!, StringComparer.Ordinal));
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<XDocument, Dictionary<string, string>>
         BookmarkNamesById = new();
