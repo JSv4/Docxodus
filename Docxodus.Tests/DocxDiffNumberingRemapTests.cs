@@ -1226,9 +1226,11 @@ public class DocxDiffNumberingRemapTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ReusingAListPreservesTheNewItemsInheritedNumberFont(bool consolidate)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void ReusingAListPreservesTheNewItemsInheritedNumberFont(bool consolidate, bool fixedFont)
     {
         const string styles = """
             <w:style w:type="paragraph" w:styleId="Body" w:default="1"><w:rPr><w:rFonts w:ascii="Georgia"/></w:rPr></w:style>
@@ -1237,8 +1239,8 @@ public class DocxDiffNumberingRemapTests
         const string instance = """<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>""";
         var definition = ListDefinition(0, "decimal");
         var body = ListItem("West", 1) + ListItem("East", 1);
-        var original = Ir.IrTestDocuments.FromParts(body, styles, definition.Replace("</w:lvl>",
-            "<w:rPr><w:rFonts w:ascii=\"Georgia\"/></w:rPr></w:lvl>") + instance);
+        var before = fixedFont ? definition.Replace("</w:lvl>", "<w:rPr><w:rFonts w:ascii=\"Georgia\"/></w:rPr></w:lvl>") : definition;
+        var original = Ir.IrTestDocuments.FromParts(body, styles, before + instance);
         var revised = Ir.IrTestDocuments.FromParts(body + ListItem("South", 1)
             .Replace("<w:pPr>", "<w:pPr><w:pStyle w:val=\"Code\"/>"), styles, definition + instance);
 
@@ -1254,7 +1256,9 @@ public class DocxDiffNumberingRemapTests
             return (string?)definition.Descendants(W + "rFonts").SingleOrDefault()?.Attribute(W + "ascii");
         }
         Assert.Null(Font(RevisionProcessor.AcceptRevisions(result)));
-        Assert.Equal("Georgia", Font(RevisionProcessor.RejectRevisions(result)));
+        Assert.Equal(fixedFont ? "Georgia" : null, Font(RevisionProcessor.RejectRevisions(result)));
+        if (!fixedFont)
+            Assert.Empty(OpenParts(result).Main.Descendants(W + "pPrChange"));
     }
 
     [Theory]
