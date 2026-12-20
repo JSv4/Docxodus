@@ -5620,11 +5620,10 @@ internal static partial class IrMarkupRenderer
             var (first, second) = (copies[0].Ancestors(W.p).First(), copies[1].Ancestors(W.p).First());
             if (first == second)
                 continue; // the start's copies already made this pair one paragraph
-            // A copy where a field spanning paragraphs opens stays as it is: one paragraph would hold both copies' begins,
-            // and the field pass that follows would read them as one field. Two copies' ends in one paragraph it keeps one
-            // of (issue #1956).
-            if (!OpensNoField(first) || !OpensNoField(second) ||
-                !IsWholeCopy(first, WholeBlockRevision(first)!) || !IsWholeCopy(second, WholeBlockRevision(second)!) ||
+            // Never move the opening of a spanning field across another paragraph.
+            if (first.ElementsAfterSelf().FirstOrDefault() != second && (OpensField(first) || OpensField(second)))
+                return false;
+            if (!IsWholeCopy(first, WholeBlockRevision(first)!) || !IsWholeCopy(second, WholeBlockRevision(second)!) ||
                 !BringReplacedCopiesTogether(first, second, ref moved) ||
                 !FoldReplacedCopies(first, second, zipAtBookmarks: true))
                 return false;
@@ -5639,9 +5638,8 @@ internal static partial class IrMarkupRenderer
         return true;
     }
 
-    /// <summary>Whether every field that opens in <paramref name="paragraph"/> ends there.</summary>
-    private static bool OpensNoField(XElement paragraph) =>
-        !IrReader.UnmatchedFieldCharacterTypes(paragraph.Descendants(W.fldChar)).Contains("begin");
+    private static bool OpensField(XElement paragraph) =>
+        IrReader.UnmatchedFieldCharacterTypes(paragraph.Descendants(W.fldChar)).Contains("begin");
 
     /// <summary>
     /// Put two copies of a paragraph replaced whole, one inserted and one deleted, side by side, the earlier first, by
@@ -6626,6 +6624,33 @@ internal static partial class IrMarkupRenderer
             aLink.Add(children);
             return [aLink];
         }
+        // A whole control has a pair of range markers across each edge. If the
+        // control itself is unchanged, keep one shell without either pair.
+        static XElement? OnlyControl(XElement p)
+        {
+            if (p.Elements().Where(e => e.Name != W.pPr).ToList() is not [var before, var control, var after] ||
+                control.Name != W.sdt || control.Element(W.sdtContent) is not { } content ||
+                content.Elements().ToList() is not [var open, .., var close])
+                return null;
+            bool deleted = WholeBlockRevision(p) == W.del;
+            var start = deleted ? W.customXmlDelRangeStart : W.customXmlInsRangeStart;
+            var end = deleted ? W.customXmlDelRangeEnd : W.customXmlInsRangeEnd;
+            bool Pair(XElement a, XElement b) => a.Name == start && b.Name == end &&
+                a.Attribute(W.id) is { } id && id.Value == (string?)b.Attribute(W.id);
+            return Pair(before, open) && Pair(close, after) ? content : null;
+        }
+        static XElement Shell(XElement content) =>
+            new(W.sdt, content.Parent!.Attributes(), content.Parent.Elements().Where(e => e != content));
+        if (first.Name == W.p && OnlyControl(first) is { } aContent && OnlyControl(second) is { } bContent &&
+            IrHasher.SameMarkup(Shell(aContent), Shell(bContent)) &&
+            ZipAtSharedBookmarks(aContent, bContent) is { } merged)
+        {
+            var edges = new[] { aContent, bContent }.SelectMany(c => new[] { c.Elements().First(), c.Elements().Last() }).ToHashSet();
+            merged.RemoveAll(edges.Contains);
+            merged.ForEach(child => child.Remove());
+            aContent.ReplaceNodes(merged);
+            return [aContent.Parent!];
+        }
         var shared = Markers(first).Select(Key).Intersect(Markers(second).Select(Key)).ToHashSet();
         List<(List<XElement> Gap, XElement? Marker)>? Split(XElement paragraph)
         {
@@ -6634,10 +6659,6 @@ internal static partial class IrMarkupRenderer
             foreach (var child in paragraph.Elements().Where(e => e.Name != W.pPr))
                 if (Marker(child) is { } marker && shared.Contains(Key(marker)))
                 {
-                    // Interleaving at a bookmark inside a field would put the
-                    // other copy's text into this field's result.
-                    if (IrReader.UnmatchedFieldCharacterTypes(gap.SelectMany(e => e.Descendants(W.fldChar))).Contains("begin"))
-                        return null;
                     parts.Add((gap, child));
                     gap = new List<XElement>();
                 }
@@ -6650,6 +6671,25 @@ internal static partial class IrMarkupRenderer
             !a.Select(part => part.Marker is null ? null : Key(Marker(part.Marker)!))
                 .SequenceEqual(b.Select(part => part.Marker is null ? null : Key(Marker(part.Marker)!))))
             return null;
+        // Interleaving inside a field would put the other copy's text into its
+        // result. Share only matching openers for one field spanning paragraphs.
+        static bool Opens(List<XElement> gap) =>
+            IrReader.UnmatchedFieldCharacterTypes(gap.SelectMany(e => e.Descendants(W.fldChar))).Contains("begin");
+        foreach (var (left, right) in a.Zip(b))
+        {
+            if (!Opens(left.Gap) && !Opens(right.Gap))
+                continue;
+            if (first.Name != W.p || first.Parent is not { } container ||
+                first.Descendants(W.fldChar).Count() != 2 || second.Descendants(W.fldChar).Count() != 2 ||
+                OpeningFieldRuns(first, WholeBlockRevision(first)!, left.Gap) is not { } x ||
+                OpeningFieldRuns(second, WholeBlockRevision(second)!, right.Gap) is not { } y ||
+                Instruction(x) != Instruction(y) || !DropsUnmatchedFieldCharacters(container, [y[0]]) ||
+                x[^1].Element(W.fldChar)!.ElementsAfterSelf().Any() || y[^1].Element(W.fldChar)!.ElementsAfterSelf().Any())
+                return null;
+            left.Gap.RemoveRange(0, x.Count);
+            right.Gap.RemoveRange(0, y.Count);
+            left.Gap.InsertRange(0, x[0].Parent!.Name == W.ins ? x : y);
+        }
         return a.Zip(b).SelectMany(pair => pair.First.Gap.Concat(pair.Second.Gap)
             .Concat(new[] { pair.First.Marker, pair.Second.Marker }.OfType<XElement>())).ToList();
     }
@@ -6850,10 +6890,10 @@ internal static partial class IrMarkupRenderer
     /// begin and instruction runs, then a separator possibly followed by result content in the same run.
     /// Each run is in its own <paramref name="revision"/>
     /// (<c>w:ins</c> or <c>w:del</c>), as a paragraph replaced whole is drawn. Null for any other start.</summary>
-    private static List<XElement>? OpeningFieldRuns(XElement paragraph, XName revision)
+    private static List<XElement>? OpeningFieldRuns(XElement paragraph, XName revision, IEnumerable<XElement>? children = null)
     {
         var runs = new List<XElement>();
-        foreach (var child in paragraph.Elements().Where(e => e.Name != W.pPr))
+        foreach (var child in children ?? paragraph.Elements().Where(e => e.Name != W.pPr))
         {
             if (child.Name != revision || child.Elements().Count() != 1 || child.Element(W.r) is not { } run)
                 return null;

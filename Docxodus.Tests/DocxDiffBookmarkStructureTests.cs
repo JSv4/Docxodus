@@ -227,11 +227,9 @@ public class DocxDiffBookmarkStructureTests
     [Theory]
     [InlineData("a field opens in the heading")]
     [InlineData("a content control holds the bookmark")]
-    public void Compare_HeadingRewordedWhereOneParagraphCannotHoldBoth_KeepsEachVersionWhole(string shape)
+    public void Compare_HeadingRewordedInAFieldOrControl_KeepsOneBookmark(string shape)
     {
-        // Review findings on the fix for #1951: one paragraph standing for both copies held both copies' begins of a field
-        // that ends in the next paragraph, so the field pass read them as one field and broke it in both views; and one
-        // bookmark from one copy's content control to the other's crossed the control's edge. Such copies stay as they are.
+        // One bookmark must not cross the control boundary or leave a duplicate field opener.
         const string open = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> DOCVARIABLE Clause </w:instrText></w:r>" +
             "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>";
         string Doc(string heading) => shape == "a field opens in the heading"
@@ -244,6 +242,9 @@ public class DocxDiffBookmarkStructureTests
 
         var redline = DocxCompare.Compare(original, revised);
 
+        Assert.Empty(SchemaErrors(redline).Except(SchemaErrors(original)).Except(SchemaErrors(revised)));
+        Assert.Equal(FieldCharacters(revised), FieldCharacters(redline));
+        Assert.Single(BookmarkMarkers(redline).Names, "_RefClause");
         var (accepted, rejected) = (RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline));
         Assert.Equal(FieldCharacters(revised), FieldCharacters(accepted));
         Assert.Equal(FieldCharacters(original), FieldCharacters(rejected));
@@ -257,7 +258,28 @@ public class DocxDiffBookmarkStructureTests
             var body = w.MainDocumentPart!.Document!.Body!;
             var start = body.Descendants<BookmarkStart>().Single(b => b.Name?.Value == "_RefClause");
             Assert.Same(start.Parent, body.Descendants<BookmarkEnd>().Single(e => e.Id?.Value == start.Id?.Value).Parent);
+            if (shape == "a content control holds the bookmark")
+                Assert.IsType<SdtContentRun>(start.Parent);
         }
+    }
+
+    [Fact]
+    public void Compare_RewordedHeadingWithChangedControlTag_PreservesEachTag()
+    {
+        static WmlDocument Heading(string tag, string text) => Ir.IrTestDocuments.FromBodyXml($"""
+            <w:p><w:sdt><w:sdtPr><w:tag w:val="{tag}"/></w:sdtPr><w:sdtContent>
+              <w:bookmarkStart w:id="1" w:name="Heading"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id="1"/>
+            </w:sdtContent></w:sdt></w:p>
+            """);
+        var redline = DocxCompare.Compare(Heading("shipping", "Shipment of the goods"), Heading("terms", "Payment terms"));
+        static string? ControlTag(WmlDocument doc)
+        {
+            using var ms = new MemoryStream(doc.DocumentByteArray);
+            using var w = WordprocessingDocument.Open(ms, false);
+            return w.MainDocumentPart!.Document!.Body!.Descendants<Tag>().Single().Val?.Value;
+        }
+        Assert.Equal("terms", ControlTag(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Equal("shipping", ControlTag(RevisionProcessor.RejectRevisions(redline)));
     }
 
     [Fact]
@@ -1046,8 +1068,7 @@ public class DocxDiffBookmarkStructureTests
     {
         // Issue #1957: a reworded paragraph that ends a field opened in an earlier paragraph kept a copy of its bookmark per
         // side, as one paragraph holding both copies held both copies' field ends. The field pass now keeps one end for such
-        // a paragraph (#1956), so the copies become one paragraph around one bookmark. A paragraph that opens such a field
-        // still keeps a copy per side.
+        // a paragraph (#1956), so the copies become one paragraph around one bookmark.
         static WmlDocument Doc(string heading) => Ir.IrTestDocuments.FromBodyXml(
             "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> DOCVARIABLE Clause </w:instrText></w:r>" +
             "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Start of the result.</w:t></w:r></w:p>" +
