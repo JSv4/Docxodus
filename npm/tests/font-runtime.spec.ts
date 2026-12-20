@@ -573,6 +573,21 @@ test.describe('browser configured font runtime', () => {
     expect(strict.report.fonts.every((font: any) => font.status === 'load_failed')).toBe(true);
   });
 
+  test('large base64 faces reach font validation without exhausting the stack', async ({ page }) => {
+    const face = Buffer.alloc(12 * 1024 * 1024);
+    corruptFont.copy(face);
+    face.writeUInt32BE(face.length, 8);
+    const failure = await convertFailure(page, fontPlan(face, { sha256: '0'.repeat(64) }));
+    expect(failure.phase).toBe('font_loading');
+    expect(failure.message).toContain('do not match sha256');
+  });
+
+  test('rejects noncanonical padding even if the bytes decode correctly', async ({ page }) => {
+    const plan = fontPlan(corruptFont);
+    plan.bytesBase64 = plan.bytesBase64.slice(0, -3) + 'B==';
+    expect((await convertFailure(page, plan)).message).toContain('canonical base64');
+  });
+
   test('rejects digest mismatches and resolver drift across pristine retries', async ({ page }) => {
     const invalidDigest = await convertFailure(page, fontPlan(validFont, { sha256: '0'.repeat(64) }));
     expect(invalidDigest).toEqual(expect.objectContaining({

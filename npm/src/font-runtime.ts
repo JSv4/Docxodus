@@ -565,8 +565,7 @@ function integer(value: unknown, label: string, minimum: number, maximum: number
 
 function canonicalBase64(value: unknown, expectedBytes: number, label: string): Uint8Array {
   const expectedCharacters = 4 * Math.ceil(expectedBytes / 3);
-  if (typeof value !== "string" || value.length !== expectedCharacters || value.length % 4 !== 0
-    || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+  if (typeof value !== "string" || value.length !== expectedCharacters) {
     throw new BrowserFontError("invalid_response", `${label} must be canonical padded base64 without whitespace.`);
   }
   let decoded: string;
@@ -578,15 +577,13 @@ function canonicalBase64(value: unknown, expectedBytes: number, label: string): 
   if (decoded.length !== expectedBytes) {
     throw new BrowserFontError("invalid_response", `${label} byte length does not match its metadata.`);
   }
-  const bytes = new Uint8Array(decoded.length);
-  for (let index = 0; index < decoded.length; index++) bytes[index] = decoded.charCodeAt(index);
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  if (globalThis.btoa(binary) !== value) {
+  // Round-tripping also rejects whitespace and nonzero padding bits. A regex repeating
+  // groups of four characters can exhaust the browser stack on large fonts (#1978).
+  if (globalThis.btoa(decoded) !== value) {
     throw new BrowserFontError("invalid_response", `${label} is not canonical base64.`);
   }
+  const bytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index++) bytes[index] = decoded.charCodeAt(index);
   return bytes;
 }
 
