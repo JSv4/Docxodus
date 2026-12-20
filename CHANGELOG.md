@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [17.3.0] - 2026-12-20
+
 ### Changed
 
 - Word markup starts with red for the first author and blue for the second. The eight author colours and the green for moves follow the colours reported for a fresh Word session (#1981).
