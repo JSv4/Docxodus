@@ -1236,13 +1236,17 @@ internal static class IrReader
 
     /// <summary>The walk behind <see cref="UnmatchedFieldCharacters"/>, lazily, so a caller that only asks whether
     /// there is one stops at the first.</summary>
-    private static IEnumerable<string> UnmatchedFieldCharacterTypes(XElement paragraph)
+    private static IEnumerable<string> UnmatchedFieldCharacterTypes(XElement paragraph) => UnmatchedFieldCharacterTypes(
+        paragraph.Descendants(W + "fldChar").Where(fldChar => fldChar.Ancestors(W + "p").FirstOrDefault() == paragraph));
+
+    /// <summary>The types of the field characters among <paramref name="fieldCharacters"/>, taken in order, that close
+    /// or separate no field begun before them, then one <c>begin</c> per field left open. Empty when the fields they
+    /// hold are whole. The redline renderer walks a stored story's characters with it (issue #1956).</summary>
+    internal static IEnumerable<string> UnmatchedFieldCharacterTypes(IEnumerable<XElement> fieldCharacters)
     {
         var depth = 0;
-        foreach (var fldChar in paragraph.Descendants(W + "fldChar"))
+        foreach (var fldChar in fieldCharacters)
         {
-            if (fldChar.Ancestors(W + "p").FirstOrDefault() != paragraph)
-                continue;
             switch ((string?)fldChar.Attribute(W + "fldCharType"))
             {
                 case "begin":

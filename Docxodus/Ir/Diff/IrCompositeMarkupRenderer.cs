@@ -182,8 +182,9 @@ internal static class IrCompositeMarkupRenderer
                 // These are live body nodes; note parts have their own id space and are rendered separately.
                 IrMarkupRenderer.ReconcileCompositeBookmarkClones(state, authors);
                 state.CompositeBookmarks = null;
-                // A field spanning paragraphs whose opening paragraph a reviewer replaced keeps one begin (issue #1952).
-                IrMarkupRenderer.ShareReplacedFieldOpeners(bodyEl);
+                // A field spanning paragraphs whose opening or ending paragraph a reviewer replaced keeps one begin and one end
+                // (issues #1952, #1956).
+                IrMarkupRenderer.ShareReplacedFieldCharacters(bodyEl);
                 main.PutXDocument();
 
                 // NOTE SCOPES (N-way): rewrite reviewer-sourced body note references into the base-anchored
