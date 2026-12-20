@@ -128,9 +128,9 @@ one, and otherwise default to Segoe UI 9 pt.
 
 **The Word presentation itself.**
 
-- Its author palette starts with Word's first two author colours, `#0078D4` and `#D13438`. The other
-  six (`#5C2E91`, `#038387`, `#CA5010`, `#498205`, `#C239B3`, `#986F0B`) are this implementation's
-  choice and were not measured from Word.
+- The author palette starts afresh for each document. The colours reported for a new Word session
+  in #1981 are `#D13438`, `#0078D4`, `#881798`, `#498205`, `#E3008C`, `#8764B8`, `#038387` and `#986F0B`.
+  Moves use `#2C6234` independently of the author.
 - Its change bar sits 30pt left of the text column.
 
 These apply with or without balloons, so they are listed under `### Changed`.

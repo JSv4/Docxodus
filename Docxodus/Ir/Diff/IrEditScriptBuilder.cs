@@ -808,6 +808,10 @@ internal static class IrEditScriptBuilder
         }
     }
 
+    /// <summary>The <c>w:footnote</c> or <c>w:endnote</c> a note scope was read from, when the IR kept its source.</summary>
+    private static System.Xml.Linq.XElement? NoteShell(IrScope note) =>
+        note.Blocks.Count > 0 ? note.Blocks[0].Source.Element?.Parent : null;
+
     /// <summary>
     /// Diff one note store (footnotes OR endnotes) under the oracle's NOTE CORRESPONDENCE semantics.
     ///
@@ -897,7 +901,12 @@ internal static class IrEditScriptBuilder
             bool hasRealChange = ops.Any(o => o.Kind is not IrEditOpKind.EqualBlock);
             bool idShifted = hasLeft && hasRight && leftId != rightId;
             bool emptyInsert = hasRight && !hasLeft && ops.Count == 0;
-            if (hasRealChange || idShifted || emptyInsert)
+            // Likewise a matched note whose only change is a bookmark in its text, which the IR leaves out (rule N3):
+            // its all-equal ops let the renderer draw the revised note and carry the original's bookmarks back, as it
+            // does for a body paragraph (issue #1957). Without them the original's copy of the note stood.
+            bool bookmarksDiffer = hasLeft && hasRight && !hasRealChange &&
+                IrMarkupRenderer.InlineBookmarksDiffer(NoteShell(leftStore.Notes[leftId!]), NoteShell(rightStore.Notes[rightId!]));
+            if (hasRealChange || idShifted || emptyInsert || bookmarksDiffer)
                 diffs.Add(new IrNoteDiff(kind, scopeId, IrNodeList.From(ops), hasLeft ? leftId : null));
         }
         return diffs;

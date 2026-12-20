@@ -207,13 +207,22 @@ test.describe('Placeholder spaces and the document\'s own spaces (issue #1940)',
     expect(await saved(page)).toEqual({ paragraphs: ['Before', 'abc', 'n', 'After'], refused: 0 });
   });
 
-  test('control: Enter right after typing a word and two spaces into an empty paragraph splits after the one space kept', async ({ page }) => {
+  test('Enter after typing two spaces into an empty paragraph keeps both spaces', async ({ page }) => {
     await open(page, p(run('Before')) + p('') + p(run('After')));
     await caret(page, 1);
     await page.keyboard.type('ab  ');
     await page.keyboard.press('Enter');
     await page.keyboard.type('n');
-    expect(await saved(page)).toEqual({ paragraphs: ['Before', 'ab ', 'n', 'After'], refused: 0 });
+    expect(await saved(page)).toEqual({ paragraphs: ['Before', 'ab  ', 'n', 'After'], refused: 0 });
+  });
+
+  test('plain text in an empty paragraph keeps spaces at both ends and before a break', async ({ page }) => {
+    await open(page, p(run('Before')) + p('') + p(run('After')));
+    await caret(page, 1);
+    await page.keyboard.type('  first ');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('second   ');
+    expect(await saved(page)).toEqual({ paragraphs: ['Before', '  first |second   ', 'After'], refused: 0 });
   });
 
   test('control: Bold right after typing into an empty paragraph takes the selected text', async ({ page }) => {
@@ -295,7 +304,7 @@ test.describe('Placeholder spaces and the document\'s own spaces (issue #1940)',
     expect(await saved(page)).toEqual({ paragraphs: ['Before', 'ab**XY**', 'After'], refused: 0 });
   });
 
-  test('text typed at the end of a list item whose first commit dropped its trailing spaces goes in after them', async ({ page }) => {
+  test('text typed at the end of a list item whose first commit kept its trailing spaces goes in after them', async ({ page }) => {
     await open(page, p(run('Before')) + listItem('') + p(run('After')));
     await caret(page, 1);
     await page.keyboard.type('ab  ');

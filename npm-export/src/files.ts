@@ -39,15 +39,15 @@ interface StagedArtifact extends ArtifactPublication {
   committed: boolean;
 }
 
-function sameIdentity(
-  left: BigIntStats,
-  right: BigIntStats,
-): boolean {
+function sameArtifact(left: BigIntStats, right: BigIntStats): boolean {
   return left.dev === right.dev
     && left.ino === right.ino
     && left.size === right.size
-    && left.mtimeNs === right.mtimeNs
-    && left.ctimeNs === right.ctimeNs;
+    && left.mtimeNs === right.mtimeNs;
+}
+
+function sameIdentity(left: BigIntStats, right: BigIntStats): boolean {
+  return sameArtifact(left, right) && left.ctimeNs === right.ctimeNs;
 }
 
 function portablePathKey(path: string): string {
@@ -265,11 +265,16 @@ async function stageArtifact(
       || identity.size !== BigInt(bytes.byteLength)) {
       throw new Error("staged artifact identity or length changed during writing");
     }
+    // Check change time while the writer is open. Closing it can update ctime on NTFS,
+    // just as linking the stage into place can on other filesystems.
+    if (!sameIdentity(identity, await lstat(temporary, { bigint: true }))) {
+      throw new Error("staged artifact changed before close");
+    }
     await handle.close();
     handle = undefined;
     throwIfPublicationAborted(signal);
     const pathIdentity = await lstat(temporary, { bigint: true });
-    if (!sameIdentity(identity, pathIdentity) || pathIdentity.isSymbolicLink()) {
+    if (!sameArtifact(identity, pathIdentity) || !pathIdentity.isFile()) {
       throw new Error("staged artifact path was replaced during writing");
     }
     return { ...publication, temporaryPath: temporary, identity, committed: false };
@@ -402,11 +407,7 @@ export async function publishNoReplace(
         artifact.committed = true;
         throwIfPublicationAborted(signal);
         const committedIdentity = await lstat(artifact.destination.resolvedPath, { bigint: true });
-        if (artifact.identity.dev !== committedIdentity.dev
-          || artifact.identity.ino !== committedIdentity.ino
-          || artifact.identity.size !== committedIdentity.size
-          || artifact.identity.mtimeNs !== committedIdentity.mtimeNs
-          || committedIdentity.isSymbolicLink()) {
+        if (!sameArtifact(artifact.identity, committedIdentity) || !committedIdentity.isFile()) {
           throw new Error("committed artifact identity differs from its verified stage");
         }
         throwIfPublicationAborted(signal);

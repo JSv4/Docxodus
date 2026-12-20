@@ -186,9 +186,8 @@ test('control: Enter at the end of an empty paragraph Shift+Enter gave a line br
   expect(failures).toEqual([]);
 });
 
-// A list item stays as the page shows it when its edit commits: emptied, it then goes in from its start, without the
-// space typed before its new text.
-test('control: Enter after typing a space and text into a list item emptied and left', async ({ page }) => {
+// The generated number separator and the space typed into the emptied item both survive.
+test('Enter keeps the leading space typed into an emptied list item', async ({ page }) => {
   await open(page, noteDocument('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
     + `${run('abc')}</w:p>`), false);
   await caretAtEnd(page, 1);
@@ -198,7 +197,7 @@ test('control: Enter after typing a space and text into a list item emptied and 
   await page.keyboard.type(' x');
   await page.keyboard.press('Enter');
   const { paragraphs, failures } = await saved(page, 'li:body:');
-  expect(paragraphs.map((p) => p.text)).toEqual(['1. x', '2.']);
+  expect(paragraphs.map((p) => p.text)).toEqual(['1.  x', '2.']);
   expect(failures).toEqual([]);
 });
 

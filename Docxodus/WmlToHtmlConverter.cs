@@ -2366,13 +2366,12 @@ namespace Docxodus
 
         /// <summary>
         /// The colours of the Word presentation's authors, by author number, wrapping after the last.
-        /// The first two are Word's, measured from Word-printed All Markup PDFs (issue #1300); the
-        /// other six are this implementation's choice, not measured from Word.
+        /// Start each document with the colours reported for a fresh Word session (#1981).
         /// <see cref="WmlToHtmlConverterSettings.AuthorColors"/> overrides them per author.
         /// </summary>
         private static readonly string[] WordAuthorPalette =
         {
-            "#0078D4", "#D13438", "#5C2E91", "#038387", "#CA5010", "#498205", "#C239B3", "#986F0B",
+            "#D13438", "#0078D4", "#881798", "#498205", "#E3008C", "#8764B8", "#038387", "#986F0B",
         };
 
         /// <summary>
@@ -2431,8 +2430,8 @@ namespace Docxodus
             sb.AppendLf("/* Tracked Changes CSS (Word presentation) */");
             sb.AppendLf($"ins.{prefix}ins {{ text-decoration: underline; }}");
             sb.AppendLf($"del.{prefix}del {{ text-decoration: line-through; }}");
-            sb.AppendLf($"ins.{prefix}move-to {{ text-decoration: underline double; color: #00B050; }}");
-            sb.AppendLf($"del.{prefix}move-from {{ text-decoration: line-through double; color: #00B050; }}");
+            sb.AppendLf($"ins.{prefix}move-to {{ text-decoration: underline double; color: #2C6234; }}");
+            sb.AppendLf($"del.{prefix}move-from {{ text-decoration: line-through double; color: #2C6234; }}");
             sb.AppendLf($"span.{prefix}del-marker, span.{prefix}move-from-marker {{");
             sb.AppendLf("    display: inline-block;");
             sb.AppendLf("    width: 2px;");
@@ -2442,11 +2441,8 @@ namespace Docxodus
             sb.AppendLf("}");
             // Word shows no inline mark for a paragraph-mark, formatting or section change: the
             // change bar is the only trace (it shows the detail in balloons, which HTML has not).
-            sb.AppendLf($"span.{prefix}cxml-marker {{ font-weight: bold; }}");
-            sb.AppendLf($"span.{prefix}cxml-ins-start::before, span.{prefix}cxml-del-start::before,");
-            sb.AppendLf($"span.{prefix}cxml-move-from-start::before, span.{prefix}cxml-move-to-start::before {{ content: \"\\27E6\"; }}");
-            sb.AppendLf($"span.{prefix}cxml-ins-end::before, span.{prefix}cxml-del-end::before,");
-            sb.AppendLf($"span.{prefix}cxml-move-from-end::before, span.{prefix}cxml-move-to-end::before {{ content: \"\\27E7\"; }}");
+            // The range still marks the paragraph as changed. Word prints no brackets around it.
+            sb.AppendLf($"span.{prefix}cxml-marker {{ display: none; }}");
             sb.AppendLf($"tr.{prefix}row-del {{ text-decoration: line-through; }}");
             // Word's default cell shading for cell insertions, deletions and merges.
             sb.AppendLf($"td.{prefix}cell-ins {{ background-color: #CCECFF; }}");
@@ -8558,22 +8554,23 @@ namespace Docxodus
 
             var txElementsPrecedingTab = ConvertInline(wordDoc, settings, elementsPrecedingTab, outerField).ToList();
 
+            // Text before the tab that wraps (issue #891), or that a line break ends a line of, takes more than one line,
+            // so it cannot sit in a box pinned to the tab stop: that box would hold every line of it, and the tab and the
+            // text after it would stand beside the first line instead of the last (issue #1961). Such text is laid out in
+            // normal flow, and the tab advances from wherever its last line ends, which is what its measured width is from.
+            var flows = tabElement?.Attribute(PtOpenXml.TabAfterWrappedText) != null ||
+                elementsPrecedingTab.Any(e => e.DescendantsAndSelf().Any(d => d.Name == W.br || d.Name == W.cr));
+
             // Process the tab element to get leader characters
             object? tabSpan = null;
             if (tabElement != null)
             {
-                tabSpan = txElementsPrecedingTab.Count > 0 &&
-                    tabElement.Attribute(PtOpenXml.TabAfterWrappedText) == null &&
-                    CanFlexTabRun(settings, firstTabRun!)
+                tabSpan = txElementsPrecedingTab.Count > 0 && !flows && CanFlexTabRun(settings, firstTabRun!)
                     ? CreateFlexibleTabRun(wordDoc, settings, firstTabRun!)
                     : ConvertRun(wordDoc, settings, firstTabRun!);
             }
 
-            // Text longer than its line wraps, so it cannot sit in a box pinned to the tab stop:
-            // that box would be as wide as one unwrapped line and push the paragraph's container
-            // past the page (issue #891). Lay the text out in normal flow and let the tab advance
-            // from wherever its last line ends.
-            if (tabElement?.Attribute(PtOpenXml.TabAfterWrappedText) != null)
+            if (flows)
                 return txElementsPrecedingTab.Append(tabSpan).ToList();
 
             if (txElementsPrecedingTab.Count > 1 || (txElementsPrecedingTab.Count > 0 && tabSpan != null))

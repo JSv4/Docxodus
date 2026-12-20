@@ -90,6 +90,8 @@ internal sealed record IrNumberingRegistry(
 {
     public Uri? PartUri { get; init; }
 
+    public XDocument? Source { get; init; }
+
     public static readonly IrNumberingRegistry Empty =
         new(new Dictionary<int, IrNum>(), new Dictionary<int, IrAbstractNum>());
 }

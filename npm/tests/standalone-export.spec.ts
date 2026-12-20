@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { generateFootnoteDocx } from './docx-footnote-fixture.js';
+import { balloonDocx, plain, reformatted } from './docx-markup-balloons-fixture.js';
 import { mathDocx } from './docx-math-fixture.js';
 import { generateTableCommentDocx } from './docx-page-map-fixture.js';
 import {
@@ -676,6 +677,26 @@ test.describe('standalone paginated HTML', () => {
     expect(attested.wasmRequests).toBeLessThan(unattested.wasmRequests);
     expect(mismatched.wasmRequests).toBe(unattested.wasmRequests);
     expect(digest(attested.result.html)).toBe(digest(unattested.result.html));
+  });
+
+  test('Word markup aligns table change bars and hides content control boundaries', async ({ page }) => {
+    const source = balloonDocx({ body: reformatted(1, 'Outside', '<w:spacing w:after="120"/>')
+      + '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2160"/><w:gridCol w:w="3600"/></w:tblGrid>'
+      + '<w:tr><w:tc>' + plain('Region') + '</w:tc><w:tc>' + reformatted(2, 'East') + '</w:tc></w:tr></w:tbl>'
+      + '<w:p><w:customXmlInsRangeStart w:id="3" w:author="Lee"/>'
+      + '<w:sdt><w:sdtPr/><w:sdtContent><w:r><w:t>District</w:t></w:r></w:sdtContent></w:sdt>'
+      + '<w:customXmlInsRangeEnd w:id="3"/></w:p>' });
+    const result = await convert(page, source, false, {
+      reviewProfile: 'markup', commentProfile: 'hidden', markupPresentation: 'word',
+    });
+    await page.setContent(result.html);
+    const bars = await page.locator('.page-content .rev-changed-line').evaluateAll(lines =>
+      lines.map(line => line.getBoundingClientRect().left + parseFloat(getComputedStyle(line, '::before').left)));
+    expect(bars).toHaveLength(3);
+    expect(bars[1]).toBeCloseTo(bars[0], 1);
+    await expect(page.locator('.rev-cxml-marker').first()).toBeAttached();
+    await expect(page.locator('.rev-cxml-marker:visible')).toHaveCount(0);
+    await expect(page.getByText('District')).toBeVisible();
   });
 
   test('draws markup in Word style only when asked, and records it in the report', async ({ page }) => {

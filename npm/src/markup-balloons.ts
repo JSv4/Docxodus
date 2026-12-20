@@ -63,9 +63,9 @@ const WORD = {
   font: { family: "Segoe UI", sizePt: 9 },
   /**
    * The Word presentation's author colours (WmlToHtmlConverter.WordAuthorPalette), for HTML that does
-   * not carry them. Only the first two are Word's; the rest are this implementation's choice.
+   * not carry them. Use the same order for comments and revisions (#1981).
    */
-  palette: ["#0078D4", "#D13438", "#5C2E91", "#038387", "#CA5010", "#498205", "#C239B3", "#986F0B"],
+  palette: ["#D13438", "#0078D4", "#881798", "#498205", "#E3008C", "#8764B8", "#038387", "#986F0B"],
   /** Word's pale comment fills for its first two author colours. */
   paleFills: { "#0078D4": "#D5EDFF", "#D13438": "#F8DCDD" } as Record<string, string>,
 };

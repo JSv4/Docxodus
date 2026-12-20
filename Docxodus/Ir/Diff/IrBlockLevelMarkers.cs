@@ -741,25 +741,31 @@ internal static partial class IrMarkupRenderer
 
     /// <summary>Marker-only table and cell reviewers also contribute the bookmarks and comments inside paragraphs
     /// (issue #1812).</summary>
-    internal static bool CompositeMarkersDiffer(XElement? left, XElement? right)
+    internal static bool CompositeMarkersDiffer(XElement? left, XElement? right) =>
+        BlockLevelMarkersDiffer(left, right) || !InlineMarkers(left, comments: true).SequenceEqual(InlineMarkers(right, comments: true));
+
+    /// <summary>Whether two containers the IR found equal differ in the bookmarks inside their paragraphs, by name and
+    /// place: a note whose only change is a bookmark added, removed, renamed or moved in its text (issue #1957).</summary>
+    internal static bool InlineBookmarksDiffer(XElement? left, XElement? right) =>
+        !InlineMarkers(left, comments: false).SequenceEqual(InlineMarkers(right, comments: false));
+
+    /// <summary>The bookmark markers, and with <paramref name="comments"/> the comment markers, in the paragraphs of
+    /// <paramref name="container"/>, each with its paragraph's index and its offset in that paragraph's text.</summary>
+    private static IEnumerable<(int Paragraph, int Offset, string Key)> InlineMarkers(XElement? container, bool comments)
     {
-        static IEnumerable<(int Paragraph, int Offset, string Key)> Inline(XElement? container)
+        int paragraph = 0;
+        foreach (var p in container?.DescendantsAndSelf(W.p) ?? Enumerable.Empty<XElement>())
         {
-            int paragraph = 0;
-            foreach (var p in container?.DescendantsAndSelf(W.p) ?? Enumerable.Empty<XElement>())
+            int offset = 0;
+            foreach (var element in p.Descendants())
             {
-                int offset = 0;
-                foreach (var element in p.Descendants())
-                {
-                    if (element.Name == W.t) offset += element.Value.Length;
-                    if ((element.Name == W.bookmarkStart || element.Name == W.bookmarkEnd) && IsRunLevelBookmark(element) ||
-                        IsCommentMarker(element))
-                        yield return (paragraph, offset, MarkerKey(element));
-                }
-                paragraph++;
+                if (element.Name == W.t) offset += element.Value.Length;
+                if ((element.Name == W.bookmarkStart || element.Name == W.bookmarkEnd) && IsRunLevelBookmark(element) ||
+                    comments && IsCommentMarker(element))
+                    yield return (paragraph, offset, MarkerKey(element));
             }
+            paragraph++;
         }
-        return BlockLevelMarkersDiffer(left, right) || !Inline(left).SequenceEqual(Inline(right));
     }
 
     /// <summary>

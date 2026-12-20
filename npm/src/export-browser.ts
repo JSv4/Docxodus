@@ -1976,7 +1976,8 @@ function dataUrlInfo(value: string): { mediaType: string; byteLength: number } |
   if (segments.some((segment) => segment.toLowerCase() !== "base64")) return undefined;
   if (!segments.some((segment) => segment.toLowerCase() === "base64")) return undefined;
   const payload = value.slice(comma + 1);
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload)) {
+  // Repeating a group per quartet exhausts the browser stack on large embedded fonts.
+  if (payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) {
     return undefined;
   }
   const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
@@ -2123,6 +2124,7 @@ function consumeCssFunction(source: string, openParenthesis: number): number {
 }
 
 function decodeCssEscapedText(source: string, stripComments: boolean): string {
+  if (!source.includes("\\") && (!stripComments || !source.includes("/*"))) return source;
   let decoded = "";
   for (let cursor = 0; cursor < source.length;) {
     if (stripComments && source.startsWith("/*", cursor)) {
@@ -4076,6 +4078,19 @@ export async function convertDocxToPaginatedHtml(
       paintParagraphBorders(renderDocument.getElementById("pagination-container") as HTMLElement));
     await runPhase(state, "output_verification", ["table borders"], () =>
       paintTableBorders(renderDocument.getElementById("pagination-container") as HTMLElement));
+    // A cell's paragraph indent is relative to the cell. Measure from the page's
+    // text column once table widths are final, before balloons scale the page (#1980).
+    if (options.markupPresentation === "word") {
+      for (const page of pages) {
+        const column = page.querySelector(".page-content");
+        if (!column) continue;
+        const left = column.getBoundingClientRect().left;
+        const lines = Array.from(page.querySelectorAll<HTMLElement>("td .rev-changed-line"),
+          line => ({ line, indent: line.getBoundingClientRect().left - left }));
+        for (const { line, indent } of lines)
+          line.style.setProperty("--rev-change-bar-indent", `${indent}px`);
+      }
+    }
     // The markup area shrinks each page's content, so it comes after every pass that measures it.
     const balloons = await runPhase(state, "output_verification", ["markup balloons"], () => engine.layoutMarkupBalloons());
     // Pages the balloon appendix added come after the page tree was finalized and named for print.

@@ -250,8 +250,6 @@ internal static partial class IrMarkupRenderer
         };
         state.RightSource = ProjectConsumerDocDefaults(left, right, state);
         state.RightSource = ProjectTableStyleMargins(left, right, state);
-        state.LeftStyleIds = ReadStyleIds(left);
-        state.InsertedParagraphStyleIds = CollectInsertedParagraphStyleIds(script, state);
         state.ChangedDefaultParagraphStyleId = ReadChangedDefaultParagraphStyleId(left, right, state);
 
         if (settings.PreserveInputRevisions)
@@ -475,7 +473,7 @@ internal static partial class IrMarkupRenderer
                 // keeps its w:ins/w:del context; ids are made unique and every start↔end re-paired — so reject ≡
                 // left / accept ≡ right at the bookmark-structure level and every REF/PAGEREF/NOTEREF/HYPERLINK\l
                 // + internal hyperlink anchor still resolves.
-                NormalizeBookmarks(main, BodyBookmarkNames(state.Left), BodyBookmarkNames(state.RightSource), state);
+                NormalizeBookmarks(main, state);
 
                 // Field-context normalization: field plumbing (w:fldChar/w:instrText) is kept across edit
                 // boundaries (AlwaysKeep) so a REF/PAGEREF field is never orphaned, but a boundary may leave the
@@ -863,7 +861,7 @@ internal static partial class IrMarkupRenderer
     /// share one paragraph outright. No fusion across a leading deleted table — the next side then
     /// closes with its own ¶INS.</item>
     /// <item>pPr DISCIPLINE: a shared-pilcrow paragraph carries the NEXT side's direct paragraph
-    /// props (minus a style reference the left universe cannot resolve), with <c>w:pPrChange</c>
+    /// props (minus a style reference neither document defines), with <c>w:pPrChange</c>
     /// recording the base side's when they differ; marked paragraphs keep their own side's pPr and
     /// never a pPrChange.</item>
     /// </list>
@@ -1338,8 +1336,8 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>Detach and clean the inserted paragraph's pPr for use on a shared pilcrow: strip the
-    /// mark-ins (the pilcrow is no longer inserted), engine bookkeeping, and a style reference the
-    /// left universe cannot resolve. Returns null when nothing survives.</summary>
+    /// mark-ins (the pilcrow is no longer inserted), engine bookkeeping, and a style reference
+    /// neither document defines. Returns null when nothing survives.</summary>
     private static XElement? DetachNextSidePPr(XElement insEl, RenderState state)
     {
         XElement? nextPPr = null;
@@ -1600,10 +1598,20 @@ internal static partial class IrMarkupRenderer
             return;
         var left = SourceElement(op.LeftAnchor, state.Left);
         CarryMissingComments(sink[start], left, state.NextId);
-        CarryOriginalOnlyBookmarks(sink[start], left, state);
         ReconcileSectionBreaks(sink[start], left, state);
-        if (sink[start].Name != W.p)
-            ReconcileEqualContainerMarkers(sink[start], left, SourceElement(op.RightAnchor, state.RightSource), state);
+        ReconcileEqualMarkers(sink[start], left, SourceElement(op.RightAnchor, state.RightSource), state);
+    }
+
+    /// <summary>Put the original's markers back into a block, row or cell emitted as the revised document's copy of
+    /// <paramref name="left"/> because the IR found the two equal: the bookmarks in its paragraphs under names the
+    /// revised document does not use (<see cref="CarryOriginalOnlyBookmarks"/>), and both sides' markers between its
+    /// blocks (<see cref="ReconcileEqualContainerMarkers"/>). An unchanged row or cell of an edited table is such a copy
+    /// as much as an unchanged table is (issue #1957).</summary>
+    private static void ReconcileEqualMarkers(XElement emitted, XElement? left, XElement? right, RenderState state)
+    {
+        CarryOriginalOnlyBookmarks(emitted, left, state);
+        if (emitted.Name != W.p)
+            ReconcileEqualContainerMarkers(emitted, left, right, state);
     }
 
     /// <summary>
@@ -1963,10 +1971,7 @@ internal static partial class IrMarkupRenderer
             if (pPr != null)
             {
                 var stamped = StripUnids(new XElement(pPr));
-                // A right-sourced pPr on a PAIRED (Equal) pilcrow follows the paired-paragraph style rule:
-                // a right pStyle the left universe cannot resolve is dropped (Word expresses the format
-                // change in direct props only). Ins/Del cells keep their own side's pPr verbatim, exactly
-                // like split/merge members.
+                // Inserted and deleted cells keep their own paragraph properties.
                 if (cell.Mark == IrCrossParagraphMark.Equal)
                     DropUnresolvableStyleRef(stamped, state);
                 newPara.Add(stamped);
@@ -2189,7 +2194,7 @@ internal static partial class IrMarkupRenderer
                     if (rowOp.LeftRowAnchor is { } ela && leftRowsByAnchor.TryGetValue(ela, out var eleft))
                     {
                         ApplyRowAndCellShellChanges(row, eleft, state);
-                        ReconcileEqualContainerMarkers(row, eleft, src, state);
+                        ReconcileEqualMarkers(row, eleft, src, state);
                     }
                     newTbl.Add(row);
                     break;
@@ -2436,7 +2441,7 @@ internal static partial class IrMarkupRenderer
             if (leftRowSrc != null)
             {
                 ApplyRowAndCellShellChanges(row0, leftRowSrc, state);
-                ReconcileEqualContainerMarkers(row0, leftRowSrc, rightRowSrc, state);
+                ReconcileEqualMarkers(row0, leftRowSrc, rightRowSrc, state);
             }
             newTbl.Add(row0);
             return true;
@@ -2546,7 +2551,7 @@ internal static partial class IrMarkupRenderer
             {
                 foreach (var b in cellSrc.Elements().Where(IsCellContent))
                     newCell.Add(RightClone(b));
-                ReconcileEqualContainerMarkers(newCell, leftCellSrc, cellSrc, state);
+                ReconcileEqualMarkers(newCell, leftCellSrc, cellSrc, state);
             }
             // Do not compare by output ordinal: a middle cellIns shifts every later right cell.  The
             // monotone differ guarantees leftCellSrc is exactly this paired operation's source cell.
@@ -5193,7 +5198,7 @@ internal static partial class IrMarkupRenderer
     // ----------------------------------------------------------------- bookmark normalization
 
     /// <summary>
-    /// Reconcile bookmark markers in the rendered body so every bookmark has a UNIQUE id, a 1:1
+    /// Reconcile bookmark markers in the rendered body and notes so every bookmark has a UNIQUE id, a 1:1
     /// start↔end pairing, and its NAME intact. An edit straddling a bookmark range endpoint — or a
     /// whole-block <c>del(left)+ins(right)</c> bail of a bookmark-bearing paragraph — emits the SAME
     /// bookmark id (and name) on both the <c>w:del</c> (left) and <c>w:ins</c> (right) side, which is
@@ -5214,25 +5219,140 @@ internal static partial class IrMarkupRenderer
     /// resolves. The blessed <c>WmlComparer</c> oracle strips ALL bookmarks on any edit; this preserves
     /// them.
     /// </summary>
-    private static void NormalizeBookmarks(
-        MainDocumentPart main, HashSet<string> leftNames, HashSet<string> rightNames, RenderState state)
+    private static void NormalizeBookmarks(MainDocumentPart main, RenderState state)
     {
-        var doc = main.GetXDocument();
-        var body = doc.Root?.Element(W.body);
-        if (body == null)
-            return;
+        // The body and each note part, with the names that story holds in each document: a name both hold there is
+        // common to it. Notes are reconciled as the body is (issue #1957).
+        var stories = new List<(OpenXmlPart Part, XElement Root, HashSet<string> Left, HashSet<string> Right)>();
+        if (main.GetXDocument().Root?.Element(W.body) is { } body)
+            stories.Add((main, body, BodyBookmarkNames(state.Left), BodyBookmarkNames(state.RightSource)));
+        foreach (var part in new OpenXmlPart?[] { main.FootnotesPart, main.EndnotesPart })
+            if (part?.GetXDocument().Root is { } notes)
+                stories.Add((part, notes, NoteBookmarkNames(state.Left, notes.Name), NoteBookmarkNames(state.RightSource, notes.Name)));
+        var changed = new HashSet<OpenXmlPart>();
+        foreach (var (part, root, left, right) in stories)
+        {
+            // Each document's own copy of the story, where its bookmarks stand (see KeepBookmarkCopy).
+            XElement? Own(IrDocument source) => source.Sources.Values.Select(document => document.Root)
+                .FirstOrDefault(own => own?.Name == (root.Name == W.body ? W.document : root.Name)) is { } own
+                ? (root.Name == W.body ? own.Element(W.body) : own) : null;
+            var original = Own(state.Left);
+            if (CollapseCommonBookmarks(root, left, right, original, Own(state.RightSource)) |
+                TrackRelocatedBookmarks(root, original, left, right, state))
+                changed.Add(part);
+        }
 
+        // (B) Renumber the remaining duplicate ids — a bookmark wholly inside a rewritten / whole-block span, and
+        //     the original's and the revised document's bookmarks that merely share a number (row-level, in
+        //     math, …) — document-wide, each start kept paired with its own end (issue #840). Row-level, math and
+        //     other-story bookmarks can collide too. It writes back each part it changes.
+        BookmarkIds.MakeUnique(main);
+
+        foreach (var (part, root, left, right) in stories)
+            if (TrackOneSidedBookmarks(root, left, right, state) | CloseBookmarks(root))
+                changed.Add(part);
+        foreach (var part in changed)
+            part.PutXDocument();
+    }
+
+    // A single range cannot cover different unchanged words in the two views. Keep the
+    // endpoints of a move in separate revisions when both paragraphs still match exactly.
+    private static bool TrackRelocatedBookmarks(XElement root, XElement? original, HashSet<string> left,
+        HashSet<string> right, RenderState state)
+    {
+        if (original is null || !left.Overlaps(right))
+            return false;
+        static Dictionary<string, XElement> Starts(XElement story) => story.Descendants(W.bookmarkStart)
+            .Where(e => e.Parent?.Name == W.p && e.Attribute(W.name) is not null)
+            .GroupBy(e => (string)e.Attribute(W.name)!).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
+        static XElement? End(XElement start) => start.ElementsAfterSelf(W.bookmarkEnd)
+            .FirstOrDefault(e => (string?)e.Attribute(W.id) == (string?)start.Attribute(W.id));
+        static string? PlainText(XElement paragraph)
+        {
+            if (paragraph.Elements().Any(e => e.Name != W.pPr && e.Name != W.r && e.Name != W.bookmarkStart && e.Name != W.bookmarkEnd) ||
+                paragraph.Elements(W.r).Elements().Any(e => e.Name != W.t && e.Name != W.rPr))
+                return null;
+            return string.Concat(paragraph.Elements(W.r).Elements(W.t).Select(t => t.Value));
+        }
+
+        var before = original.Descendants(W.p).ToList();
+        var after = root.Descendants(W.p).ToList();
+        if (before.Count != after.Count)
+            return false;
+        var targetBySource = before.Zip(after).ToDictionary(pair => pair.First, pair => pair.Second);
+        var sourceByTarget = after.Zip(before).ToDictionary(pair => pair.First, pair => pair.Second);
+        var starts = Starts(root);
+        bool changed = false;
+        foreach (var (name, old) in Starts(original))
+        {
+            var target = targetBySource[old.Parent!];
+            if (!right.Contains(name) || !starts.TryGetValue(name, out var current) || target == current.Parent ||
+                End(old) is not { } oldEnd || End(current) is not { } currentEnd ||
+                PlainText(old.Parent!) is not { Length: > 0 } oldText || PlainText(target) != oldText ||
+                PlainText(current.Parent!) is not { Length: > 0 } newText ||
+                PlainText(sourceByTarget[current.Parent!]) != newText)
+                continue;
+            var offset = 0;
+            foreach (var element in old.Parent!.Elements())
+            {
+                if (element == old || element == oldEnd)
+                {
+                    var copy = StripUnids(new XElement(element));
+                    copy.SetAttributeValue(W.id, (string?)current.Attribute(W.id));
+                    InsertAtTextOffset(target, copy, offset, originalView: true, state.NextId);
+                    WrapMarkerInRevision(copy, RevKind.Del, state);
+                }
+                offset += element.Descendants(W.t).Sum(t => t.Value.Length);
+                if (element == oldEnd)
+                    break;
+            }
+            WrapMarkerInRevision(current, RevKind.Ins, state);
+            WrapMarkerInRevision(currentEnd, RevKind.Ins, state);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>The names of the bookmarks in the note part of <paramref name="source"/> whose root is named
+    /// <paramref name="root"/> (<c>w:footnotes</c> or <c>w:endnotes</c>).</summary>
+    private static HashSet<string> NoteBookmarkNames(IrDocument source, XName root) =>
+        source.Sources.Values.Where(part => part.Root?.Name == root).SelectMany(part => part.Descendants(W.bookmarkStart))
+            .Select(start => (string?)start.Attribute(W.name)).OfType<string>().Where(name => name.Length > 0).ToHashSet();
+
+    // Consolidate has already selected the reviewers' bookmarks. Join only a complete
+    // pair of replacement copies, leaving other ranges to that selection (#1957).
+    internal static bool JoinCompositeBookmarks(XElement body)
+    {
+        var starts = body.Descendants(W.bookmarkStart).Where(IsInWholeBlockRevisedParagraph)
+            .Where(IsRunLevelBookmark).GroupBy(e => (string?)e.Attribute(W.name))
+            .Where(group => group.Key is { Length: > 0 } && group.Count() == 2).ToList();
+        if (starts.Count == 0)
+            return false;
+        var ends = BookmarkIds.PairedStarts(body).ToLookup(pair => pair.Value, pair => pair.Key);
+        bool changed = false;
+        foreach (var pair in starts)
+        {
+            var markers = pair.ToList();
+            var paired = markers.SelectMany(start => ends[start]).ToList();
+            if (paired.Count == 2 && paired.All(IsInWholeBlockRevisedParagraph))
+                changed |= JoinReplacedBookmark(markers, paired, out bool moved) || moved;
+        }
+        return changed;
+    }
+
+    /// <summary>Step (A) of <see cref="NormalizeBookmarks"/> in one story, <paramref name="root"/>: one bookmark for each
+    /// name both documents hold there. <paramref name="originalRoot"/> and <paramref name="revisedRoot"/> are the two
+    /// documents' own copies of the story.</summary>
+    private static bool CollapseCommonBookmarks(XElement root, HashSet<string> leftNames, HashSet<string> rightNames,
+        XElement? originalRoot, XElement? revisedRoot)
+    {
         // Only RUN-LEVEL bookmarks are collapsed, re-homed or repaired here. A bookmark NESTED inside opaque
         // content (a math m:oMath, a w:drawing, a textbox) moves and toggles with its host, so it is never
         // removed or lifted; (B) may still renumber it, since the IR leaves bookmark ids out of the host's hash.
-        var starts = body.Descendants(W.bookmarkStart).Where(IsRunLevelBookmark).ToList();
-        var ends = body.Descendants(W.bookmarkEnd).Where(IsRunLevelBookmark).ToList();
+        var starts = root.Descendants(W.bookmarkStart).Where(IsRunLevelBookmark).ToList();
+        var ends = root.Descendants(W.bookmarkEnd).Where(IsRunLevelBookmark).ToList();
         if (starts.Count == 0 && ends.Count == 0)
-        {
-            // Row-level, math and other-story bookmarks can still collide (see (B)).
-            BookmarkIds.MakeUnique(main);
-            return;
-        }
+            return false;
 
         static string? IdOf(XElement e) => (string?)e.Attribute(W.id);
 
@@ -5241,7 +5361,10 @@ internal static partial class IrMarkupRenderer
         // Resolve the pairs while both revisions still identify their source. Folding one bookmark
         // changes its end's id and removes the tracked paragraph marks. Looking up the next name by
         // id alone can then steal that end, or an unrelated end carried from the original document.
-        var pairedStarts = BookmarkIds.PairedStarts(body);
+        var pairedStarts = BookmarkIds.PairedStarts(root);
+        // Read where the markers stand in each view when first needed, and again after a join moves content.
+        Dictionary<XElement, (int Accept, int Reject)>? places = null;
+        Dictionary<string, int>? originalPlaces = null, revisedPlaces = null;
 
         // (A) Identity-aware collapse. A bookmark present in BOTH sources is UNCHANGED by the edit (only the text
         // around it moved), so it should be a single BARE pair that survives accept AND reject — collapsing the
@@ -5267,8 +5390,8 @@ internal static partial class IrMarkupRenderer
             if (nameStarts.Concat(nameEnds).Any(IsInWholeBlockRevisedParagraph))
             {
                 // A paragraph replaced whole: its deleted and its inserted copy each carry the bookmark (issue #1951).
-                if (JoinReplacedBookmark(nameStarts, nameEnds))
-                    changed = true;
+                if (JoinReplacedBookmark(nameStarts, nameEnds, out bool moved) || moved)
+                    (changed, places) = (true, null);
                 continue;
             }
             if (nameStarts.Concat(nameEnds).Any(IsBlockLevelRevisionMarker))
@@ -5276,8 +5399,12 @@ internal static partial class IrMarkupRenderer
 
             // Enclose both revision copies: a replacement may emit the insertion before the deletion.
             // Keeping the first end would leave the deleted text outside the bookmark on reject.
-            var keepStart = nameStarts[0];
-            var keepEnd = nameEnds.LastOrDefault();
+            places ??= BookmarkViewPlaces(root);
+            originalPlaces ??= BookmarkSourcePlaces(originalRoot);
+            revisedPlaces ??= BookmarkSourcePlaces(revisedRoot);
+            (int, int) Own(string key) => (originalPlaces.GetValueOrDefault(key, -1), revisedPlaces.GetValueOrDefault(key, -1));
+            var keepStart = KeepBookmarkCopy(nameStarts, places, Own("S:" + name)) ?? nameStarts[0];
+            var keepEnd = KeepBookmarkCopy(nameEnds, places, Own("E:" + name)) ?? nameEnds.LastOrDefault();
             foreach (var s in nameStarts)
                 if (!ReferenceEquals(s, keepStart)) { RemoveBookmarkMarker(s); changed = true; }
             foreach (var e in nameEnds)
@@ -5294,18 +5421,20 @@ internal static partial class IrMarkupRenderer
             }
         }
 
-        // (B) Renumber the remaining duplicate ids — a bookmark wholly inside a rewritten / whole-block span, and
-        //     the original's and the revised document's bookmarks that merely share a number (row-level, in
-        //     math, …) — document-wide, each start kept paired with its own end (issue #840).
-        if (BookmarkIds.MakeUnique(main))
-            changed = true;
+        return changed;
+    }
 
+    /// <summary>Step (B2) of <see cref="NormalizeBookmarks"/> in one story, <paramref name="root"/>.</summary>
+    private static bool TrackOneSidedBookmarks(XElement root, HashSet<string> leftNames, HashSet<string> rightNames, RenderState state)
+    {
+        static string? IdOf(XElement e) => (string?)e.Attribute(W.id);
+        bool changed = false;
         // (B2) A bookmark only one document has can straddle unchanged content: the revised document's bookmark
         //     opens in a paragraph both documents share and closes in an inserted one. Its bare start would
         //     survive reject without its end, so it takes the tracked end's revision context.
-        var runLevelEnds = body.Descendants(W.bookmarkEnd).Where(IsRunLevelBookmark)
+        var runLevelEnds = root.Descendants(W.bookmarkEnd).Where(IsRunLevelBookmark)
             .GroupBy(e => IdOf(e) ?? "").Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
-        foreach (var start in body.Descendants(W.bookmarkStart).Where(IsRunLevelBookmark).ToList())
+        foreach (var start in root.Descendants(W.bookmarkStart).Where(IsRunLevelBookmark).ToList())
         {
             var name = (string?)start.Attribute(W.name);
             if (name == null || leftNames.Contains(name) == rightNames.Contains(name)
@@ -5320,6 +5449,14 @@ internal static partial class IrMarkupRenderer
                 }
         }
 
+        return changed;
+    }
+
+    /// <summary>Step (C) of <see cref="NormalizeBookmarks"/> in one story, <paramref name="root"/>.</summary>
+    private static bool CloseBookmarks(XElement root)
+    {
+        static string? IdOf(XElement e) => (string?)e.Attribute(W.id);
+        bool changed = false;
         // (C) Reconcile pairing — GUARANTEE every run-level bookmarkStart has a matching bookmarkEnd and vice
         //     versa. A cross-paragraph range whose far endpoint lands in a churned span can be dropped by the
         //     token-diff renderer in dense, overlapping-bookmark layouts (the NVCA _DV_/_cp_text_ content-region
@@ -5330,13 +5467,13 @@ internal static partial class IrMarkupRenderer
         //     nameless marker). Faithful to the structure round-trip: the bookmark NAME survives and resolves.
         //     Only run-level markers are repaired, but a counterpart counts wherever it sits: a run-level start
         //     closed by a row- or table-level end is paired, and re-closing it would repeat the id (issue #840).
-        var startById = body.Descendants(W.bookmarkStart).Where(IsRunLevelBookmark)
+        var startById = root.Descendants(W.bookmarkStart).Where(IsRunLevelBookmark)
             .GroupBy(s => IdOf(s) ?? "").ToDictionary(g => g.Key, g => g.ToList());
-        var endById = body.Descendants(W.bookmarkEnd).Where(IsRunLevelBookmark)
+        var endById = root.Descendants(W.bookmarkEnd).Where(IsRunLevelBookmark)
             .GroupBy(e => IdOf(e) ?? "").ToDictionary(g => g.Key, g => g.ToList());
-        var anyStarts = body.Descendants(W.bookmarkStart).GroupBy(s => IdOf(s) ?? "")
+        var anyStarts = root.Descendants(W.bookmarkStart).GroupBy(s => IdOf(s) ?? "")
             .ToDictionary(g => g.Key, g => g.Count());
-        var anyEnds = body.Descendants(W.bookmarkEnd).GroupBy(e => IdOf(e) ?? "")
+        var anyEnds = root.Descendants(W.bookmarkEnd).GroupBy(e => IdOf(e) ?? "")
             .ToDictionary(g => g.Key, g => g.Count());
         foreach (var (id, sl) in startById)
         {
@@ -5357,53 +5494,173 @@ internal static partial class IrMarkupRenderer
             }
         }
 
-        if (changed)
-            main.PutXDocument();
+        return changed;
     }
 
     /// <summary>
-    /// Keep one bookmark of a name both documents have whose paragraph is replaced whole (issue #1951). The deleted and
-    /// the inserted copy of the paragraph each held it, so the redline as stored named it twice. ECMA-376 keeps the first
-    /// bookmark of a name and says the others should be ignored, so a reader following it found the bookmark in only one
-    /// view. When the two copies can stand as one paragraph (<see cref="FoldReplacedCopies"/>), as a reworded heading's
-    /// can, they are folded and one bookmark is left around both texts, from the first copy's start to the second copy's
-    /// end, untracked: Accept All keeps it around the inserted text and Reject All around the deleted text, each exactly.
-    /// Any other bookmark both documents have in the two copies is then in one paragraph edited in place, where the
-    /// caller's rule for such a paragraph keeps one of it too. Returns false, each copy keeping its bookmark, for any
-    /// other shape.
+    /// The one copy to keep of a start, or of an end, of a bookmark both documents have, when the redline holds the revised
+    /// document's copy and the original's in different places (issue #1957). <paramref name="own"/> is where each document
+    /// has the marker in its own copy of the story (-1 when unknown). The copy kept stands there in both views if one
+    /// does; else in Accept All, so Accept All keeps the revised range, the deleted copy first. When no copy stands there,
+    /// a copy inside an insertion is taken for the revised document's and one inside a deletion for the original's, and
+    /// the original's is kept when both stand in one place in Accept All. Null when that leaves no choice, for the
+    /// caller's own rule.
     /// </summary>
-    private static bool JoinReplacedBookmark(List<XElement> starts, List<XElement> ends)
+    private static XElement? KeepBookmarkCopy(List<XElement> copies, Dictionary<XElement, (int Accept, int Reject)> places,
+        (int Original, int Revised) own)
     {
-        if (starts.Count != 2)
-            return false;
-        // Both copies still carry the id they were cloned with, so each start pairs with the end in its own paragraph.
-        var copies = starts.Select(start => (Start: start, Paragraph: start.Ancestors(W.p).FirstOrDefault()))
-            .Select(copy => (copy.Start, End: ends.FirstOrDefault(end => copy.Paragraph is not null &&
-                (string?)end.Attribute(W.id) == (string?)copy.Start.Attribute(W.id) &&
-                end.Ancestors(W.p).FirstOrDefault() == copy.Paragraph), copy.Paragraph))
-            .ToList();
-        if (copies.Any(copy => copy.End is null))
-            return false;
-        copies.Sort((a, b) => XNode.DocumentOrderComparer.Compare(a.Paragraph, b.Paragraph));
-        var (first, second) = (copies[0], copies[1]);
-        // A copy where a field spanning paragraphs opens or ends stays as it is: one paragraph would hold both copies'
-        // begins or ends, and the field pass that follows would read them as one field.
-        static bool FieldsWhole(XElement paragraph)
+        static XName? Side(XElement marker) => marker.Ancestors().TakeWhile(a => a.Name != W.p && a.Name != W.body && a.Name != W.tc)
+            .Select(a => a.Name == W.moveTo ? W.ins : a.Name == W.moveFrom ? W.del : a.Name)
+            .FirstOrDefault(name => name == W.ins || name == W.del);
+        var atRevised = copies.Where(c => places.TryGetValue(c, out var place) && place.Accept == own.Revised).ToList();
+        if (atRevised.Count > 0)
+            return atRevised.FirstOrDefault(c => places[c].Reject == own.Original) ??
+                atRevised.FirstOrDefault(c => Side(c) == W.del) ?? atRevised[0];
+        var revised = copies.Where(c => Side(c) != W.del).ToList();
+        var original = copies.Where(c => Side(c) != W.ins).ToList();
+        if (revised.Count != 1 || original.Count != 1 || revised[0] == original[0] ||
+            !places.TryGetValue(revised[0], out var revisedCopy) || !places.TryGetValue(original[0], out var originalCopy))
+            return null;
+        return originalCopy.Accept == revisedCopy.Accept ? original[0] : revised[0];
+    }
+
+    /// <summary>Where each bookmark's start and end stand in <paramref name="root"/>, a story of a source document, as
+    /// <see cref="BookmarkViewPlaces"/> counts them in Accept All, keyed "S:" or "E:" and the bookmark's name. A source
+    /// keeps no revisions of its own unless <see cref="IrDiffSettings.PreserveInputRevisions"/> is set, so this is also
+    /// where the original's Reject All has the marker.</summary>
+    private static Dictionary<string, int> BookmarkSourcePlaces(XElement? root)
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (root?.Document is not { } document)
+            return result;
+        var names = IrReader.BookmarkNames(document);
+        foreach (var (marker, place) in BookmarkViewPlaces(root))
+            if ((marker.Name == W.bookmarkStart ? (string?)marker.Attribute(W.name)
+                    : names.GetValueOrDefault((string?)marker.Attribute(W.id) ?? "")) is { } name)
+                result.TryAdd((marker.Name == W.bookmarkStart ? "S:" : "E:") + name, place.Accept);
+        return result;
+    }
+
+    /// <summary>
+    /// Where each bookmark start and end under <paramref name="root"/> stands in Accept All and in Reject All: the number of
+    /// characters, other content (a tab, a break, a picture, a note reference) and paragraph marks that view keeps before
+    /// it. Two markers stand in one place in a view when their counts there are equal (see <see cref="KeepBookmarkCopy"/>).
+    /// </summary>
+    private static Dictionary<XElement, (int Accept, int Reject)> BookmarkViewPlaces(XElement root)
+    {
+        var places = new Dictionary<XElement, (int, int)>();
+        int accept = 0, reject = 0;
+        void Count(int width, bool deleted, bool inserted)
         {
-            int depth = 0;
-            foreach (var type in paragraph.Descendants(W.fldChar).Select(f => (string?)f.Attribute(W.fldCharType)))
-                if ((depth += type == "begin" ? 1 : type == "end" ? -1 : 0) < 0)
-                    return false;
-            return depth == 0;
+            if (!deleted) accept += width;
+            if (!inserted) reject += width;
         }
-        if (first.Paragraph == second.Paragraph || !FieldsWhole(first.Paragraph!) || !FieldsWhole(second.Paragraph!) ||
-            !FoldReplacedCopies(first.Paragraph!, second.Paragraph!))
+        void Walk(XElement element, bool deleted, bool inserted)
+        {
+            foreach (var child in element.Elements())
+            {
+                var name = child.Name;
+                if (name == W.bookmarkStart || name == W.bookmarkEnd)
+                    places[child] = (accept, reject);
+                else if (name == W.t || name == W.delText)
+                    Count(child.Value.Length, deleted, inserted);
+                else if (name == W.tab || name == W.br || name == W.cr || name == W.sym || name == W.drawing || name == W.pict ||
+                    name == W._object || name == W.footnoteReference || name == W.endnoteReference || name == W.noBreakHyphen ||
+                    name == W.softHyphen || name == W.ptab || name.Namespace == M.m)
+                    Count(1, deleted, inserted);
+                else if (!name.LocalName.EndsWith("Pr", StringComparison.Ordinal))
+                {
+                    bool del = deleted || name == W.del || name == W.moveFrom, ins = inserted || name == W.ins || name == W.moveTo;
+                    Walk(child, del, ins);
+                    if (name != W.p)
+                        continue;
+                    var mark = child.Element(W.pPr)?.Element(W.rPr);
+                    Count(1, del || mark?.Element(W.del) is not null || mark?.Element(W.moveFrom) is not null,
+                        ins || mark?.Element(W.ins) is not null || mark?.Element(W.moveTo) is not null);
+                }
+            }
+        }
+        Walk(root, false, false);
+        return places;
+    }
+
+    /// <summary>
+    /// Keep one bookmark of a name both documents have whose paragraph is replaced whole (issues #1951, #1957). The deleted
+    /// and the inserted copy of the paragraph each held it, so the redline as stored named it twice. ECMA-376 keeps the
+    /// first bookmark of a name and says the others should be ignored, so a reader following it found the bookmark in only
+    /// one view. Each end of the bookmark is either one marker both views keep, in a paragraph neither replaced, or a copy
+    /// on each side, each in a paragraph replaced whole. The two paragraphs holding the copies of an end are put side by
+    /// side in their run of paragraphs replaced whole (<see cref="BringReplacedCopiesTogether"/>) and made one paragraph,
+    /// their content alternating between the bookmarks both hold (<see cref="FoldReplacedCopies"/>); one copy of each end
+    /// is then kept, untracked: Accept All keeps the bookmark around the inserted text and Reject All around the deleted
+    /// text, each exactly. Any other bookmark both documents have in the copies is then in one paragraph edited in place,
+    /// where the caller's rule for such a paragraph keeps one of it too. Returns false, each copy keeping its bookmark, for
+    /// any other shape; a reordering or a fold already made then stays, as it changes neither view, and
+    /// <paramref name="moved"/> says whether there was one.
+    /// </summary>
+    private static bool JoinReplacedBookmark(List<XElement> starts, List<XElement> ends, out bool moved)
+    {
+        moved = false;
+        // One marker both views keep, or a copy in a paragraph replaced whole on each side.
+        static List<XElement>? Copies(List<XElement> markers) =>
+            markers.Count == 1 && !IsTrackedBookmarkMarker(markers[0]) ||
+            markers.Count == 2 && markers.All(IsInWholeBlockRevisedParagraph) &&
+            WholeBlockRevision(markers[0].Ancestors(W.p).First()) != WholeBlockRevision(markers[1].Ancestors(W.p).First())
+                ? markers.OrderBy(m => m, Comparer<XElement>.Create((x, y) => XNode.DocumentOrderComparer.Compare(x, y))).ToList()
+                : null;
+        if (Copies(starts) is not { } startCopies || Copies(ends) is not { } endCopies || startCopies.Count + endCopies.Count == 2)
             return false;
-        RemoveBookmarkMarker(first.End!);
-        RemoveBookmarkMarker(second.Start);
-        LiftBookmarkBare(first.Start);
-        LiftBookmarkBare(second.End!);
-        second.End!.SetAttributeValue(W.id, (string?)first.Start.Attribute(W.id));
+        foreach (var copies in new[] { startCopies, endCopies }.Where(c => c.Count == 2))
+        {
+            var (first, second) = (copies[0].Ancestors(W.p).First(), copies[1].Ancestors(W.p).First());
+            if (first == second)
+                continue; // the start's copies already made this pair one paragraph
+            // Never move the opening of a spanning field across another paragraph.
+            if (first.ElementsAfterSelf().FirstOrDefault() != second && (OpensField(first) || OpensField(second)))
+                return false;
+            if (!IsWholeCopy(first, WholeBlockRevision(first)!) || !IsWholeCopy(second, WholeBlockRevision(second)!) ||
+                !BringReplacedCopiesTogether(first, second, ref moved) ||
+                !FoldReplacedCopies(first, second, zipAtBookmarks: true))
+                return false;
+            moved = true;
+        }
+        var (start, end) = (startCopies[0], endCopies[^1]);
+        foreach (var other in startCopies.Skip(1).Concat(endCopies.SkipLast(1)))
+            RemoveBookmarkMarker(other);
+        LiftBookmarkBare(start);
+        LiftBookmarkBare(end);
+        end.SetAttributeValue(W.id, (string?)start.Attribute(W.id));
+        return true;
+    }
+
+    private static bool OpensField(XElement paragraph) =>
+        IrReader.UnmatchedFieldCharacterTypes(paragraph.Descendants(W.fldChar)).Contains("begin");
+
+    /// <summary>
+    /// Put two copies of a paragraph replaced whole, one inserted and one deleted, side by side, the earlier first, by
+    /// reordering the run of paragraphs replaced whole between them (issue #1957): those replaced as the earlier copy is go
+    /// after the later copy, and the others before the earlier one. A run of paragraphs replaced whole is drawn as all its
+    /// inserted paragraphs and then all its deleted ones, so the copies of any paragraph but the first stand apart. Each
+    /// view keeps one side's paragraphs only, in the same order as before. Returns false, changing nothing, when anything
+    /// stands between the copies but a paragraph replaced whole that holds nothing outside its revision
+    /// (<see cref="OnlyItsRevision"/>) and no part of a field spanning paragraphs, as the field pass requires of the
+    /// paragraphs it moves.
+    /// </summary>
+    private static bool BringReplacedCopiesTogether(XElement x, XElement y, ref bool moved)
+    {
+        var (first, second) = XNode.DocumentOrderComparer.Compare(x, y) < 0 ? (x, y) : (y, x);
+        if (first.Parent != second.Parent)
+            return false;
+        var between = first.ElementsAfterSelf().TakeWhile(e => e != second).ToList();
+        if (between.Any(e => e.Name != W.p || !OnlyItsRevision(e) || IrReader.UnmatchedFieldCharacterTypes(e.Descendants(W.fldChar)).Any()))
+            return false;
+        if (between.Count == 0)
+            return true;
+        moved = true;
+        var kind = WholeBlockRevision(first);
+        between.ForEach(e => e.Remove());
+        first.AddBeforeSelf(between.Where(e => WholeBlockRevision(e) != kind));
+        second.AddAfterSelf(between.Where(e => WholeBlockRevision(e) == kind));
         return true;
     }
 
@@ -5480,13 +5737,14 @@ internal static partial class IrMarkupRenderer
     /// text offsets and are tracked as <paramref name="kind"/>, credited to the source's author (or the default one).
     /// Consolidate carries a reviewer's new bookmarks as insertions; Compare carries the original's as deletions, so Reject
     /// All restores them (issue #1953). A source keyed below zero is the original of a Compare. Each paragraph carries only
-    /// its own markers, not those of a text box in it, which is a paragraph of its own. With
-    /// <paramref name="wholeBookmarksOnly"/>, only a bookmark whose start and end both lie in the block is carried: one end
-    /// carried alone, under the original's id, could share that id with a bookmark of the emitted copy's document, and the
-    /// id pass then paired them across the two.
+    /// its own markers, not those of a text box in it, which is a paragraph of its own. A bookmark that reaches beyond the
+    /// block has the end in it carried, the other end carried into its own block or drawn there from the source: the
+    /// inputs' ids were aligned before comparison (<see cref="Internal.BookmarkIds.AlignIds"/>), so the carried end's id
+    /// names its own bookmark and no other (issue #1957). With <paramref name="acceptedView"/>, the emitted copy's offsets
+    /// are counted with its own pending changes accepted, the view in which it reads as the source does.
     /// </summary>
     private static void CarryMissingBookmarks(XElement emitted, IEnumerable<(int Reviewer, XElement Source, string? Author)> reviewers,
-        HashSet<string> present, RevKind kind, RenderState state, bool wholeBookmarksOnly = false)
+        HashSet<string> present, RevKind kind, RenderState state, bool acceptedView = false)
     {
         static List<XElement> Paragraphs(XElement element) => element.DescendantsAndSelf(W.p).ToList();
         var targets = Paragraphs(emitted);
@@ -5499,39 +5757,24 @@ internal static partial class IrMarkupRenderer
                 continue;
             static bool OwnMarker(XElement e, XElement paragraph) => (e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd) &&
                 IsRunLevelBookmark(e) && e.Ancestors(W.p).FirstOrDefault() == paragraph;
-            HashSet<string?>? whole = null;
-            if (wholeBookmarksOnly)
-            {
-                var markers = sources.SelectMany(p => p.Descendants().Where(e => OwnMarker(e, p))).ToList();
-                whole = markers.Where(e => e.Name == W.bookmarkStart).Select(e => (string?)e.Attribute(W.id))
-                    .Intersect(markers.Where(e => e.Name == W.bookmarkEnd).Select(e => (string?)e.Attribute(W.id))).ToHashSet();
-                if (whole.Count == 0)
-                    continue;
-            }
             for (int i = 0; i < targets.Count; i++)
             {
                 var reviewerParagraph = sources[i];
-                // Built once per reviewer: a bookmark-heavy document has many paragraphs that reach here.
-                if (!state.ReviewerBookmarkNamesById.TryGetValue(reviewer.Reviewer, out var startNames))
-                {
-                    startNames = reviewerParagraph.Document?.Root?.Descendants(W.bookmarkStart)
-                        .Where(s => s.Attribute(W.id) != null && s.Attribute(W.name) != null)
-                        .GroupBy(s => (string)s.Attribute(W.id)!)
-                        .ToDictionary(g => g.Key, g => (string)g.First().Attribute(W.name)!) ?? new Dictionary<string, string>();
-                    state.ReviewerBookmarkNamesById[reviewer.Reviewer] = startNames;
-                }
+                // Read once per source part (a note's ids are the note part's): a bookmark-heavy document has many
+                // paragraphs that reach here.
+                var startNames = reviewerParagraph.Document is { } part ? IrReader.BookmarkNames(part) : new Dictionary<string, string>();
                 state.AuthorOverride = reviewer.Author ?? savedAuthor;
                 var content = reviewerParagraph.Annotation<IrSourceContent>();
                 var physical = content is null ? null : targets[i].Annotation<CopyBoundaries>();
                 // Compare copies the revised paragraph. Bind it to the original's positions so a bookmark
                 // immediately before or after a tab stays on that side when the deletion is rejected.
                 if (kind == RevKind.Del && content is not null && content.Entries.Any(e => e.Source.Name != W.t))
-                    physical = CopyBoundaries.BindOriginalView(reviewerParagraph, targets[i], content);
+                    physical = acceptedView ? null : CopyBoundaries.BindOriginalView(reviewerParagraph, targets[i], content);
                 var widths = physical is null ? null : content!.PlacementWidths();
                 int offset = 0;
                 foreach (var child in reviewerParagraph.Descendants())
                 {
-                    if (OwnMarker(child, reviewerParagraph) && (whole is null || whole.Contains((string?)child.Attribute(W.id))))
+                    if (OwnMarker(child, reviewerParagraph))
                     {
                         var name = child.Name == W.bookmarkStart
                             ? (string?)child.Attribute(W.name)
@@ -5542,7 +5785,7 @@ internal static partial class IrMarkupRenderer
                             && state.CompositeBookmarks?.Allows(reviewer.Reviewer, child) != false && carried.Add((targets[i], key)))
                         {
                             var marker = StripUnids(new XElement(child));
-                            if (physical is null) InsertAtTextOffset(targets[i], marker, offset, originalView: true, state.NextId);
+                            if (physical is null) InsertAtTextOffset(targets[i], marker, offset, originalView: !acceptedView, state.NextId);
                             else physical.Insert(offset, new() { marker }, state.NextId);
                             WrapMarkerInRevision(marker, kind, state);
                         }
@@ -6062,13 +6305,19 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>True iff the marker's nearest enclosing <c>w:p</c> has a TRACKED paragraph mark
-    /// (<c>w:pPr/w:rPr/w:del</c> or <c>w:ins</c>) — i.e. it sits in a whole-block-bailed deleted/inserted
-    /// paragraph, where a bare marker could not survive both accept and reject.</summary>
-    private static bool IsInWholeBlockRevisedParagraph(XElement marker)
-    {
-        var p = marker.Ancestors(W.p).FirstOrDefault();
-        return p != null && IsWholeBlockRevisedParagraph(p);
-    }
+    /// (<c>w:pPr/w:rPr/w:del</c> or <c>w:ins</c>) and every run in it is tracked too — i.e. it sits in a
+    /// whole-block-bailed deleted/inserted paragraph, where a bare marker could not survive both accept and reject. A
+    /// paragraph whose mark is tracked but whose text is kept untracked, as when two paragraphs are merged or one is
+    /// split, is edited in place, and its bookmarks are reconciled as any other edited paragraph's (issue #1957). The
+    /// field pass keeps reading the mark alone (<see cref="IsWholeBlockRevisedParagraph"/>).</summary>
+    private static bool IsInWholeBlockRevisedParagraph(XElement marker) =>
+        marker.Ancestors(W.p).FirstOrDefault() is { } p && IsReplacedWhole(p);
+
+    /// <summary>True for a paragraph whose mark is tracked (<see cref="IsWholeBlockRevisedParagraph"/>) and whose runs
+    /// are all tracked too: one view keeps all of it and the other none.</summary>
+    private static bool IsReplacedWhole(XElement paragraph) =>
+        IsWholeBlockRevisedParagraph(paragraph) && paragraph.Descendants(W.r).All(run => run.Ancestors().TakeWhile(a => a != paragraph)
+            .Any(a => a.Name == W.ins || a.Name == W.del || a.Name == W.moveFrom || a.Name == W.moveTo));
 
     /// <summary>True for a paragraph emitted as one complete insertion/deletion (or whole move) rather than a
     /// fine token-level revision. Its field plumbing already has the same revision context as its carrier and
@@ -6263,9 +6512,11 @@ internal static partial class IrMarkupRenderer
     /// inserted and the other deleted, each of them and of the paragraphs between is a whole copy
     /// (<see cref="IsWholeCopy"/>), their properties are alike but for
     /// the mark's revision and a recorded list number, and every bookmark in each copy sits in the paragraph itself around
-    /// all of its text, so that none of them moves within the text it marks or crosses a link's or a control's edge.
+    /// all of its text, so that none of them moves within the text it marks or crosses a link's or a control's edge. With
+    /// <paramref name="zipAtBookmarks"/>, the paragraph style may change and a bookmark may cover part of the text. The copies' content alternates
+    /// between the bookmarks both hold (<see cref="ZipAtSharedBookmarks"/>), so each still covers its own text (issue #1957).
     /// </summary>
-    private static bool FoldReplacedCopies(XElement first, XElement second, bool atSecond = false)
+    private static bool FoldReplacedCopies(XElement first, XElement second, bool atSecond = false, bool zipAtBookmarks = false)
     {
         static bool IsText(XElement e) => (e.Name == W.t || e.Name == W.delText) && e.Value.Length > 0;
         static bool BookmarksAroundText(XElement paragraph)
@@ -6294,18 +6545,43 @@ internal static partial class IrMarkupRenderer
             second.Parent != first.Parent || XNode.DocumentOrderComparer.Compare(first, second) > 0 ||
             !IsWholeCopy(first, kind) || !IsWholeCopy(second, other) ||
             first.ElementsAfterSelf().TakeWhile(e => e != second)
-                .Any(e => e.Name != W.p || WholeBlockRevision(e) != (atSecond ? other : kind) || !IsWholeCopy(e, WholeBlockRevision(e)!)) ||
-            !IrHasher.SameMarkup(Properties(first), Properties(second)) ||
-            !BookmarksAroundText(first) || !BookmarksAroundText(second))
+                .Any(e => e.Name != W.p || WholeBlockRevision(e) != (atSecond ? other : kind) || !IsWholeCopy(e, WholeBlockRevision(e)!)))
+            return false;
+
+        var original = Properties(kind == W.del ? first : second);
+        var revised = Properties(kind == W.ins ? first : second);
+        bool restyled = !IrHasher.SameMarkup(original, revised);
+        if (restyled)
+        {
+            // A style change can share a paragraph mark. Leave section and mark changes
+            // alone because a paragraph property snapshot cannot represent them.
+            static bool StyleOnly(XElement properties) => !properties.HasAttributes && properties.Elements().All(e => e.Name == W.pStyle);
+            if (!StyleOnly(original) || !StyleOnly(revised))
+                return false;
+            var insertion = (kind == W.ins ? first : second).Element(W.pPr)!.Element(W.rPr)!.Element(W.ins)!;
+            revised.Add(new XElement(W.pPrChange, insertion.Attributes(), original));
+        }
+        var zipped = zipAtBookmarks ? ZipAtSharedBookmarks(first, second) : null;
+        if (zipAtBookmarks ? zipped is null : !BookmarksAroundText(first) || !BookmarksAroundText(second))
             return false;
         var (into, from) = atSecond ? (second, first) : (first, second);
         var content = from.Elements().Where(e => e.Name != W.pPr).ToList();
         content.ForEach(e => e.Remove());
-        if (atSecond)
+        if (zipped is not null)
+        {
+            into.Elements().Where(e => e.Name != W.pPr).Remove();
+            into.Element(W.pPr)!.AddAfterSelf(zipped);
+        }
+        else if (atSecond)
             into.Element(W.pPr)!.AddAfterSelf(content);
         else
             into.Add(content);
         from.Remove();
+        if (restyled)
+        {
+            into.Element(W.pPr)!.ReplaceWith(revised);
+            return true;
+        }
         var mark = into.Element(W.pPr)!.Element(W.rPr)!;
         mark.Elements().Where(e => e.Name == W.ins || e.Name == W.del).Remove();
         if (!mark.HasElements && !mark.HasAttributes)
@@ -6313,6 +6589,104 @@ internal static partial class IrMarkupRenderer
         if (into.Element(W.pPr) is { HasElements: false, HasAttributes: false } empty)
             empty.Remove();
         return true;
+    }
+
+    /// <summary>
+    /// The content of <paramref name="first"/> and <paramref name="second"/>, two copies of a paragraph replaced whole,
+    /// merged at the bookmark starts and ends both hold (issue #1957): the first copy's content before the first such
+    /// marker, the second copy's before its own, the two markers, and so on to the end. Each view keeps one copy's content,
+    /// in its order, so a bookmark both hold covers its own text in each. Null when a marker both hold sits in either copy
+    /// in different containers, or the two hold such markers in different orders. The copies
+    /// of one bookmark share an id, as the inputs' ids were aligned (<see cref="Internal.BookmarkIds.AlignIds"/>).
+    /// </summary>
+    private static List<XElement>? ZipAtSharedBookmarks(XElement first, XElement second)
+    {
+        static string Key(XElement marker) => marker.Name.LocalName + ":" + (string?)marker.Attribute(W.id);
+        static IEnumerable<XElement> Markers(XElement paragraph) =>
+            paragraph.Descendants().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd);
+        // A bookmark marker directly in the paragraph, alone or in a revision of its own.
+        static XElement? Marker(XElement child) =>
+            (child.Name == W.ins || child.Name == W.del) && child.Elements().Count() == 1 ? Marker(child.Elements().Single())
+            : child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd ? child : null;
+        // Two copies of the same link can share its shell. Keep each side's tracked
+        // runs inside it so neither bookmark crosses a hyperlink boundary.
+        static XElement? OnlyLink(XElement p) => p.Elements().Count(e => e.Name != W.pPr) == 1 ? p.Element(W.hyperlink) : null;
+        if (first.Name == W.p && OnlyLink(first) is { } aLink && OnlyLink(second) is { } bLink &&
+            IrHasher.SameMarkup(new XElement(W.hyperlink, aLink.Attributes()), new XElement(W.hyperlink, bLink.Attributes())) &&
+            ZipAtSharedBookmarks(aLink, bLink) is { } children)
+        {
+            children.ForEach(child => child.Remove());
+            aLink.Add(children);
+            return [aLink];
+        }
+        // A whole control has a pair of range markers across each edge. If the
+        // control itself is unchanged, keep one shell without either pair.
+        static XElement? OnlyControl(XElement p)
+        {
+            if (p.Elements().Where(e => e.Name != W.pPr).ToList() is not [var before, var control, var after] ||
+                control.Name != W.sdt || control.Element(W.sdtContent) is not { } content ||
+                content.Elements().ToList() is not [var open, .., var close])
+                return null;
+            bool deleted = WholeBlockRevision(p) == W.del;
+            var start = deleted ? W.customXmlDelRangeStart : W.customXmlInsRangeStart;
+            var end = deleted ? W.customXmlDelRangeEnd : W.customXmlInsRangeEnd;
+            bool Pair(XElement a, XElement b) => a.Name == start && b.Name == end &&
+                a.Attribute(W.id) is { } id && id.Value == (string?)b.Attribute(W.id);
+            return Pair(before, open) && Pair(close, after) ? content : null;
+        }
+        static XElement Shell(XElement content) =>
+            new(W.sdt, content.Parent!.Attributes(), content.Parent.Elements().Where(e => e != content));
+        if (first.Name == W.p && OnlyControl(first) is { } aContent && OnlyControl(second) is { } bContent &&
+            IrHasher.SameMarkup(Shell(aContent), Shell(bContent)) &&
+            ZipAtSharedBookmarks(aContent, bContent) is { } merged)
+        {
+            var edges = new[] { aContent, bContent }.SelectMany(c => new[] { c.Elements().First(), c.Elements().Last() }).ToHashSet();
+            merged.RemoveAll(edges.Contains);
+            merged.ForEach(child => child.Remove());
+            aContent.ReplaceNodes(merged);
+            return [aContent.Parent!];
+        }
+        var shared = Markers(first).Select(Key).Intersect(Markers(second).Select(Key)).ToHashSet();
+        List<(List<XElement> Gap, XElement? Marker)>? Split(XElement paragraph)
+        {
+            var parts = new List<(List<XElement> Gap, XElement? Marker)>();
+            var gap = new List<XElement>();
+            foreach (var child in paragraph.Elements().Where(e => e.Name != W.pPr))
+                if (Marker(child) is { } marker && shared.Contains(Key(marker)))
+                {
+                    parts.Add((gap, child));
+                    gap = new List<XElement>();
+                }
+                else
+                    gap.Add(child);
+            parts.Add((gap, null));
+            return parts.Count - 1 == shared.Count ? parts : null;
+        }
+        if (Split(first) is not { } a || Split(second) is not { } b ||
+            !a.Select(part => part.Marker is null ? null : Key(Marker(part.Marker)!))
+                .SequenceEqual(b.Select(part => part.Marker is null ? null : Key(Marker(part.Marker)!))))
+            return null;
+        // Interleaving inside a field would put the other copy's text into its
+        // result. Share only matching openers for one field spanning paragraphs.
+        static bool Opens(List<XElement> gap) =>
+            IrReader.UnmatchedFieldCharacterTypes(gap.SelectMany(e => e.Descendants(W.fldChar))).Contains("begin");
+        foreach (var (left, right) in a.Zip(b))
+        {
+            if (!Opens(left.Gap) && !Opens(right.Gap))
+                continue;
+            if (first.Name != W.p || first.Parent is not { } container ||
+                first.Descendants(W.fldChar).Count() != 2 || second.Descendants(W.fldChar).Count() != 2 ||
+                OpeningFieldRuns(first, WholeBlockRevision(first)!, left.Gap) is not { } x ||
+                OpeningFieldRuns(second, WholeBlockRevision(second)!, right.Gap) is not { } y ||
+                Instruction(x) != Instruction(y) || !DropsUnmatchedFieldCharacters(container, [y[0]]) ||
+                x[^1].Element(W.fldChar)!.ElementsAfterSelf().Any() || y[^1].Element(W.fldChar)!.ElementsAfterSelf().Any())
+                return null;
+            left.Gap.RemoveRange(0, x.Count);
+            right.Gap.RemoveRange(0, y.Count);
+            left.Gap.InsertRange(0, x[0].Parent!.Name == W.ins ? x : y);
+        }
+        return a.Zip(b).SelectMany(pair => pair.First.Gap.Concat(pair.Second.Gap)
+            .Concat(new[] { pair.First.Marker, pair.Second.Marker }.OfType<XElement>())).ToList();
     }
 
     /// <summary>Whether removing the field characters of <paramref name="runs"/> lowers the number of characters that
@@ -6399,7 +6773,25 @@ internal static partial class IrMarkupRenderer
                 continue;
             var run = ReplacedRunFrom(start).ToList();
             seen.UnionWith(run);
-            var copies = run.Where(p => ClosingFieldRun(p) is not null).ToList();
+            // A table of figures can follow a TOC in the same run of replacements.
+            // Ignore ends whose matching begin is also in this side of the run.
+            var copies = new List<XElement>();
+            var depth = new Dictionary<XName, int>();
+            foreach (var paragraph in run)
+            {
+                var side = WholeBlockRevision(paragraph)!;
+                int open = depth.GetValueOrDefault(side);
+                foreach (var type in IrReader.UnmatchedFieldCharacterTypes(paragraph.Descendants(W.fldChar)))
+                {
+                    if (type == "begin")
+                        open++;
+                    else if (type == "end" && open > 0)
+                        open--;
+                    else if (type == "end" && ClosingFieldRun(paragraph) is not null && !copies.Contains(paragraph))
+                        copies.Add(paragraph);
+                }
+                depth[side] = open;
+            }
             var inserted = copies.LastOrDefault(p => WholeBlockRevision(p) == W.ins);
             var deleted = copies.LastOrDefault(p => WholeBlockRevision(p) == W.del);
             if (inserted is null || deleted is null || start.Parent is not { } container)
@@ -6407,8 +6799,25 @@ internal static partial class IrMarkupRenderer
             var (earlier, later) = XNode.DocumentOrderComparer.Compare(inserted, deleted) < 0 ? (inserted, deleted) : (deleted, inserted);
             var between = earlier.ElementsAfterSelf().TakeWhile(e => e != later).ToList();
             // Folding must not carry a range boundary into a different paragraph in either view.
-            if (between.Any(p => !OnlyItsRevision(p)) || copies.Any(p => !OnlyItsRevision(p)))
+            if (copies.Any(p => !OnlyItsRevision(p)))
                 continue;
+            // A deleted mark can join the inserted start of the following
+            // paragraph to a deleted entry. Return just those runs to that
+            // paragraph before folding the last entry, so their order is fixed.
+            var following = later.ElementsAfterSelf().FirstOrDefault();
+            var joined = new List<XElement>();
+            if (between.Any(p => !OnlyItsRevision(p)))
+            {
+                if (between.Count != 1 || WholeBlockRevision(between[0]) != W.del || later != deleted ||
+                    following?.Name != W.p || WholeBlockRevision(following) is not null ||
+                    !following.Elements(W.del).Any())
+                    continue;
+                joined = between[0].Elements(W.ins).ToList();
+                if (joined.Count == 0 || joined.Any(e => e.Descendants().Any(child =>
+                        child.Name != W.r && child.Name != W.t && child.Name != W.rPr)) ||
+                    between[0].Elements().Any(e => e.Name != W.pPr && e.Name != W.ins && !OnlyRevisionContent(e, W.del)))
+                    continue;
+            }
             var atLater = between.Count > 0 && between.All(e => WholeBlockRevision(e) == WholeBlockRevision(later));
             var folded = atLater ? later : earlier;
             // Another copy gives up its end only when nothing but copies stands between it and the folded one: a paragraph
@@ -6417,27 +6826,51 @@ internal static partial class IrMarkupRenderer
             if (others.Any(p => p.ElementsAfterSelf().TakeWhile(e => e != folded).Any(e => !copies.Contains(e))))
                 continue;
             var otherEnds = others.Select(p => ClosingFieldRun(p)!).ToList();
-            if (!DropsUnmatchedFieldCharacters(container, copies.Where(p => p != folded).Select(p => ClosingFieldRun(p)!)) ||
-                !FoldReplacedCopies(earlier, later, atLater))
+            var firstEnd = ClosingFieldRun(earlier)!.Parent!;
+            var lastEnd = ClosingFieldRun(later)!.Parent!;
+            var trailing = firstEnd.ElementsAfterSelf().ToList();
+            if (!DropsUnmatchedFieldCharacters(container, copies.Where(p => p != folded).Select(p => ClosingFieldRun(p)!)))
                 continue;
+            if (joined.Count > 0)
+            {
+                // The deletion is invisible on acceptance. Moving these insertions
+                // past it is safe even if the paragraph properties prevent a fold.
+                joined.ForEach(e => e.Remove());
+                if (following!.Element(W.pPr) is { } properties)
+                    properties.AddAfterSelf(joined);
+                else
+                    following.AddFirst(joined);
+                changed = true;
+            }
+            if (!FoldReplacedCopies(earlier, later, atLater))
+                continue;
+            // Both copies can have tracked text after the end. Keep those runs
+            // outside the field in both views, in their original relative order.
+            if (trailing.Count > 0 || lastEnd.ElementsAfterSelf().Any())
+            {
+                trailing.ForEach(e => e.Remove());
+                var end = new XElement((firstEnd.Name == W.ins ? firstEnd : lastEnd).Element(W.r)!);
+                firstEnd.Remove();
+                lastEnd.ReplaceWith(new object[] { end, trailing });
+            }
             otherEnds.ForEach(run => run.Parent!.Remove());
             changed = true;
         }
-        foreach (var paragraph in root.Descendants(W.p).Where(p => TrackedFieldEnd(p.LastNode as XElement) is not null).ToList())
+        foreach (var paragraph in root.Descendants(W.p))
         {
-            if (WholeBlockRevision(paragraph) is not null || TrackedFieldEnd(paragraph.LastNode as XElement) is not { } last ||
+            var lastWrapper = paragraph.Elements().LastOrDefault(e => e.Name != W.bookmarkEnd && e.Name != W.commentRangeEnd);
+            if (WholeBlockRevision(paragraph) is not null || TrackedFieldEnd(lastWrapper) is not { } last ||
                 paragraph.Parent is not { } container)
                 continue;
             var kept = last.Parent!.Name;
             var other = kept == W.ins ? W.del : W.ins;
-            var first = TrackedFieldEndsBefore(paragraph).FirstOrDefault(run => run.Parent!.Name == other);
-            if (first is null || !OnlyRevisionAfter(first.Parent!, paragraph, kept) ||
+            var first = TrackedFieldEndsBefore(paragraph, last.Parent!).FirstOrDefault(run => run.Parent!.Name == other);
+            if (first is null || !OnlyRevisionAfter(first.Parent!, last.Parent!, kept) ||
                 !DropsUnmatchedFieldCharacters(container, [first]))
                 continue;
             var end = new XElement(kept == W.ins ? last : first);
             first.Parent!.Remove();
-            last.Parent!.Remove();
-            paragraph.Add(end);
+            last.Parent!.ReplaceWith(end);
             changed = true;
         }
         return changed;
@@ -6447,7 +6880,8 @@ internal static partial class IrMarkupRenderer
     /// character of a field begun in an earlier paragraph (<see cref="TrackedFieldEnd"/>), or null.</summary>
     private static XElement? ClosingFieldRun(XElement paragraph)
     {
-        if (WholeBlockRevision(paragraph) is not { } revision || TrackedFieldEnd(paragraph.LastNode as XElement) is not { } run ||
+        var lastField = paragraph.Elements().LastOrDefault(e => e.Descendants(W.fldChar).Any());
+        if (WholeBlockRevision(paragraph) is not { } revision || TrackedFieldEnd(lastField) is not { } run ||
             run.Parent!.Name != revision || !IsWholeCopy(paragraph, revision))
             return null;
         // Its own field ends here, opened in an earlier paragraph: one end more than begins, the fields nested in it closed.
@@ -6477,20 +6911,21 @@ internal static partial class IrMarkupRenderer
 
     /// <summary>The tracked end characters (<see cref="TrackedFieldEnd"/>) standing in <paramref name="paragraph"/> before
     /// its last element, then in the paragraphs replaced whole right before it, nearest first.</summary>
-    private static IEnumerable<XElement> TrackedFieldEndsBefore(XElement paragraph) =>
+    private static IEnumerable<XElement> TrackedFieldEndsBefore(XElement paragraph, XElement last) =>
         paragraph.ElementsBeforeSelf().Reverse().TakeWhile(e => e.Name == W.p && WholeBlockRevision(e) is not null)
             .Prepend(paragraph)
-            .SelectMany(p => p.Elements().Reverse().Skip(p == paragraph ? 1 : 0))
+            .SelectMany(p => (p == paragraph ? last.ElementsBeforeSelf() : p.Elements()).Reverse())
             .Select(TrackedFieldEnd).OfType<XElement>();
 
     /// <summary>Whether all content after <paramref name="wrapper"/> up to the end of <paramref name="paragraph"/>, and every
     /// paragraph mark between, is in <paramref name="revision"/>: the view that drops that revision keeps nothing between
     /// them, so the end in <paramref name="wrapper"/> may as well stand at the paragraph's end.</summary>
-    private static bool OnlyRevisionAfter(XElement wrapper, XElement paragraph, XName revision)
+    private static bool OnlyRevisionAfter(XElement wrapper, XElement last, XName revision)
     {
+        var paragraph = last.Parent!;
         var current = wrapper.Parent!;
         var rest = wrapper.ElementsAfterSelf();
-        while (rest.All(e => e.Name == W.pPr || OnlyRevisionContent(e, revision)))
+        while (rest.TakeWhile(e => e != last).All(e => e.Name == W.pPr || OnlyRevisionContent(e, revision)))
         {
             if (current == paragraph)
                 return true;
@@ -6511,10 +6946,10 @@ internal static partial class IrMarkupRenderer
     /// begin and instruction runs, then a separator possibly followed by result content in the same run.
     /// Each run is in its own <paramref name="revision"/>
     /// (<c>w:ins</c> or <c>w:del</c>), as a paragraph replaced whole is drawn. Null for any other start.</summary>
-    private static List<XElement>? OpeningFieldRuns(XElement paragraph, XName revision)
+    private static List<XElement>? OpeningFieldRuns(XElement paragraph, XName revision, IEnumerable<XElement>? children = null)
     {
         var runs = new List<XElement>();
-        foreach (var child in paragraph.Elements().Where(e => e.Name != W.pPr))
+        foreach (var child in children ?? paragraph.Elements().Where(e => e.Name != W.pPr))
         {
             if (child.Name != revision || child.Elements().Count() != 1 || child.Element(W.r) is not { } run)
                 return null;
@@ -7165,7 +7600,8 @@ internal static partial class IrMarkupRenderer
             return;
         }
 
-        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag)
+        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag ||
+            IsDeletionInsideInsertion(child, kind, state))
         {
             var replacement = WrapFieldAware(child, kind, state).Cast<object>().ToArray();
             child.ReplaceWith(replacement);
@@ -7254,12 +7690,11 @@ internal static partial class IrMarkupRenderer
                 wrapped.Add(boundaries.After);
                 continue;
             }
-            // PreserveInputRevisions: a preserved ORIGINAL block may carry foreign revision wrappers as
-            // paragraph children. Leave them exactly as-is — their content is already revision-marked
-            // (foreign ins stays inserted, foreign del/moveFrom stays deleted-grade), and re-wrapping
-            // would nest same-kind wrappers. Unreachable when the flag is off: sources are accept-view.
+            // A reviewer's deletion inside an inserted paragraph must go away with that
+            // paragraph on Reject All. Keep its author inside the comparison's insertion.
             if (IsComposedAnnotationRevision(child, state) ||
-                state.Settings.PreserveInputRevisions && PreservedWrapperNames.Contains(child.Name))
+                state.Settings.PreserveInputRevisions && PreservedWrapperNames.Contains(child.Name) &&
+                !IsDeletionInsideInsertion(child, kind, state))
                 wrapped.Add(child);
             else
                 wrapped.AddRange(WrapFieldAware(child, kind, state));
@@ -7311,6 +7746,9 @@ internal static partial class IrMarkupRenderer
         return rev;
     }
 
+    private static bool IsDeletionInsideInsertion(XElement child, RevKind kind, RenderState state) =>
+        kind == RevKind.Ins && child.Name == W.del && state.Settings.PreserveInputRevisions;
+
     /// <summary>
     /// Wrap a child of a run-level container (see <see cref="WrapRunLevel"/>). A run-level child
     /// (<c>w:r</c>/<c>w:hyperlink</c>/<c>w:smartTag</c>/<c>w:sdt</c>) is wrapped in the revision element; a
@@ -7319,14 +7757,17 @@ internal static partial class IrMarkupRenderer
     /// <c>w:ins</c>/<c>w:del</c> is a valid child of <c>w:sdtContent</c>. Without this descent an
     /// inserted/deleted <c>w:sdt</c>'s content was emitted BARE (no <c>w:ins</c>/<c>w:del</c>), so
     /// <see cref="RevisionProcessor"/> reject did not strip it — the content leaked through, breaking the
-    /// <c>reject ≡ left</c> contract. Structural children (<c>w:sdtPr</c>, …) pass through untouched.
+    /// <c>reject ≡ left</c> contract. A bookmark's start or end is wrapped too, as it is directly in the paragraph: left
+    /// untracked in a link, it stayed in the view that drops the paragraph, empty (issue #1957). Structural children
+    /// (<c>w:sdtPr</c>, …) pass through untouched.
     /// </summary>
     private static IEnumerable<XElement> WrapContainerChild(XElement child, RevKind kind, RenderState state)
     {
         // Fields need expansion and custom XML needs envelope marks, also inside another container.
-        if (child.Name == W.fldSimple || child.Name == W.customXml)
+        if (child.Name == W.fldSimple || child.Name == W.customXml || IsDeletionInsideInsertion(child, kind, state))
             return WrapFieldAware(child, kind, state);
-        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt)
+        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt ||
+            child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd)
             return new[] { WrapRunLevel(child, kind, state) };
         if (child.Name == W.sdtContent)
         {
@@ -7456,26 +7897,28 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>
-    /// Carry into a body block copied from the revised document the bookmarks the original's copy of it holds under names
+    /// Carry into a body or note block copied from the revised document the bookmarks the original's copy of it holds under names
     /// the revised document does not use, as deletions, so Reject All restores them (issue #1953). Bookmarks take no room
     /// in the text, so such a block is equal, or differs only in format, and only the revised copy went into the redline:
     /// a bookmark the original had there was lost, such as a heading's <c>_Toc</c> bookmark that Word renamed when it
     /// rebuilt a table of contents, and the original's references to it, in the contents' deleted copy, were left
-    /// dangling. A name the revised document uses anywhere stays its own: the redline names a bookmark once. A block that
-    /// keeps pending changes of its own (<see cref="IrDiffSettings.PreserveInputRevisions"/>) is not carried into: its two
-    /// views no longer match the original's text, so the bookmark could not be placed where it was.
+    /// dangling. A name the revised document uses anywhere stays its own: the redline names a bookmark once. With
+    /// <see cref="IrDiffSettings.PreserveInputRevisions"/>, a revised copy that keeps pending changes of its own reads as
+    /// the original does once those changes are accepted, so the bookmark is placed by that view's text (issue #1957); an
+    /// original that keeps pending changes is not carried from.
     /// </summary>
     private static void CarryOriginalOnlyBookmarks(XElement emitted, XElement? original, RenderState state)
     {
         static bool HasPendingChange(XElement block) =>
             block.Descendants().Any(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo);
-        if (original is null || state.IsComposite || !original.Ancestors(W.body).Any() ||
-            state.Settings.PreserveInputRevisions && (HasPendingChange(emitted) || HasPendingChange(original)))
+        if (original is null || state.IsComposite ||
+            !original.Ancestors().Any(a => a.Name == W.body || a.Name == W.footnote || a.Name == W.endnote) ||
+            state.Settings.PreserveInputRevisions && HasPendingChange(original))
             return;
         CarryMissingBookmarks(emitted, new[] { (-1, original, (string?)null) },
             state.RevisedBookmarkNames ??= state.RightSource.Sources.Values.SelectMany(part => part.Descendants(W.bookmarkStart))
                 .Select(start => (string?)start.Attribute(W.name)).OfType<string>().ToHashSet(),
-            RevKind.Del, state, wholeBookmarksOnly: true);
+            RevKind.Del, state, acceptedView: state.Settings.PreserveInputRevisions && HasPendingChange(emitted));
     }
 
     /// <summary>
@@ -7670,8 +8113,7 @@ internal static partial class IrMarkupRenderer
         var rightTokens = ParagraphRenderTokens(op.RightAnchor, state.RightSource, state.Settings);
 
         // The new paragraph: clone the RIGHT paragraph's pPr (accepted-state paragraph properties) and rebuild
-        // its run-level content from the spans. A right pStyle absent from the LEFT style universe is
-        // dropped — Word expresses a paired paragraph's format change in direct props only.
+        // its run-level content from the spans.
         var newPara = new XElement(W.p);
         var rightPPr = rightPara.Element(W.pPr);
         if (rightPPr != null)
@@ -9319,7 +9761,7 @@ internal static partial class IrMarkupRenderer
     /// Equal cell, split/merge survivor, replace-gap shared pilcrow): policy-gated — ModeledOnly compares
     /// the modeled <see cref="IrModeledFormat.ParaKey"/>, Full compares canonically. Both sides are first
     /// normalized by the SAME rule the emitted output obeys (decoded 2026-07-27 from reference compare
-    /// output): a <c>w:pStyle</c> the LEFT universe cannot resolve is ignored — the renderer drops it from
+    /// output): a <c>w:pStyle</c> neither document defines is ignored — the renderer drops it from
     /// the emitted pPr via <see cref="DropUnresolvableStyleRef"/>, and counting it in the comparison
     /// stamped a pPrChange whose old and new payloads were property-identical (the reference emits none).
     /// The jc=left explicit-default fold lives inside <see cref="IrModeledFormat.ParaKey"/> itself.
@@ -9336,7 +9778,7 @@ internal static partial class IrMarkupRenderer
     /// (the original is never mutated); pass-through when the style resolves or no registry exists.</summary>
     private static XElement? DropUnresolvableForCompare(XElement? pPr, RenderState state)
     {
-        if (pPr is null || state.LeftStyleIds is null)
+        if (pPr is null)
             return pPr;
         if (pPr.Element(W.pStyle) is not { } pStyle || (string?)pStyle.Attribute(W.val) is not { } id ||
             state.PairedParagraphStyleResolves(id))
@@ -11051,33 +11493,6 @@ internal static partial class IrMarkupRenderer
         numberingPart.PutXDocument();
     }
 
-    /// <summary>Style ids defined in a document's styles part, read without opening the package
-    /// through the SDK (called before the render's package pass).</summary>
-    private static HashSet<string> ReadStyleIds(WmlDocument doc)
-    {
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        try
-        {
-            using var ms = new MemoryStream(doc.DocumentByteArray, writable: false);
-            using var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read);
-            var entry = zip.GetEntry("word/styles.xml");
-            if (entry is null)
-                return ids;
-            using var stream = entry.Open();
-            var root = XDocument.Load(stream).Root;
-            if (root is null)
-                return ids;
-            foreach (var style in root.Elements(W.style))
-                if ((string?)style.Attribute(W.styleId) is { } id)
-                    ids.Add(id);
-        }
-        catch (Exception e) when (e is InvalidDataException or System.Xml.XmlException)
-        {
-            // Malformed package/part: leave the set as-is; the drop check degrades to a no-op set.
-        }
-        return ids;
-    }
-
     /// <summary>Default roles establish correspondence independently of display names. Admit only
     /// unique paragraph definitions and resolvable chains; a cross-type id collision cannot be used
     /// as a paragraph reference in the merged styles part.</summary>
@@ -11165,61 +11580,12 @@ internal static partial class IrMarkupRenderer
         pPr.AddFirst(new XElement(W.pStyle, new XAttribute(W.val, id)));
     }
 
-    /// <summary>Drop a stamped-current pPr's <c>w:pStyle</c> when the referenced style is not
-    /// defined in the LEFT styles part. Word expresses a PAIRED paragraph's format change within
-    /// the left style universe — an unresolvable style reference is dropped and the delta lives in
-    /// direct properties (oracle-verified: the output styles part never gains the right-only style
-    /// for a paired paragraph; only wholly-inserted paragraphs import their styles).</summary>
+    /// <summary>Drop a paragraph style only if neither document defines it.</summary>
     private static void DropUnresolvableStyleRef(XElement pPr, RenderState state)
     {
-        if (state.LeftStyleIds is null)
-            return;
         var pStyle = pPr.Element(W.pStyle);
         if (pStyle is not null && (string?)pStyle.Attribute(W.val) is { } id && !state.PairedParagraphStyleResolves(id))
             pStyle.Remove();
-    }
-
-    /// <summary>The paragraph style ids the body's wholly inserted blocks name (see
-    /// <see cref="RenderState.InsertedParagraphStyleIds"/>), read from their right-side source
-    /// elements; null when there are none or provenance is unavailable.</summary>
-    private static HashSet<string>? CollectInsertedParagraphStyleIds(IrEditScript script, RenderState state)
-    {
-        HashSet<string>? ids = null;
-        void AddFrom(XElement? source)
-        {
-            if (source is null)
-                return;
-            foreach (var paragraph in source.DescendantsAndSelf(W.p))
-            {
-                if ((string?)paragraph.Element(W.pPr)?.Element(W.pStyle)?.Attribute(W.val) is { Length: > 0 } styleId)
-                    (ids ??= new HashSet<string>(StringComparer.Ordinal)).Add(styleId);
-            }
-        }
-        // Inserted content nests: a wholly inserted block, an inserted ROW of a paired table, or an
-        // inserted block inside a paired CELL or block wrapper all bring their paragraphs' styles into the output.
-        void Walk(IEnumerable<IrEditOp> ops)
-        {
-            foreach (var op in ops)
-            {
-                if (op.Kind == IrEditOpKind.InsertBlock)
-                    AddFrom(SourceElement(op.RightAnchor, state.RightSource));
-                if (op.WrapperOps is { } wrapperOps)
-                    Walk(wrapperOps);
-                if (op.TableDiff is not { } tableDiff)
-                    continue;
-                foreach (var row in tableDiff.RowOps)
-                {
-                    if (row.Kind == IrRowOpKind.InsertRow)
-                        AddFrom(SourceElement(row.RightRowAnchor, state.RightSource));
-                    else if (row.CellOps is { } cellOps)
-                        foreach (var cell in cellOps)
-                            if (cell.BlockOps is { } blockOps)
-                                Walk(blockOps);
-                }
-            }
-        }
-        Walk(script.Operations);
-        return ids;
     }
 
     /// <summary>
@@ -11264,7 +11630,7 @@ internal static partial class IrMarkupRenderer
     /// remain left-sourced.  Covers the main document, headers, footers, footnotes, and endnotes.
     /// </summary>
     internal static void RebindRightNumberingReferences(
-        MainDocumentPart main, Dictionary<int, int> numIdMap, RenderState state)
+        MainDocumentPart main, Dictionary<int, int> numIdMap, RenderState state, Func<XElement, int?>? inheritedList = null)
     {
         if (numIdMap.Count == 0)
             return;
@@ -11285,14 +11651,13 @@ internal static partial class IrMarkupRenderer
                     continue;
                 var pPr = paragraph.Element(W.pPr);
                 var numIdEl = pPr?.Element(W.numPr)?.Element(W.numId);
-                if (numIdEl is null ||
-                    !int.TryParse((string?)numIdEl.Attribute(W.val), out var id) ||
-                    !numIdMap.TryGetValue(id, out var mapped))
+                var effective = numIdEl is null ? inheritedList?.Invoke(paragraph)
+                    : int.TryParse((string?)numIdEl.Attribute(W.val), out var direct) ? direct : (int?)null;
+                if (effective is not int id || !numIdMap.TryGetValue(id, out var mapped))
                     continue;
 
-                // An inserted/move-to paragraph disappears on reject.  Every other live paragraph needs a
-                // standard pPr history unless another formatting pass already supplied one; in that case its
-                // archived pPr is the left payload and must retain the original numId.
+                if (pPr is null)
+                    paragraph.AddFirst(pPr = new XElement(W.pPr));
                 XElement? oldPPr = null;
                 if (state.Settings.TrackParagraphFormatChanges &&
                     !IsInsertedParagraph(paragraph) &&
@@ -11307,6 +11672,13 @@ internal static partial class IrMarkupRenderer
                     oldPPr.Descendants(W.numberingChange).Remove();
                 }
 
+                if (numIdEl is null)
+                {
+                    var numPr = pPr.Element(W.numPr);
+                    if (numPr is null)
+                        pPr.Add(numPr = new XElement(W.numPr));
+                    numPr.Add(numIdEl = new XElement(W.numId));
+                }
                 numIdEl.SetAttributeValue(W.val, mapped);
                 if (oldPPr is not null)
                     pPr!.Add(new XElement(W.pPrChange, state.RevisionAttributes(), oldPPr));
@@ -11321,12 +11693,9 @@ internal static partial class IrMarkupRenderer
     /// Harvest list-identity evidence for the numbering import: every (right numId, left numId)
     /// pair carried by a paragraph pair the diff aligned as present on BOTH sides — equal,
     /// format-only, modified, moved, or a split/merge member, including paragraphs inside aligned
-    /// table rows/cells and the note/header/footer scopes. The numbering copy reuses a LEFT list
-    /// definition only for a right numId with such evidence (and an agreeing definition) — a right
-    /// list instance the diff proved to be a surviving left list, whose counter must therefore
-    /// continue across inserted items. Every other imported instance gets its own fresh cloned
-    /// abstractNum, matching Word's compare output (see
-    /// <see cref="PackageMerge.CopyMissingNumberingFromOneDocToAnother"/>).
+    /// table rows/cells and the note/header/footer scopes. A new instance of an aligned
+    /// definition with no restart continues that list's count (#1974). Other new lists
+    /// get independent definitions even when their formatting happens to match.
     /// </summary>
     private static IReadOnlyCollection<(int FromNumId, int ToNumId)> CollectAlignedNumIdPairs(
         IrEditScript script, RenderState state) =>
@@ -11988,7 +12357,7 @@ internal static partial class IrMarkupRenderer
 
     /// <summary>The run-level revision WRAPPERS a preserved (original) block may legitimately contain as
     /// paragraph children. When <c>PreserveInputRevisions</c> is on, <see cref="MarkWholeParagraph"/> leaves
-    /// these as-is instead of re-wrapping them — a foreign <c>w:ins</c> stays a single <c>w:ins</c> (its
+    /// these intact (a deletion in inserted content also gets the outer insertion) — a foreign <c>w:ins</c> stays a single <c>w:ins</c> (its
     /// content is already marked inserted), a foreign <c>w:del</c>/<c>w:moveFrom</c> stays deleted-grade, and
     /// no same-kind wrapper ever nests. Range markers ride through unchanged (they wrap nothing).</summary>
     private static readonly HashSet<XName> PreservedWrapperNames = new()
@@ -12143,31 +12512,17 @@ internal static partial class IrMarkupRenderer
         /// (composite multi-author rendering). Null for normal two-way render → behavior unchanged.</summary>
         public string? AuthorOverride { get; set; }
 
-        /// <summary>Style ids defined in the LEFT document's styles part. A PAIRED paragraph's
-        /// right-side <c>w:pStyle</c> referencing a style outside this set — and outside
-        /// <see cref="InsertedParagraphStyleIds"/> — is dropped when stamped as current
-        /// (<see cref="DropUnresolvableStyleRef"/>) — Word expresses a paired paragraph's format
-        /// change within the style universe the output resolves. Null disables the check.</summary>
-        public HashSet<string>? LeftStyleIds { get; set; }
-
-        /// <summary>Paragraph style ids named by the body's wholly INSERTED blocks (their paragraphs
-        /// and the paragraphs of inserted tables). Decoded from Word's compare output: only inserted
-        /// paragraphs bring a right-only style definition into the result, but once one has, a PAIRED
-        /// paragraph naming that same style keeps its <c>w:pStyle</c> too — the reference resolves in
-        /// the output, so Word has no reason to lower it to direct properties. Null = no inserted styles.</summary>
-        public HashSet<string>? InsertedParagraphStyleIds { get; set; }
-
         /// <summary>A revised default paragraph style selected by native pPr revisions when the
         /// two packages assign the default role to different ids. The left default stays authoritative
         /// for deleted content and restored implicit references after rejection.</summary>
         public string? ChangedDefaultParagraphStyleId { get; set; }
 
-        /// <summary>Whether a paired paragraph's right-side <c>w:pStyle</c> resolves in the output's
-        /// style universe: the LEFT definitions, styles inserted content imports, and the revised default.</summary>
+        // Compare imports the revised document's styles even when no paragraph is inserted (#1976).
+        // Consolidate resolves styles separately as each reviewer's definitions are copied.
         public bool PairedParagraphStyleResolves(string styleId) =>
-            (LeftStyleIds?.Contains(styleId) ?? true) ||
-            (InsertedParagraphStyleIds?.Contains(styleId) ?? false) ||
-            styleId == ChangedDefaultParagraphStyleId;
+            IsComposite || styleId == ChangedDefaultParagraphStyleId ||
+            Left.Styles.Styles.TryGetValue(styleId, out var left) && left.Type == "paragraph" ||
+            Right.Styles.Styles.TryGetValue(styleId, out var right) && right.Type == "paragraph";
 
         /// <summary>Accepted-working-element → ORIGINAL right body element(s) map for
         /// <c>PreserveInputRevisions</c> (see <see cref="IrPreservedSources"/>).
@@ -12207,9 +12562,6 @@ internal static partial class IrMarkupRenderer
                 foreach (var paragraph in element.DescendantsAndSelf(W.p))
                     ParagraphSources.TryAdd(paragraph, source);
         }
-
-        /// <summary>Each reviewer's bookmark names by id, for <see cref="CarryReviewerOnlyBookmarks"/>.</summary>
-        public Dictionary<int, Dictionary<string, string>> ReviewerBookmarkNamesById { get; } = new();
 
         /// <summary>Removed tables carried in preserved groups that are already in the output (issue #866).</summary>
         public HashSet<XElement> EmittedCarriedTables { get; } = new();

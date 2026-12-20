@@ -1832,11 +1832,26 @@ class DocxSession:
             args["rule"] = rule.to_wire()
         return EditResult._from_wire(self._call("insert_horizontal_rule", args))
 
-    def split_paragraph(self, anchor_id: str, character_offset: int) -> EditResult:
+    def split_paragraph(
+        self, anchor_id: str, character_offset: int, *, deleted_text_side: DeletedTextSide | None = None,
+    ) -> EditResult:
+        """Split a paragraph at a character offset.
+
+        At an offset next to content that takes no room in the offsets (tracked deleted text, a
+        picture, a field that counts no text, note citations), ``deleted_text_side`` "after" keeps
+        that content at the end of the first paragraph, as Enter just after a footnote's citation
+        does, and "before" moves it into the new one; omit it for the default placement, which
+        moves it.
+        """
         return EditResult._from_wire(
             self._call(
                 "split_paragraph",
-                {"anchorId": anchor_id, "characterOffset": character_offset},
+                {
+                    "anchorId": anchor_id,
+                    "characterOffset": character_offset,
+                    **({"deletedTextSide": DeletedTextSide(deleted_text_side).value}
+                       if deleted_text_side is not None else {}),
+                },
             )
         )
 

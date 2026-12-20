@@ -221,6 +221,27 @@ public class DocxDiffPreserveInputRevisionsTests
         Assert.Equal(AcceptedBodyText(left), BodyText(RevisionProcessor.RejectRevisions(result)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reject_discards_a_preserved_deletion_with_its_inserted_paragraph(bool inLink)
+    {
+        var left = BodyDoc(R("The office opens on Monday."), R("Parking is free."));
+        var deletion = Del("Editor", "on Monday");
+        if (inLink)
+            deletion = $"<w:hyperlink w:anchor='hours'>{deletion}</w:hyperlink>";
+        var right = BodyDoc(R("The office opens ") + deletion + Ins("Staff", "on Friday") + R("."), R("Parking is free."));
+        var redline = DocxDiff.Compare(left, right, Preserve());
+
+        Assert.Single(RevisionWrappersBy(redline, "Editor"));
+        AssertNoSameKindNesting(redline);
+        Assert.Empty(SchemaErrors(redline).Except(SchemaErrors(right)));
+        Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(redline));
+        var rejected = MainXDoc(RevisionProcessor.RejectRevisions(redline));
+        Assert.Equal(new[] { "The office opens on Monday.", "Parking is free." },
+            rejected.Descendants(W + "p").Select(p => string.Concat(p.Descendants(W + "t").Select(t => t.Value))));
+    }
+
     [Fact]
     public void Modified_math_paragraph_preserves_the_inputs_own_tracked_insertion()
     {
@@ -249,10 +270,10 @@ public class DocxDiffPreserveInputRevisionsTests
     // ----------------------------------------------------------------- inserted block preserves markup
 
     [Fact]
-    public void Inserted_block_preserves_foreign_markup_without_nesting()
+    public void Inserted_block_preserves_foreign_markup_and_rejects_cleanly()
     {
         // Right-only paragraph (whole-block INSERT) carrying foreign ins AND del. Word preserves both; our
-        // wrapper marks only the plain runs as inserted-by-the-diff, leaving the foreign wrappers as-is.
+        // insertion must discard the deletion as well when the whole paragraph is rejected.
         var left = BodyDoc(R("Common intro"));
         var right = BodyDoc(
             R("Common intro"),
@@ -271,6 +292,7 @@ public class DocxDiffPreserveInputRevisionsTests
 
         Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(result));
         Assert.DoesNotContain("cut", AcceptedBodyText(result));
+        Assert.Equal(BodyText(left), BodyText(RevisionProcessor.RejectRevisions(result)));
     }
 
     // ----------------------------------------------------------------- fully-deleted paragraph rides along

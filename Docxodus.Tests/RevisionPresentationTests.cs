@@ -37,8 +37,8 @@ public class RevisionPresentationTests
         var del = html.Descendants(X + "del").First();
         Assert.Contains("rev-author-0", Classes(ins));
         Assert.Contains("rev-author-1", Classes(del));
-        Assert.Contains(".rev-author-0 { color: #0078D4; }", css);
-        Assert.Contains(".rev-author-1 { color: #D13438; }", css);
+        Assert.Contains(".rev-author-0 { color: #D13438; }", css);
+        Assert.Contains(".rev-author-1 { color: #0078D4; }", css);
         Assert.Contains("ins.rev-ins { text-decoration: underline; }", css);
         Assert.Contains("del.rev-del { text-decoration: line-through; }", css);
         Assert.DoesNotContain("#e6ffe6", css);
@@ -52,7 +52,20 @@ public class RevisionPresentationTests
             authorColors: new Dictionary<string, string> { ["Bob"] = "teal" });
 
         Assert.Contains(".rev-author-1 { color: teal; }", css);
-        Assert.Contains(".rev-author-0 { color: #0078D4; }", css);
+        Assert.Contains(".rev-author-0 { color: #D13438; }", css);
+    }
+
+    [Fact]
+    public void Word_PaletteWrapsInOrderOfAppearanceAndMovesStayGreen()
+    {
+        var body = string.Concat(Enumerable.Range(1, 9).Select(i =>
+            $"<w:p><w:ins w:id='{i}' w:author='Review {10 - i}'><w:r><w:t>Note</w:t></w:r></w:ins></w:p>"));
+        var (_, css) = Convert(RevisionPresentation.Word, body: body);
+        var colors = new[] { "D13438", "0078D4", "881798", "498205", "E3008C", "8764B8", "038387", "986F0B", "D13438" };
+        for (int i = 0; i < colors.Length; i++)
+            Assert.Contains($".rev-author-{i} {{ color: #{colors[i]}; }}", css);
+        Assert.Contains("ins.rev-move-to { text-decoration: underline double; color: #2C6234; }", css);
+        Assert.Contains("del.rev-move-from { text-decoration: line-through double; color: #2C6234; }", css);
     }
 
     [Fact]
@@ -113,22 +126,22 @@ public class RevisionPresentationTests
     private static List<string> Classes(XElement e) =>
         ((string?)e.Attribute("class") ?? string.Empty).Split(' ', System.StringSplitOptions.RemoveEmptyEntries).ToList();
 
-    private static byte[] Docx()
+    private static byte[] Docx(string body = Body)
     {
         using var stream = new MemoryStream();
         using (var package = WordprocessingDocument.Create(stream, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
         {
             var main = package.AddMainDocumentPart();
             using var writer = new StreamWriter(main.GetStream(FileMode.Create));
-            writer.Write($"<w:document xmlns:w='{WNs}'><w:body>{Body}<w:sectPr/></w:body></w:document>");
+            writer.Write($"<w:document xmlns:w='{WNs}'><w:body>{body}<w:sectPr/></w:body></w:document>");
         }
         return stream.ToArray();
     }
 
     private static (XElement Html, string Css) Convert(RevisionPresentation presentation,
-        Dictionary<string, string>? authorColors = null)
+        Dictionary<string, string>? authorColors = null, string body = Body)
     {
-        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("rev.docx", Docx()),
+        var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("rev.docx", Docx(body)),
             new WmlToHtmlConverterSettings
             {
                 FabricateCssClasses = false,

@@ -313,7 +313,9 @@ internal static class PackageMerge
                 else
                 {
                     // No existing num with this ID, copy with remapped abstractNumId
-                    resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, mappedAbstractNumId);
+                    // An unused instance matched by content does not make a new list a continuation.
+                    if (importedDefinitions.Contains(mappedAbstractNumId))
+                        resolvedDefinitions.TryAdd(fromAbstractNumIdRef.Value, mappedAbstractNumId);
                     var cloned = new XElement(num);
                     if (mappedAbstractNumId != fromAbstractNumIdRef.Value)
                     {
@@ -409,6 +411,16 @@ internal static class PackageMerge
                 return targetId;
             }
 
+            // A second instance of an aligned definition continues the same count, in either XML order.
+            var continued = new Dictionary<int, int>();
+            foreach (var (source, target) in alignedNumIdPairs.OrderBy(pair => pair.FromNumId != pair.ToNumId))
+            {
+                if (GetIntAttribute(FindNum(fromNumberingXDoc, source)?.Element(W.abstractNumId), W.val) is int sourceId &&
+                    GetIntAttribute(FindNum(toNumberingXDoc, target)?.Element(W.abstractNumId), W.val) is int targetId &&
+                    NumberAlike(fromNumberingXDoc, source, toNumberingXDoc, target))
+                    continued.TryAdd(sourceId, targetId);
+            }
+
             foreach (var num in fromNumberingXDoc.Root!.Elements(W.num).ToList())
             {
                 var fromNumId = GetIntAttribute(num, W.numId);
@@ -460,12 +472,11 @@ internal static class PackageMerge
                     continue;
                 }
 
-                // A USED foreign instance imports under its own cloned abstractNum — NEVER onto a
-                // content-equal destination abstract. An UNREFERENCED definition keeps the legacy
-                // content-dedup import (it cannot render, so forking it is pure duplication).
                 var isUsed = usedFromNumIds == null || usedFromNumIds.Contains(fromNumId.Value);
-                var targetAbstractId = ResolveTargetAbstractId(
-                    fromAbstract, fromAbstractRef.Value, allowContentDedup: !isUsed);
+                var targetAbstractId = isUsed && !num.Elements(W.lvlOverride).Any() &&
+                    continued.TryGetValue(fromAbstractRef.Value, out var shared)
+                    ? shared
+                    : ResolveTargetAbstractId(fromAbstract, fromAbstractRef.Value, allowContentDedup: !isUsed);
 
                 int targetNumId;
                 var existingNum = FindNum(toNumberingXDoc, fromNumId.Value);
@@ -631,6 +642,14 @@ internal static class PackageMerge
                 normalized.Element(W.multiLevelType)?.Remove();
             foreach (var level in normalized.Elements(W.lvl))
             {
+                var properties = level.Element(W.pPr);
+                if (properties?.Element(W.bidi) is null && properties?.Element(W.ind) is { } indent &&
+                    indent.Attribute(W.start) is { } start && indent.Attribute(W.left) is null)
+                {
+                    indent.SetAttributeValue(W.left, start.Value);
+                    start.Remove();
+                    Ir.IrHasher.NormalizeForComparison(indent);
+                }
                 level.Attribute(W.tentative)?.Remove();
                 level.Attribute(W.tplc)?.Remove();
                 if ((string?)level.Element(W.lvlJc)?.Attribute(W.val) is "left" or "start")
@@ -656,6 +675,16 @@ internal static class PackageMerge
 
         /// <summary>Whether the instances <paramref name="numId"/> and <paramref name="otherNumId"/> of the numbering part
         /// <paramref name="numbering"/> number alike: the same definition and the same level overrides (issue #1949).</summary>
+        internal static string? ListKey(XDocument numbering, int numId, int abstractId)
+        {
+            var num = numbering.Root?.Elements(W.num).FirstOrDefault(n => GetIntAttribute(n, W.numId) == numId);
+            var definition = numbering.Root?.Elements(W.abstractNum).FirstOrDefault(n => GetIntAttribute(n, W.abstractNumId) == abstractId);
+            if (num is null || definition is null)
+                return null;
+            return Ir.IrHasher.CanonicalHash(new XElement(W.numbering,
+                NormalizeAbstractNumForComparison(definition), NormalizeNumOverridesForComparison(num))).ToString();
+        }
+
         internal static bool NumberAlike(XDocument numbering, int numId, int otherNumId) =>
             NumberAlike(numbering, numId, numbering, otherNumId);
 

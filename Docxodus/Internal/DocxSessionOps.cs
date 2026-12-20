@@ -853,10 +853,15 @@ internal static class DocxSessionOps
         Mutate(handle, preconditions, anchorId,
             s => s.InsertParagraph(anchorId, position ?? DefaultInsertPosition, markdown));
 
+    /// <summary><paramref name="deletedTextSide"/> keeps content that takes no room in the offsets at the split offset in
+    /// the first paragraph (<see cref="DeletedTextSide.After"/>) or moves it into the new one
+    /// (<see cref="DeletedTextSide.Before"/>); null keeps the engine's own placement, which moves it.</summary>
     public static string SplitParagraph(int handle, string anchorId, int characterOffset,
-        MutationPreconditions? preconditions = null) =>
+        MutationPreconditions? preconditions = null, DeletedTextSide? deletedTextSide = null) =>
         Mutate(handle, preconditions, anchorId,
-            s => s.SplitParagraph(anchorId, characterOffset));
+            s => deletedTextSide is { } side
+                ? s.SplitParagraph(anchorId, characterOffset, side)
+                : s.SplitParagraph(anchorId, characterOffset));
 
     public static string MergeParagraphs(int handle, string firstAnchorId, string secondAnchorId,
         MutationPreconditions? preconditions = null) =>
