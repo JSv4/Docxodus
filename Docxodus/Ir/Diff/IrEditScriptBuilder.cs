@@ -1994,31 +1994,17 @@ internal static class IrEditScriptBuilder
             FieldCodeChanges: fieldCodeChanges);
     }
 
-    /// <summary>
-    /// The field-code changes of a paired paragraph whose shown text is unchanged (issue #1971), or null. The pair must
-    /// differ in nothing but its field envelope: every token Equal, the same section break, inline envelope, textbox
-    /// carriers and field-envelope residue (spanning and unseparated fields, field-form links), no zero-width field. Its
-    /// fields, read as spans of the paragraph's text and other content, must then line up: a field on both sides keeps
-    /// its span, nesting and form and may change only its instruction; a field only the revision has stands alone around
-    /// text, with text or the paragraph's edge on each side and no field inside it. A field only the original has keeps
-    /// the pair whole: the drawn paragraph is the revision's, and putting that field's characters back into it at a text
-    /// offset can name more than one place. The paragraphs' XML must agree and
-    /// show each change can be drawn in place (<see cref="IrFieldCodeLayout.Changes"/>), which needs the source XML the
-    /// two-way comparison reads with. Anything else keeps the reversible whole-paragraph replacement, as does every pair
-    /// unless <see cref="IrDiffSettings.DrawFieldCodeChangesInPlace"/>, and any pair when the inputs' own revisions are
-    /// kept (the renderer may then draw the pair whole to keep them). The cheap digest test comes first: only pairs whose
-    /// field envelopes differ are read further.
-    /// </summary>
+    // A field may change its instruction or appear around existing words. Match its
+    // span in the text and check the XML independently before tracking just the code.
     private static IrNodeList<IrFieldCodeChange>? FieldCodeChanges(IrParagraph lp, IrParagraph rp, IrTokenDiff diff, IrDiffSettings settings)
     {
-        if (!settings.DrawFieldCodeChangesInPlace || settings.PreserveInputRevisions || lp.FieldEnvelopeDigest == rp.FieldEnvelopeDigest ||
-            ParagraphCarriersDiffer(lp, rp) || lp.Source.Element is not { } leftSource || rp.Source.Element is not { } rightSource)
+        if (!settings.DrawFieldCodeChangesInPlace || settings.PreserveInputRevisions ||
+            lp.Source.Element is not { } leftSource || rp.Source.Element is not { } rightSource)
             return null;
-        // The opening TOC field absorbs the first entry's page reference into its
-        // result. Check the source directly when only that instruction changed.
-        if (IrFieldCodeLayout.FirstPageReference(leftSource, rightSource) is { } reference)
-            return IrNodeList.From(new[] { reference });
-        if (lp.FieldEnvelopeResidueDigest != rp.FieldEnvelopeResidueDigest ||
+        if (lp.FieldEnvelopeDigest != default && IrPageReference.Changes(leftSource, rightSource) is { } pageChanges)
+            return pageChanges;
+        if (lp.FieldEnvelopeDigest == rp.FieldEnvelopeDigest || ParagraphCarriersDiffer(lp, rp) ||
+            lp.FieldEnvelopeResidueDigest != rp.FieldEnvelopeResidueDigest ||
             diff.Ops.Any(op => op.Kind != IrTokenOpKind.Equal) || HasUnsliceableFieldCarrier(lp, rp) ||
             FieldSpans(lp.Inlines) is not { } left || FieldSpans(rp.Inlines) is not { } right)
             return null;

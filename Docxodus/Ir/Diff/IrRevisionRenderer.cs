@@ -646,9 +646,8 @@ internal static class IrRevisionRenderer
             return;
         }
 
-        // A paragraph whose only change is its fields' code (issue #1971): the redline tracks each changed instruction,
-        // the old one deleted and the new one inserted, and so do the revisions, as instruction text. The shown text,
-        // the same on both sides, has no revision; the token diff below adds any paragraph format change.
+        // A new link target also changes the match key of every word in the link.
+        // Report the instruction once and leave the displayed words alone.
         foreach (var change in op.FieldCodeChanges ?? IrNodeList.Empty<IrFieldCodeChange>())
         {
             if (change.LeftInstruction is { } oldCode)
@@ -658,6 +657,9 @@ internal static class IrRevisionRenderer
                 sink.Add(new IrRevision(IrRevisionType.Inserted, newCode.Trim(), ctx.Author, ctx.Date,
                     LeftAnchor: op.LeftAnchor, RightAnchor: op.RightAnchor));
         }
+
+        if (op.FieldCodeChanges is not null && op.TokenDiff?.Ops.Any(change => change.Kind != IrTokenOpKind.Equal) == true)
+            return;
 
         // A block wrapper whose own markup is unchanged diffs inside one copy of itself (issue #1143): its
         // children's ops report through the same block-op machinery as the body's, as a table cell's do.

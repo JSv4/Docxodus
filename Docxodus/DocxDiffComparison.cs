@@ -281,9 +281,7 @@ public sealed class DocxDiffComparison
         return IrMarkupRenderer.Render(script, left, right, diff, irLeft, irRight, _preservedSources.Value);
     }
 
-    /// <summary>The engine settings of this two-way comparison. It draws a paragraph whose only change is a field's
-    /// instruction, or a field added around text both documents show, in place (issue #1971); Consolidate and
-    /// the semantic diff, which build their scripts through the same builder, keep such a paragraph whole.</summary>
+    // Only two-way comparisons track field instructions in place.
     private IrDiffSettings IrSettings() => _settings.ToIrDiffSettings() with { DrawFieldCodeChangesInPlace = true };
 
     private IrDiffSettings DataSettings() => IrSettings() with { CrossParagraphTokenDiff = false };

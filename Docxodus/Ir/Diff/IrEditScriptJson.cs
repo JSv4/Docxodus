@@ -85,7 +85,6 @@ internal static class IrEditScriptJson
             writer.WriteNumber("relocationGroupId", relocation);
         if (op.FieldCodeChanges is { } fieldCodeChanges)
         {
-            // Issue #1971: the paragraph is drawn in place, each field's code change tracked; null for a field one side lacks.
             writer.WriteStartArray("fieldCodeChanges");
             foreach (var change in fieldCodeChanges)
             {

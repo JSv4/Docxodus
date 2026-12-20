@@ -92,12 +92,7 @@ internal sealed record IrDiffSettings
     /// <summary>Keep the membership of a whole-replacement split until reviewer contributions have been resolved.</summary>
     internal bool KeepSplitContributions { get; init; }
 
-    /// <summary>
-    /// Draw a paired paragraph whose shown text is the same on both sides, and whose only change is a field's instruction
-    /// or a field added around that text, as one paragraph with the field's characters and instruction
-    /// tracked, rather than as a deleted and an inserted copy (issue #1971; <c>IrEditOp.FieldCodeChanges</c>). Off by
-    /// default: the two-way comparison turns it on; Consolidate and the semantic diff keep such a paragraph whole.
-    /// </summary>
+    /// <summary>Track changed instructions around unchanged field results.</summary>
     internal bool DrawFieldCodeChangesInPlace { get; init; }
 
     /// <summary>

@@ -154,25 +154,6 @@ internal static class IrFieldCodeLayout
 
     /// <summary>Whether two paired fields have the same state apart from their instructions: their field characters'
     /// attributes and contents, or a simple field's attributes and data (<see cref="State"/>).</summary>
-    internal static IrFieldCodeChange? FirstPageReference(XElement left, XElement right)
-    {
-        static bool OpensContents(XElement p) =>
-            p.Descendants(W.instrText).FirstOrDefault()?.Value.TrimStart().StartsWith("TOC ", StringComparison.OrdinalIgnoreCase) == true;
-        if (!OpensContents(left) || !OpensContents(right))
-            return null;
-        var copy = new XElement(right);
-        if (Changes(left, copy) is not [{ Left: { Depth: 1, Simple: false } old, Right: { Depth: 1, Simple: false } current }] ||
-            !old.InstructionText.TrimStart().StartsWith("PAGEREF ", StringComparison.OrdinalIgnoreCase) ||
-            !current.InstructionText.TrimStart().StartsWith("PAGEREF ", StringComparison.OrdinalIgnoreCase))
-            return null;
-        current.Instruction[0].AddBeforeSelf(old.Instruction);
-        current.Instruction.Remove();
-        var original = new XElement(left);
-        original.DescendantsAndSelf().Attributes().Where(a => a.Name.Namespace == PtOpenXml.pt).Remove();
-        copy.DescendantsAndSelf().Attributes().Where(a => a.Name.Namespace == PtOpenXml.pt).Remove();
-        return IrHasher.SameMarkup(original, copy) ? new(old.InstructionText, current.InstructionText) : null;
-    }
-
     private static bool SameState(XmlField left, XmlField right)
     {
         static string Character(XElement? run) => run is null ? "" : run.Name == W.fldSimple
@@ -182,13 +163,14 @@ internal static class IrFieldCodeLayout
             Character(left.End) == Character(right.End);
     }
 
-    /// <summary><paramref name="element"/> and everything in it as text, its attributes sorted, without namespace
-    /// declarations or the engine's own <c>pt:</c> bookkeeping, which differs between two documents' copies of one thing
-    /// (a <c>pt:Unid</c> follows the paragraph's element order).</summary>
-    private static string State(XElement element) => "<" + element.Name.LocalName + string.Concat(element.Attributes()
-            .Where(a => !a.IsNamespaceDeclaration && a.Name.Namespace != PtOpenXml.pt).OrderBy(a => a.Name.ToString())
-            .Select(a => $" {a.Name.LocalName}={a.Value}")) +
-        ">" + string.Concat(element.Nodes().Select(n => n is XElement child ? State(child) : n is XText text ? text.Value : "")) + "</>";
+    // Preserve namespaces and escape attribute values when comparing field state.
+    private static string State(XElement element)
+    {
+        var copy = new XElement(element);
+        copy.DescendantsAndSelf().Attributes().Where(a => a.Name.Namespace == PtOpenXml.pt).Remove();
+        IrHasher.NormalizeForComparison(copy);
+        return copy.ToString(SaveOptions.DisableFormatting);
+    }
 
     /// <summary>
     /// <paramref name="paragraph"/> as one of its views shows it (<paramref name="accept"/>: Accept All, else Reject All),

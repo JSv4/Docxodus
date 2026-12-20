@@ -428,8 +428,13 @@ public class DocxDiffBookmarkStructureTests
 
         var redline = DocxCompare.Compare(original, revised);
 
-        Assert.Equal(Projection(revised), Projection(RevisionProcessor.AcceptRevisions(redline)));
-        Assert.Equal(Projection(original), Projection(RevisionProcessor.RejectRevisions(redline)));
+        // A retargeted link around unchanged text becomes a HYPERLINK field (#1974).
+        // Check the exact encoding as well as every bookmark and reference in both views.
+        bool both = headingEdit != "heading edited in place";
+        Assert.Equal(Projection(revised, both ? ["_Toc200", "_Toc201"] : ["_Toc200"]),
+            Projection(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Equal(Projection(original, both ? ["_Toc100", "_Toc101"] : ["_Toc100"]),
+            Projection(RevisionProcessor.RejectRevisions(redline)));
         // The redline as stored names each bookmark once and has every bookmark its links name.
         var names = BookmarkMarkers(redline).Names;
         Assert.Equal(names.Count, names.Distinct().Count());
@@ -1094,7 +1099,7 @@ public class DocxDiffBookmarkStructureTests
     /// triple. Two documents with the same projection have the same bookmark/cross-reference structure
     /// regardless of ids, run splitting, or revision markup.
     /// </summary>
-    private static string Projection(WmlDocument doc)
+    private static string Projection(WmlDocument doc, params string[] fieldLinks)
     {
         using var ms = new MemoryStream(doc.DocumentByteArray);
         using var w = WordprocessingDocument.Open(ms, false);
@@ -1108,6 +1113,7 @@ public class DocxDiffBookmarkStructureTests
         var nameSet = new HashSet<string>(names);
 
         var refs = InternalReferences(body)
+            .Select(r => r.Kind == "anchor" && fieldLinks.Contains(r.Target) ? new Ref("HYPERLINK\\l", r.Target) : r)
             .Select(r => $"{r.Kind}:{r.Target}:{(nameSet.Contains(r.Target) ? "ok" : "dangling")}")
             .OrderBy(s => s, StringComparer.Ordinal).ToList();
 

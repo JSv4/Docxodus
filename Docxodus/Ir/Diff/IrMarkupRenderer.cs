@@ -273,8 +273,7 @@ internal static partial class IrMarkupRenderer
         // post-pass mirroring WmlComparer.SimplifyMoveMarkupToDelIns (a Word-compat workaround). Operates on
         // the assembled blocks in place before they enter the package.
         if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-            foreach (var block in bodyBlocks)
-                SimplifyMoveMarkup(block);
+            SimplifyMoveMarkup(bodyBlocks);
 
         // Reproduce Word's compare-output normalization of fixed-width tables (materialize the hairline
         // cell-margin/table-indent inset Word backfills), so rendered tables land where Word's do instead
@@ -521,7 +520,8 @@ internal static partial class IrMarkupRenderer
                 var numIdMap = PackageMerge.CopyMissingNumberingFromOneDocToAnother(
                     wDocRight, wDoc, rightStream.GetPackage(), streamDoc.GetPackage(),
                     CollectAlignedNumIdPairs(script, state),
-                    CollectRightNumberingUsage(wDocRight.MainDocumentPart, rightImportedStyles));
+                    CollectRightNumberingUsage(wDocRight.MainDocumentPart, rightImportedStyles),
+                    source: irRight, destination: irLeft);
                 RebindRightNumberingReferences(main, numIdMap, state);
                 RebindRightImportedStyleNumberingReferences(
                     main.StyleDefinitionsPart, rightImportedStyles, numIdMap);
@@ -3173,6 +3173,14 @@ internal static partial class IrMarkupRenderer
         }
     }
 
+    private static void SimplifyMoveMarkup(List<XElement> blocks)
+    {
+        // A preserved range may end between blocks, where the marker has no parent to remove it from.
+        blocks.RemoveAll(b => b.Name == W.moveFromRangeEnd || b.Name == W.moveToRangeEnd);
+        foreach (var block in blocks)
+            SimplifyMoveMarkup(block);
+    }
+
     /// <summary>In-place rewrite of native move markup under one block to plain del/ins (mirrors
     /// <c>WmlComparer</c>'s <c>SimplifyMoveMarkupToDelIns</c>): <c>w:moveFrom</c> → <c>w:del</c>,
     /// <c>w:moveTo</c> → <c>w:ins</c>, and all four range markers removed.</summary>
@@ -3308,8 +3316,7 @@ internal static partial class IrMarkupRenderer
             var noteBlocks = new List<XElement>();
             RenderBlockOpsWordShaped(diff.Ops, state, noteBlocks);
             if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-                foreach (var b in noteBlocks)
-                    SimplifyMoveMarkup(b);
+                SimplifyMoveMarkup(noteBlocks);
 
             // Strip engine-internal pt bookkeeping from the rendered blocks.
             foreach (var b in noteBlocks)
@@ -3546,8 +3553,7 @@ internal static partial class IrMarkupRenderer
         var blocks = new List<XElement>();
         RenderBlockOpsWordShaped(diff.Ops, state, blocks);
         if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-            foreach (var b in blocks)
-                SimplifyMoveMarkup(b);
+            SimplifyMoveMarkup(blocks);
         newRoot.Add(blocks);
 
         ImportStorySourcedRelationships(diff, state, clonesBefore, newPart, rightMain,
@@ -3755,8 +3761,7 @@ internal static partial class IrMarkupRenderer
         var blocks = new List<XElement>();
         RenderBlockOpsWordShaped(diff.Ops, state, blocks);
         if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
-            foreach (var b in blocks)
-                SimplifyMoveMarkup(b);
+            SimplifyMoveMarkup(blocks);
 
         // The story's bookmarks and comment ranges between blocks ride with the rendered blocks (issue #1149).
         root.Elements().Where(e => IsBlockContent(e) || IsBlockLevelMarker(e)).Remove();
@@ -6971,17 +6976,16 @@ internal static partial class IrMarkupRenderer
         return null;
     }
 
+    internal static readonly XName FieldCodeChangeMark = XNamespace.Get("urn:docxodus:redline:field-code-change") + "tracked";
+
     internal static bool NormalizeFieldsInRoot(XElement root)
     {
         static bool IsBareRun(XElement r) => !r.Ancestors().Any(a => a.Name == W.ins || a.Name == W.del);
 
-        // A field's code tracked on purpose (TrackFieldCodeChanges, issue #1971) keeps its revisions: its result is bare
-        // because the text is the same on both sides, not because an edit boundary misplaced the plumbing. The mark
-        // carrying that intent is consumed here.
+        // Keep deliberate instruction edits even when the displayed result is unchanged.
         var deliberate = root.Descendants().Where(e => e.Attribute(FieldCodeChangeMark) is not null).ToHashSet();
         foreach (var wrapper in deliberate)
             wrapper.Attribute(FieldCodeChangeMark)!.Remove();
-
         bool changed = deliberate.Count > 0;
         foreach (var p in root.Descendants(W.p))
         {
@@ -8104,6 +8108,18 @@ internal static partial class IrMarkupRenderer
             return;
         }
 
+        if (op.FieldCodeChanges is { } changes)
+        {
+            var entry = new XElement(rightPara);
+            if (IrPageReference.Changes(leftPara, rightPara) is { } expected && expected.SequenceEqual(changes) &&
+                IrPageReference.Track(leftPara, entry, changes, state.RevisionAttributes))
+            {
+                state.RegisterMediaReferences(entry);
+                sink.Add(StripUnids(entry));
+                return;
+            }
+        }
+
         var leftRuns = new SourceRunModel(leftPara);
         var rightRuns = new SourceRunModel(rightPara);
 
@@ -8141,11 +8157,6 @@ internal static partial class IrMarkupRenderer
         }
         sink.Add(newPara);
     }
-
-    /// <summary>Marks a revision <see cref="TrackFieldCodeChanges"/> drew around a field's code, until
-    /// <see cref="NormalizeFieldsInRoot"/> reads and removes it. An attribute in a namespace of its own, which nothing
-    /// strips earlier and which goes with the element if a later pass copies it.</summary>
-    private static readonly XName FieldCodeChangeMark = XNamespace.Get("urn:docxodus:redline:field-code-change") + "tracked";
 
     /// <summary>
     /// Track in <paramref name="paragraph"/>, the revised paragraph drawn whole, the field-code changes the edit builder
