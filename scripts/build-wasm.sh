@@ -248,7 +248,10 @@ du -sh "$WASM_DIST"
 # 6,161,078 on compare, against 6,156,143 and 6,155,466 for #1941 below it on the same jobs, about 5 KB more; #1941's own
 # compare runners differed by 2.7 KB. 8 KiB more covers it and that spread; assembly roots, dependencies and the AOT
 # profile are unchanged.
-WIRE_BUDGET_BYTES=$((6028 * 1024))
+# CI measured 6,175,966 bytes for bookmarks (#1957) and 6,175,159 for lists and fields (#1974).
+# Allow 32 KiB for their combined growth with the editor and field instruction changes. The
+# local combined build measured 6,170,432 bytes on a different runtime. No new assembly roots.
+WIRE_BUDGET_BYTES=$((6060 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""
