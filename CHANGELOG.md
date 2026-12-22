@@ -7,6 +7,10 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
+- With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
+  - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.
+  - A tracked move is kept with both its halves or not at all. When one half cannot be kept, as when the revised document edits the moved text at its new place, the move is resolved as accepted, like a change only one document has; one half alone used to stay, and rejecting everything then repeated the text or lost it.
+  - Still resolved as accepted: a removal inside a table cell, a content control, a header or a footer, one directly before a content control or a bookmark or comment mark that stands between paragraphs, one between two tables, and one that starts or ends partway through a paragraph that also changes.
 
 ## [17.3.0] - 2026-12-20
 

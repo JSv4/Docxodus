@@ -205,7 +205,8 @@ internal static class IrTestDocuments
     /// <paramref name="rootAttributes"/> is appended to the document, styles and numbering roots — the
     /// extra namespace declarations and <c>mc:Ignorable</c> a Word-authored part root carries.
     /// <paramref name="footnotesInnerXml"/> / <paramref name="endnotesInnerXml"/>, when supplied, add a
-    /// footnotes / endnotes part whose root holds exactly that inner XML (include the reserved separator notes).
+    /// footnotes / endnotes part whose root holds exactly that inner XML (include the reserved separator notes);
+    /// <paramref name="commentsInnerXml"/> adds a comments part the same way.
     /// </summary>
     internal static WmlDocument FromParts(
         string bodyInnerXml,
@@ -214,7 +215,8 @@ internal static class IrTestDocuments
         string? themeFontSchemeInnerXml = null,
         string rootAttributes = "",
         string? footnotesInnerXml = null,
-        string? endnotesInnerXml = null)
+        string? endnotesInnerXml = null,
+        string? commentsInnerXml = null)
     {
         const string A = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
@@ -250,6 +252,10 @@ internal static class IrTestDocuments
             if (endnotesInnerXml is not null)
                 WritePartXml(main.AddNewPart<EndnotesPart>(),
                     $"<w:endnotes xmlns:w=\"{W}\">{endnotesInnerXml}</w:endnotes>");
+
+            if (commentsInnerXml is not null)
+                WritePartXml(main.AddNewPart<WordprocessingCommentsPart>(),
+                    $"<w:comments xmlns:w=\"{W}\">{commentsInnerXml}</w:comments>");
 
             WritePartXml(main,
                 $"<w:document xmlns:w=\"{W}\"{rootAttributes}><w:body>{bodyInnerXml}</w:body></w:document>");

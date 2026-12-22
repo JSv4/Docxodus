@@ -1397,6 +1397,16 @@ namespace Docxodus
                 .Elements(W.body).Elements(W.tbl).Any();
         }
 
+        /// <summary>The same for a paragraph whose mark is deleted or moved away. What accepting keeps of one joins the
+        /// next paragraph, so an empty one is put after it to show whether anything does (issue #1999).</summary>
+        internal static bool AcceptRemovesParagraph(XElement paragraph)
+        {
+            var root = new XElement(W.document, new XAttribute(XNamespace.Xmlns + "w", W.w.NamespaceName),
+                new XElement(W.body, new XElement(paragraph), new XElement(W.p)));
+            return !AcceptRevisionsForRoot(root)
+                .Elements(W.body).Elements(W.p).Elements().Any(e => e.Name != W.pPr);
+        }
+
         private static XElement AcceptRevisionsForRoot(XElement documentElement)
         {
             documentElement = (XElement)RemoveRsidTransform(documentElement)!;
