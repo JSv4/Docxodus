@@ -5,7 +5,8 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 // - Enter right after a citation, at a paragraph's end or within it, took the citation into the new paragraph, before the
 //   text typed there, and a tracked deletion the same;
 // - in a paragraph whose only content is a citation, text typed after it was refused and lost: the citation's link to
-//   its note was taken for a link of the document's, so the placeholder space the page draws was sent as text.
+//   its note was taken for a link of the document's, so the placeholder space the page draws was sent as text;
+// - Enter, or a paste of several lines, over a selection that starts right after a citation did as the first.
 
 const REV = 'w:author="Counsel A" w:date="2026-05-01T09:00:00Z"';
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -180,6 +181,75 @@ test.describe('Enter beside a note citation', () => {
       });
     });
     expect(halves).toEqual([[false, true], [true, false]]);
+  });
+});
+
+test.describe('replacing a selection that starts beside a note citation', () => {
+  /** Select from the caret `open` placed to `at` characters into the text of block `index` holding `node`. */
+  async function selectTo(page: Page, index: number, node: string, at: number) {
+    await page.evaluate(({ index, node, at }) => {
+      const walker = document.createTreeWalker((window as any).blocks()[index], NodeFilter.SHOW_TEXT);
+      let text = walker.nextNode();
+      while (text && !text.textContent!.includes(node)) text = walker.nextNode();
+      window.getSelection()!.extend(text!, text!.textContent!.indexOf(node) + at);
+    }, { index, node, at });
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 0)));
+  }
+  const paste = (text: string) => (page: Page) => page.evaluate((text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, text);
+  const enter = (page: Page) => page.keyboard.press('Enter');
+  const type = (page: Page) => page.keyboard.type('XY');
+  const then = (...keys: string[]) => async (page: Page) => { for (const key of keys) await page.keyboard.press(key); };
+  const citing = p(run('Keep') + citation() + run(' rest')) + p(run('Second para'));
+  const ending = p(run('Keep') + citation()) + p(run('Second para'));
+
+  // Each row: the body, the text the selection starts before ('' the first paragraph's end), what replaces the
+  // selection up to what follows "Second " in the paragraph `last` (1 unless given), and what is saved.
+  for (const [name, body, from, replace, expected, last = 1] of [
+    ['Enter, after a citation ending the paragraph', ending, '', enter, ['Keep[1]', 'para']],
+    ['Enter, after a citation within the paragraph', citing, ' rest', enter, ['Keep[1]', 'para']],
+    ['typing, after the citation', ending, '', type, ['Keep[1]XYpara']],
+    ['pasting two lines, after the citation', ending, '', paste('one\ntwo'), ['Keep[1]one', 'twopara']],
+    ['pasting two lines, before a citation that starts the text after the selection', p(run('Keep') + citation() + run(' rest'))
+      + p(run('Second ') + citation(2) + run('para')), ' rest', paste('one\ntwo'), ['Keep[1]one', 'two[2]para']],
+    // What starts the text after the selection stays with it, a citation or a picture alike, and the caret is before it.
+    ['Enter, before a citation that starts the text after the selection', p(run('Keep') + citation())
+      + p(run('Second ') + citation(2) + run('para')), '', then('Enter', 'X'), ['Keep[1]', 'X[2]para']],
+    ['pasting an empty line and a line, over an empty paragraph', p(run('Keep') + citation()) + p('')
+      + p(run('Second ') + citation(2) + run('para')), '', paste('\nfoo'), ['Keep[1]', 'foo[2]para'], 2],
+    ['Delete and typing, after the citation', citing, ' rest', then('Delete', 'X', 'Y'), ['Keep[1]XYpara']],
+    // Beside a deletion the first line passes no citation (#1940); it stays in the paragraph, and the lines in their order.
+    ['pasting three lines, after a tracked deletion and a citation', p(run('Keep') + deleted('gone') + citation())
+      + p(run('Second para')), '', paste('one\ntwo\nthree'), ['Keep-[gone]one[1]', 'two', 'threepara']],
+  ] as [string, string, string, (page: Page) => Promise<unknown>, string[], number?][]) {
+    test(`across paragraphs, ${name}`, async ({ page }) => {
+      await open(page, body, from, 0);
+      await selectTo(page, last, 'Second ', 7);
+      await replace(page);
+      expect(await saved(page)).toEqual({ paragraphs: [...expected, 'After'], failures: 0 });
+    });
+  }
+
+  test('deleting the words after a citation and coming back, text typed there is saved after it', async ({ page }) => {
+    // The deletion leaves the emptied run after the citation, which shows nothing.
+    await open(page, citing, ' rest', 0);
+    await selectTo(page, 0, ' rest', 5);
+    await page.keyboard.press('Delete');
+    await caret(page, 1, '', 0);
+    await caret(page, 0, '', 0);
+    await type(page);
+    expect(await saved(page)).toEqual({ paragraphs: ['Keep[1]XY', 'Second para', 'After'], failures: 0 });
+  });
+
+  test('Enter within a paragraph, after a citation, keeps the citation in it', async ({ page }) => {
+    // (Enter over a selection within one paragraph splits at its start and keeps the selected text, citation or not.)
+    await open(page, citing, ' rest', 0);
+    await selectTo(page, 0, ' rest', 5);
+    await enter(page);
+    expect(await saved(page)).toEqual({ paragraphs: ['Keep[1]', ' rest', 'Second para', 'After'], failures: 0 });
   });
 });
 

@@ -865,10 +865,10 @@ public sealed partial class DocxSession
     }
 
     /// <summary>Whether the first of <paramref name="e"/>'s siblings past it (<paramref name="forward"/>: after it), range
-    /// markers passed over, takes no room in the offsets or is another note citation.</summary>
+    /// markers and emptied runs passed over, takes no room in the offsets or is another note citation.</summary>
     private static bool TakesNoRoomPast(XElement e, bool forward) =>
         (forward ? e.ElementsAfterSelf() : e.ElementsBeforeSelf().Reverse())
-            .FirstOrDefault(n => !(IsInlineMarker(n) || n.Name == W.moveFromRangeStart || n.Name == W.moveFromRangeEnd)) is { } next
+            .FirstOrDefault(n => !(IsContentless(n) || n.Name == W.moveFromRangeStart || n.Name == W.moveFromRangeEnd)) is { } next
         && (TakesNoRoom(next) || IsNoteCitation(next));
 
     /// <summary>
