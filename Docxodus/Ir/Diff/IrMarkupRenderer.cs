@@ -5289,6 +5289,7 @@ internal static partial class IrMarkupRenderer
     /// BOTH tracked copies, renumbered to unique ids, so Accept drops the <c>w:del</c> copy and keeps the <c>w:ins</c>
     /// one and reject the reverse.</item>
     /// </list>
+    /// <see cref="PlaceBookmarks"/> then re-places each bookmark that a view still shows elsewhere than its document has it.
     /// Either way the Compare output carries unique, 1:1-paired bookmarks with names intact, so every
     /// <c>REF</c>/<c>PAGEREF</c>/<c>NOTEREF</c>/<c>HYPERLINK \l</c> field and internal hyperlink anchor still
     /// resolves. The blessed <c>WmlComparer</c> oracle strips ALL bookmarks on any edit; this preserves
@@ -5296,102 +5297,82 @@ internal static partial class IrMarkupRenderer
     /// </summary>
     private static void NormalizeBookmarks(MainDocumentPart main, RenderState state)
     {
-        // The body and each note part, with the names that story holds in each document: a name both hold there is
-        // common to it. Notes are reconciled as the body is (issue #1957).
+        foreach (var (part, root, left, right) in BookmarkStories(main, state.Left, state.RightSource))
+            if (CollapseCommonBookmarks(root, left, right))
+                part.PutXDocument();
+        PlaceBookmarks(main, state.Left, state.RightSource, state);
+    }
+
+    /// <summary>The redline's body and each note part, with the names that story holds in each document: a name both hold
+    /// there is common to it. Notes are reconciled as the body is (issue #1957).</summary>
+    private static List<(OpenXmlPart Part, XElement Root, HashSet<string> Left, HashSet<string> Right)> BookmarkStories(
+        MainDocumentPart main, IrDocument left, IrDocument right)
+    {
         var stories = new List<(OpenXmlPart Part, XElement Root, HashSet<string> Left, HashSet<string> Right)>();
         if (main.GetXDocument().Root?.Element(W.body) is { } body)
-            stories.Add((main, body, BodyBookmarkNames(state.Left), BodyBookmarkNames(state.RightSource)));
+            stories.Add((main, body, BodyBookmarkNames(left), BodyBookmarkNames(right)));
         foreach (var part in new OpenXmlPart?[] { main.FootnotesPart, main.EndnotesPart })
             if (part?.GetXDocument().Root is { } notes)
-                stories.Add((part, notes, NoteBookmarkNames(state.Left, notes.Name), NoteBookmarkNames(state.RightSource, notes.Name)));
-        var changed = new HashSet<OpenXmlPart>();
-        foreach (var (part, root, left, right) in stories)
-        {
-            // Each document's own copy of the story, where its bookmarks stand (see KeepBookmarkCopy).
-            XElement? Own(IrDocument source) => source.Sources.Values.Select(document => document.Root)
-                .FirstOrDefault(own => own?.Name == (root.Name == W.body ? W.document : root.Name)) is { } own
-                ? (root.Name == W.body ? own.Element(W.body) : own) : null;
-            var original = Own(state.Left);
-            if (CollapseCommonBookmarks(root, left, right, original, Own(state.RightSource)) |
-                TrackRelocatedBookmarks(root, original, left, right, state))
-                changed.Add(part);
-        }
+                stories.Add((part, notes, NoteBookmarkNames(left, notes.Name), NoteBookmarkNames(right, notes.Name)));
+        return stories;
+    }
 
+    /// <summary>
+    /// Steps (B) and (C) of <see cref="NormalizeBookmarks"/>: give every bookmark an id and an end of its own, where each
+    /// document has it. A consolidated redline takes them once per reviewer, <paramref name="right"/>. The
+    /// bookmarks <paramref name="settled"/> by the merge are left where they are. Returns whether anything changed.
+    /// </summary>
+    internal static bool PlaceBookmarks(MainDocumentPart main, IrDocument left, IrDocument right, RenderState state,
+        IReadOnlyCollection<string>? settled = null)
+    {
         // (B) Renumber the remaining duplicate ids — a bookmark wholly inside a rewritten / whole-block span, and
         //     the original's and the revised document's bookmarks that merely share a number (row-level, in
         //     math, …) — document-wide, each start kept paired with its own end (issue #840). Row-level, math and
         //     other-story bookmarks can collide too. It writes back each part it changes.
         BookmarkIds.MakeUnique(main);
 
-        foreach (var (part, root, left, right) in stories)
-            if (TrackOneSidedBookmarks(root, left, right, state) | CloseBookmarks(root))
+        // (B3) Put every bookmark that is still elsewhere where each document has it (issue #1957). A name the revised
+        //      document has in another story is not restored in this one.
+        var revisedNames = NoteBookmarkNames(right, null);
+        var stories = BookmarkStories(main, left, right);
+        var changed = new HashSet<OpenXmlPart>();
+        bool placed = false;
+        foreach (var (part, root, leftNames, rightNames) in stories)
+        {
+            if (TrackOneSidedBookmarks(root, leftNames, rightNames, state))
+                changed.Add(part);
+            if (OwnStory(left, root) is { } original && OwnStory(right, root) is { } revised &&
+                PlaceBookmarksPerView(root, original, revised,
+                    rightNames.Union(leftNames.Except(revisedNames)).Except(settled ?? Array.Empty<string>()).ToList(), state))
+            {
+                changed.Add(part);
+                placed = true;
+            }
+        }
+        if (placed)
+            BookmarkIds.MakeUnique(main);
+
+        foreach (var (part, root, _, _) in stories)
+            if (CloseBookmarks(root))
                 changed.Add(part);
         foreach (var part in changed)
             part.PutXDocument();
+        return changed.Count > 0;
     }
 
-    // A single range cannot cover different unchanged words in the two views. Keep the
-    // endpoints of a move in separate revisions when both paragraphs still match exactly.
-    private static bool TrackRelocatedBookmarks(XElement root, XElement? original, HashSet<string> left,
-        HashSet<string> right, RenderState state)
+    /// <summary>The copy <paramref name="source"/> has of the redline's body or note part <paramref name="story"/>, where its
+    /// bookmarks stand.</summary>
+    private static XElement? OwnStory(IrDocument source, XElement story)
     {
-        if (original is null || !left.Overlaps(right))
-            return false;
-        static Dictionary<string, XElement> Starts(XElement story) => story.Descendants(W.bookmarkStart)
-            .Where(e => e.Parent?.Name == W.p && e.Attribute(W.name) is not null)
-            .GroupBy(e => (string)e.Attribute(W.name)!).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
-        static XElement? End(XElement start) => start.ElementsAfterSelf(W.bookmarkEnd)
-            .FirstOrDefault(e => (string?)e.Attribute(W.id) == (string?)start.Attribute(W.id));
-        static string? PlainText(XElement paragraph)
-        {
-            if (paragraph.Elements().Any(e => e.Name != W.pPr && e.Name != W.r && e.Name != W.bookmarkStart && e.Name != W.bookmarkEnd) ||
-                paragraph.Elements(W.r).Elements().Any(e => e.Name != W.t && e.Name != W.rPr))
-                return null;
-            return string.Concat(paragraph.Elements(W.r).Elements(W.t).Select(t => t.Value));
-        }
-
-        var before = original.Descendants(W.p).ToList();
-        var after = root.Descendants(W.p).ToList();
-        if (before.Count != after.Count)
-            return false;
-        var targetBySource = before.Zip(after).ToDictionary(pair => pair.First, pair => pair.Second);
-        var sourceByTarget = after.Zip(before).ToDictionary(pair => pair.First, pair => pair.Second);
-        var starts = Starts(root);
-        bool changed = false;
-        foreach (var (name, old) in Starts(original))
-        {
-            var target = targetBySource[old.Parent!];
-            if (!right.Contains(name) || !starts.TryGetValue(name, out var current) || target == current.Parent ||
-                End(old) is not { } oldEnd || End(current) is not { } currentEnd ||
-                PlainText(old.Parent!) is not { Length: > 0 } oldText || PlainText(target) != oldText ||
-                PlainText(current.Parent!) is not { Length: > 0 } newText ||
-                PlainText(sourceByTarget[current.Parent!]) != newText)
-                continue;
-            var offset = 0;
-            foreach (var element in old.Parent!.Elements())
-            {
-                if (element == old || element == oldEnd)
-                {
-                    var copy = StripUnids(new XElement(element));
-                    copy.SetAttributeValue(W.id, (string?)current.Attribute(W.id));
-                    InsertAtTextOffset(target, copy, offset, originalView: true, state.NextId);
-                    WrapMarkerInRevision(copy, RevKind.Del, state);
-                }
-                offset += element.Descendants(W.t).Sum(t => t.Value.Length);
-                if (element == oldEnd)
-                    break;
-            }
-            WrapMarkerInRevision(current, RevKind.Ins, state);
-            WrapMarkerInRevision(currentEnd, RevKind.Ins, state);
-            changed = true;
-        }
-        return changed;
+        var own = source.Sources.Values.Select(document => document.Root)
+            .FirstOrDefault(root => root?.Name == (story.Name == W.body ? W.document : story.Name));
+        return story.Name == W.body ? own?.Element(W.body) : own;
     }
 
     /// <summary>The names of the bookmarks in the note part of <paramref name="source"/> whose root is named
-    /// <paramref name="root"/> (<c>w:footnotes</c> or <c>w:endnotes</c>).</summary>
-    private static HashSet<string> NoteBookmarkNames(IrDocument source, XName root) =>
-        source.Sources.Values.Where(part => part.Root?.Name == root).SelectMany(part => part.Descendants(W.bookmarkStart))
+    /// <paramref name="root"/> (<c>w:footnotes</c> or <c>w:endnotes</c>), or in every part when it is null.</summary>
+    private static HashSet<string> NoteBookmarkNames(IrDocument source, XName? root) =>
+        source.Sources.Values.Where(part => root is null || part.Root?.Name == root).SelectMany(part => part.Descendants(W.bookmarkStart))
             .Select(start => (string?)start.Attribute(W.name)).OfType<string>().Where(name => name.Length > 0).ToHashSet();
 
     // Consolidate has already selected the reviewers' bookmarks. Join only a complete
@@ -5416,10 +5397,8 @@ internal static partial class IrMarkupRenderer
     }
 
     /// <summary>Step (A) of <see cref="NormalizeBookmarks"/> in one story, <paramref name="root"/>: one bookmark for each
-    /// name both documents hold there. <paramref name="originalRoot"/> and <paramref name="revisedRoot"/> are the two
-    /// documents' own copies of the story.</summary>
-    private static bool CollapseCommonBookmarks(XElement root, HashSet<string> leftNames, HashSet<string> rightNames,
-        XElement? originalRoot, XElement? revisedRoot)
+    /// name both documents hold there.</summary>
+    private static bool CollapseCommonBookmarks(XElement root, HashSet<string> leftNames, HashSet<string> rightNames)
     {
         // Only RUN-LEVEL bookmarks are collapsed, re-homed or repaired here. A bookmark NESTED inside opaque
         // content (a math m:oMath, a w:drawing, a textbox) moves and toggles with its host, so it is never
@@ -5437,9 +5416,6 @@ internal static partial class IrMarkupRenderer
         // changes its end's id and removes the tracked paragraph marks. Looking up the next name by
         // id alone can then steal that end, or an unrelated end carried from the original document.
         var pairedStarts = BookmarkIds.PairedStarts(root);
-        // Read where the markers stand in each view when first needed, and again after a join moves content.
-        Dictionary<XElement, (int Accept, int Reject)>? places = null;
-        Dictionary<string, int>? originalPlaces = null, revisedPlaces = null;
 
         // (A) Identity-aware collapse. A bookmark present in BOTH sources is UNCHANGED by the edit (only the text
         // around it moved), so it should be a single BARE pair that survives accept AND reject — collapsing the
@@ -5465,8 +5441,7 @@ internal static partial class IrMarkupRenderer
             if (nameStarts.Concat(nameEnds).Any(IsInWholeBlockRevisedParagraph))
             {
                 // A paragraph replaced whole: its deleted and its inserted copy each carry the bookmark (issue #1951).
-                if (JoinReplacedBookmark(nameStarts, nameEnds, out bool moved) || moved)
-                    (changed, places) = (true, null);
+                changed |= JoinReplacedBookmark(nameStarts, nameEnds, out bool moved) || moved;
                 continue;
             }
             if (nameStarts.Concat(nameEnds).Any(IsBlockLevelRevisionMarker))
@@ -5474,12 +5449,8 @@ internal static partial class IrMarkupRenderer
 
             // Enclose both revision copies: a replacement may emit the insertion before the deletion.
             // Keeping the first end would leave the deleted text outside the bookmark on reject.
-            places ??= BookmarkViewPlaces(root);
-            originalPlaces ??= BookmarkSourcePlaces(originalRoot);
-            revisedPlaces ??= BookmarkSourcePlaces(revisedRoot);
-            (int, int) Own(string key) => (originalPlaces.GetValueOrDefault(key, -1), revisedPlaces.GetValueOrDefault(key, -1));
-            var keepStart = KeepBookmarkCopy(nameStarts, places, Own("S:" + name)) ?? nameStarts[0];
-            var keepEnd = KeepBookmarkCopy(nameEnds, places, Own("E:" + name)) ?? nameEnds.LastOrDefault();
+            var keepStart = nameStarts[0];
+            var keepEnd = nameEnds.LastOrDefault();
             foreach (var s in nameStarts)
                 if (!ReferenceEquals(s, keepStart)) { RemoveBookmarkMarker(s); changed = true; }
             foreach (var e in nameEnds)
@@ -5570,93 +5541,6 @@ internal static partial class IrMarkupRenderer
         }
 
         return changed;
-    }
-
-    /// <summary>
-    /// The one copy to keep of a start, or of an end, of a bookmark both documents have, when the redline holds the revised
-    /// document's copy and the original's in different places (issue #1957). <paramref name="own"/> is where each document
-    /// has the marker in its own copy of the story (-1 when unknown). The copy kept stands there in both views if one
-    /// does; else in Accept All, so Accept All keeps the revised range, the deleted copy first. When no copy stands there,
-    /// a copy inside an insertion is taken for the revised document's and one inside a deletion for the original's, and
-    /// the original's is kept when both stand in one place in Accept All. Null when that leaves no choice, for the
-    /// caller's own rule.
-    /// </summary>
-    private static XElement? KeepBookmarkCopy(List<XElement> copies, Dictionary<XElement, (int Accept, int Reject)> places,
-        (int Original, int Revised) own)
-    {
-        static XName? Side(XElement marker) => marker.Ancestors().TakeWhile(a => a.Name != W.p && a.Name != W.body && a.Name != W.tc)
-            .Select(a => a.Name == W.moveTo ? W.ins : a.Name == W.moveFrom ? W.del : a.Name)
-            .FirstOrDefault(name => name == W.ins || name == W.del);
-        var atRevised = copies.Where(c => places.TryGetValue(c, out var place) && place.Accept == own.Revised).ToList();
-        if (atRevised.Count > 0)
-            return atRevised.FirstOrDefault(c => places[c].Reject == own.Original) ??
-                atRevised.FirstOrDefault(c => Side(c) == W.del) ?? atRevised[0];
-        var revised = copies.Where(c => Side(c) != W.del).ToList();
-        var original = copies.Where(c => Side(c) != W.ins).ToList();
-        if (revised.Count != 1 || original.Count != 1 || revised[0] == original[0] ||
-            !places.TryGetValue(revised[0], out var revisedCopy) || !places.TryGetValue(original[0], out var originalCopy))
-            return null;
-        return originalCopy.Accept == revisedCopy.Accept ? original[0] : revised[0];
-    }
-
-    /// <summary>Where each bookmark's start and end stand in <paramref name="root"/>, a story of a source document, as
-    /// <see cref="BookmarkViewPlaces"/> counts them in Accept All, keyed "S:" or "E:" and the bookmark's name. A source
-    /// keeps no revisions of its own unless <see cref="IrDiffSettings.PreserveInputRevisions"/> is set, so this is also
-    /// where the original's Reject All has the marker.</summary>
-    private static Dictionary<string, int> BookmarkSourcePlaces(XElement? root)
-    {
-        var result = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (root?.Document is not { } document)
-            return result;
-        var names = IrReader.BookmarkNames(document);
-        foreach (var (marker, place) in BookmarkViewPlaces(root))
-            if ((marker.Name == W.bookmarkStart ? (string?)marker.Attribute(W.name)
-                    : names.GetValueOrDefault((string?)marker.Attribute(W.id) ?? "")) is { } name)
-                result.TryAdd((marker.Name == W.bookmarkStart ? "S:" : "E:") + name, place.Accept);
-        return result;
-    }
-
-    /// <summary>
-    /// Where each bookmark start and end under <paramref name="root"/> stands in Accept All and in Reject All: the number of
-    /// characters, other content (a tab, a break, a picture, a note reference) and paragraph marks that view keeps before
-    /// it. Two markers stand in one place in a view when their counts there are equal (see <see cref="KeepBookmarkCopy"/>).
-    /// </summary>
-    private static Dictionary<XElement, (int Accept, int Reject)> BookmarkViewPlaces(XElement root)
-    {
-        var places = new Dictionary<XElement, (int, int)>();
-        int accept = 0, reject = 0;
-        void Count(int width, bool deleted, bool inserted)
-        {
-            if (!deleted) accept += width;
-            if (!inserted) reject += width;
-        }
-        void Walk(XElement element, bool deleted, bool inserted)
-        {
-            foreach (var child in element.Elements())
-            {
-                var name = child.Name;
-                if (name == W.bookmarkStart || name == W.bookmarkEnd)
-                    places[child] = (accept, reject);
-                else if (name == W.t || name == W.delText)
-                    Count(child.Value.Length, deleted, inserted);
-                else if (name == W.tab || name == W.br || name == W.cr || name == W.sym || name == W.drawing || name == W.pict ||
-                    name == W._object || name == W.footnoteReference || name == W.endnoteReference || name == W.noBreakHyphen ||
-                    name == W.softHyphen || name == W.ptab || name.Namespace == M.m)
-                    Count(1, deleted, inserted);
-                else if (!name.LocalName.EndsWith("Pr", StringComparison.Ordinal))
-                {
-                    bool del = deleted || name == W.del || name == W.moveFrom, ins = inserted || name == W.ins || name == W.moveTo;
-                    Walk(child, del, ins);
-                    if (name != W.p)
-                        continue;
-                    var mark = child.Element(W.pPr)?.Element(W.rPr);
-                    Count(1, del || mark?.Element(W.del) is not null || mark?.Element(W.moveFrom) is not null,
-                        ins || mark?.Element(W.ins) is not null || mark?.Element(W.moveTo) is not null);
-                }
-            }
-        }
-        Walk(root, false, false);
-        return places;
     }
 
     /// <summary>
@@ -6070,7 +5954,7 @@ internal static partial class IrMarkupRenderer
         }
         var tail = leaf.ElementsAfterSelf().ToList();
         XElement? suffix = null;
-        if (at > 0 && !afterLeaf && leaf.Name == W.t)
+        if (at > 0 && !afterLeaf && IsText(leaf))
         {
             suffix = new XElement(leaf);
             suffix.Value = leaf.Value[at..];
@@ -6356,7 +6240,7 @@ internal static partial class IrMarkupRenderer
         paragraph.Add(marker);
     }
 
-    private static HashSet<string> BodyBookmarkNames(IrDocument? source)
+    internal static HashSet<string> BodyBookmarkNames(IrDocument? source)
     {
         var names = new HashSet<string>();
         if (source == null)
@@ -7990,8 +7874,7 @@ internal static partial class IrMarkupRenderer
             state.Settings.PreserveInputRevisions && HasPendingChange(original))
             return;
         CarryMissingBookmarks(emitted, new[] { (-1, original, (string?)null) },
-            state.RevisedBookmarkNames ??= state.RightSource.Sources.Values.SelectMany(part => part.Descendants(W.bookmarkStart))
-                .Select(start => (string?)start.Attribute(W.name)).OfType<string>().ToHashSet(),
+            state.RevisedBookmarkNames ??= NoteBookmarkNames(state.RightSource, null),
             RevKind.Del, state, acceptedView: state.Settings.PreserveInputRevisions && HasPendingChange(emitted));
     }
 
@@ -12795,6 +12678,10 @@ internal static partial class IrMarkupRenderer
             _usedPreservedIds.Add(originalId)
                 ? originalId
                 : NextId().ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>Whether <paramref name="revision"/> is an input's own, kept with its id.</summary>
+        public bool IsPreserved(XElement revision) =>
+            (string?)revision.Attribute(W.id) is { } id && _usedPreservedIds.Contains(id);
 
         /// <summary>Bump the generated-id counter above every tracked-revision id in the preserved
         /// original maps, so kept original ids and generated ids can never collide.</summary>

@@ -865,7 +865,8 @@ Two distinct bugs followed from violating that table:
 A bookmark/field present in BOTH documents is *unchanged by the edit* (only the surrounding text moved), so its
 correct representation is a single **bare** (untracked) pair that survives both accept and reject — NOT a
 tracked `w:ins`/`w:del` copy. `NormalizeBookmarks`/`NormalizeFields` collapse to that; a wholly inserted/deleted
-bookmark or field keeps its revision context. Bookmarks nested in opaque content (`m:oMath`, `w:drawing`) are
+bookmark or field keeps its revision context. A bookmark that covers other text in each document has no such pair and
+is stored once per document, tracked (issue #1957). Bookmarks nested in opaque content (`m:oMath`, `w:drawing`) are
 deliberately left untouched — they are part of that element's canonical content hash, so renumbering them would
 break `reject ≡ left`.
 
@@ -937,6 +938,11 @@ block-level markers. Word behaves the same way: it opened a redline with a delet
 the body and an inserted one tracked directly in a table cell without complaint, kept both through Reject All
 Changes, and opened a three-reviewer consolidated redline of the same shape. Neither application loses a
 bookmark Docxodus tracks this way; only Docxodus's own accept and reject resolve it per side.
+
+So a bookmark that moved to other text, which the redline stores once per document (issue #1957), stays there twice
+after their own Accept All or Reject All. LibreOffice leaves the name to the copy that comes first in the document,
+whichever side it is from, and calls the other `<name> Copy 1`; cross-references can then reach the wrong text. A
+single copy at the revised place would suit their Accept All, but no application could then restore the original's.
 
 ### Docxodus code
 

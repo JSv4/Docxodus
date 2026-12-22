@@ -278,10 +278,22 @@ internal static class IrCompositeMarkupRenderer
                 IrMarkupRenderer.CompleteCommentThreadingEntries(main);
 
                 // The base's and the reviewers' surviving bookmarks can share ids; renumber them unique,
-                // each start kept with its own end (issue #840).
+                // each start kept with its own end (issue #840). Leaving the others' changes aside, the redline
+                // compares the base with one reviewer, so each bookmark is put where that reviewer has it (issue #1957).
+                // A later one's turn can free a marker an earlier one had to leave, so each reviewer gets a second turn
+                // if another's has changed anything since. The merge has settled the names several reviewers add.
                 if (IrMarkupRenderer.JoinCompositeBookmarks(bodyEl))
                     main.PutXDocument();
-                BookmarkIds.MakeUnique(main);
+                var settled = reviewerIrs.SelectMany(IrMarkupRenderer.BodyBookmarkNames).GroupBy(name => name)
+                    .Where(uses => uses.Count() > 1).Select(uses => uses.Key).Except(IrMarkupRenderer.BodyBookmarkNames(baseIr)).ToList();
+                for (int turn = 0, left = reviewers.Count; turn < 2 * reviewers.Count && left > 0; turn++, left--)
+                {
+                    int r = turn % reviewers.Count;
+                    state.AuthorOverride = authors[r];
+                    if (IrMarkupRenderer.PlaceBookmarks(main, baseIr, reviewerIrs[r], state, settled))
+                        left = reviewers.Count;
+                }
+                state.AuthorOverride = null;
 
                 // Declare the namespaces the reviewers' cloned content uses on the output part roots —
                 // the two-way renderer's closing pass (issue #836), reviewers' prefixes first.
