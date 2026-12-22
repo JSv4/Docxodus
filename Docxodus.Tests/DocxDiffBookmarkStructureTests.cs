@@ -910,9 +910,10 @@ public class DocxDiffBookmarkStructureTests
     }
 
     /// <summary>A paragraph of <paramref name="text"/>. The bookmark <c>_Ref</c> covers what stands in square brackets and
-    /// <c>_Other</c> what stands in braces. « and » enclose a field's result, and ☐ is a checkbox field.</summary>
+    /// <c>_Other</c> what stands in braces. « and » enclose a field's result, &lt; and &gt; a pending insertion, and ☐ is a
+    /// checkbox field.</summary>
     private static string MarkedParagraph(string text) => "<w:p><w:r><w:t xml:space=\"preserve\">" + System.Text.RegularExpressions.Regex.Replace(
-        text, @"[\[\]{}«»☐\t]", c => "</w:t></w:r>" + Mark(c.Value[0]) + "<w:r><w:t xml:space=\"preserve\">") + "</w:t></w:r></w:p>";
+        text, @"[\[\]{}«»<>☐\t]", c => "</w:t></w:r>" + Mark(c.Value[0]) + "<w:r><w:t xml:space=\"preserve\">") + "</w:t></w:r></w:p>";
 
     private static string Mark(char c)
     {
@@ -926,6 +927,8 @@ public class DocxDiffBookmarkStructureTests
             '}' => "<w:bookmarkEnd w:id=\"2\"/>",
             '«' => Field("begin") + Code("DATE") + Field("separate"),
             '»' => Field("end"),
+            '<' => "<w:ins w:id=\"90\" w:author=\"Ada\" w:date=\"2024-02-01T00:00:00Z\">",
+            '>' => "</w:ins>",
             '☐' => Field("begin") + Code("FORMCHECKBOX") + Field("end"),
             _ => "<w:r><w:tab/></w:r>",
         };
@@ -1014,6 +1017,25 @@ public class DocxDiffBookmarkStructureTests
     }
 
     [Theory]
+    [InlineData("Pay [the price soon./Then <one two] three> four./{Alpha} beta.", "Pay a [new price soon./Then <one two] three> four./{Alpha} beta.")] // _Ref's end divides the insertion
+    [InlineData("Then <one [two >four./Alpha] beta {gamma}.", "Then <one [two >four./Alpha beta] {gamma}.")] // and so does each document's start
+    [InlineData("Ship <today >now./Pay <in full >soon./{Alpha} beta.", "Ship <today >now./Pay <in full >soon./Alpha {beta}.")] // two insertions with one id
+    [InlineData("<Gone entirely here.>/{Alpha} beta.", "Alpha {beta}.")] // the revised draft drops it
+    public void Compare_BookmarkAmongPendingInsertions_StandsWhereEachDocumentHasIt(string before, string after)
+    {
+        // Issue #1957: both views count an insertion that both drafts carry, and Reject All alone one that the revised draft
+        // drops. Taking one for the other put the bookmarks after it on the wrong words.
+        static WmlDocument Doc(string text) => Ir.IrTestDocuments.FromBodyXml(MarkedBody(text.Split('/')));
+
+        var redline = DocxCompare.Compare(Doc(before), Doc(after), new DocxDiffSettings { PreserveInputRevisions = true });
+
+        AssertBookmarksWhole(redline, stored: 2);
+        foreach (var name in new[] { "_Ref", "_Other" })
+            Assert.Equal(Covered(Doc(after), name), Covered(RevisionProcessor.AcceptRevisions(redline), name));
+        Assert.Equal(Covered(Doc(before), "_Other"), Covered(RevisionProcessor.RejectRevisions(redline), "_Other"));
+    }
+
+    [Theory]
     [InlineData("alpha beta []keep me here.", "alpha beta/keep me[] here.")] // a paragraph split
     [InlineData("alpha beta []gamma delta.", "alpha []delta.")]
     [InlineData("alpha beta gamma []delta.", "[]alpha beta gamma delta.")]
@@ -1044,9 +1066,9 @@ public class DocxDiffBookmarkStructureTests
         // Issue #1957: each reviewer's end of the bookmark was tracked under that reviewer, so accepting one of them left it
         // open. Where Ada moves the bookmark or removes it, that counts, whoever comes first. Ada's _Ref has the id of the
         // others' _Other, as Word numbers a document's bookmarks again on every save.
-        static WmlDocument Doc(string text, int id = 1) => Ir.IrTestDocuments.FromBodyXml(
-            MarkedBody(text.Split('/')).Replace("w:id=\"1\"", $"w:id=\"{id}\"").Replace(" w:id=\"2\" w:name=\"_Other\"", " w:id=\"1\" w:name=\"_Other\""));
-        var reviewers = new[] { new DocxDiffReviewer { Document = Doc(ada, id: 2), Author = "Ada" }, new DocxDiffReviewer { Document = Doc(ben), Author = "Ben" } };
+        static WmlDocument Doc(string text, bool swapIds = false) => Ir.IrTestDocuments.FromBodyXml(System.Text.RegularExpressions.Regex.Replace(
+            MarkedBody(text.Split('/')), "w:id=\"([12])\"", id => (id.Groups[1].Value == "1") == swapIds ? "w:id=\"2\"" : "w:id=\"1\""));
+        var reviewers = new[] { new DocxDiffReviewer { Document = Doc(ada, swapIds: true), Author = "Ada" }, new DocxDiffReviewer { Document = Doc(ben), Author = "Ben" } };
 
         foreach (var order in new[] { reviewers, reviewers.Reverse().ToArray() })
         {
@@ -1059,19 +1081,22 @@ public class DocxDiffBookmarkStructureTests
     }
 
     [Theory]
-    [InlineData("Ada")]
-    [InlineData("Ben")]
-    public void Consolidate_BookmarkMovedToAWordAnotherReviewerDeletes_MarksItInThatReviewersView(string first)
+    [InlineData("Ada", "One stays with two [three] four here.", "three", "")]
+    [InlineData("Ben", "One stays with two [three] four here.", "three", "")]
+    [InlineData("Ada", "One stays with two th[ree four he]re.", "ree four he", "he")]
+    [InlineData("Ben", "One stays with two th[ree four he]re.", "ree four he", "he")]
+    public void Consolidate_BookmarkMovedToAWordAnotherReviewerDeletes_MarksItInThatReviewersView(string first, string ada, string alone, string together)
     {
-        // Ada's markers go in the middle of the words Ben deletes, so his deletion is divided there.
+        // Ada's markers go in the middle of the words Ben deletes, so his deletion is divided there and does not take them along.
         static WmlDocument Doc(string text) => Ir.IrTestDocuments.FromBodyXml(MarkedBody(new[] { text }));
-        var reviewers = new[] { new DocxDiffReviewer { Document = Doc("One stays with two [three] four here."), Author = "Ada" },
+        var reviewers = new[] { new DocxDiffReviewer { Document = Doc(ada), Author = "Ada" },
             new DocxDiffReviewer { Document = Doc("[One] stays here."), Author = "Ben" } };
 
         var redline = DocxCompare.Consolidate(Doc("[One] stays with two three four here."), reviewers.OrderBy(reviewer => reviewer.Author != first).ToArray());
 
         AssertBookmarksWhole(redline, stored: 2);
-        Assert.Equal("three", Covered(AcceptOnly(redline, "Ada"), "_Ref"));
+        Assert.Equal(alone, Covered(AcceptOnly(redline, "Ada"), "_Ref"));
+        Assert.Equal(together, Covered(RevisionProcessor.AcceptRevisions(redline), "_Ref"));
         Assert.Equal("One", Covered(AcceptOnly(redline, "Ben"), "_Ref"));
         Assert.Equal("One", Covered(RevisionProcessor.RejectRevisions(redline), "_Ref"));
     }

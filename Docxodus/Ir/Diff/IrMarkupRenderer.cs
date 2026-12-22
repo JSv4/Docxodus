@@ -5320,7 +5320,8 @@ internal static partial class IrMarkupRenderer
     /// <summary>
     /// Steps (B) and (C) of <see cref="NormalizeBookmarks"/>: give every bookmark an id and an end of its own, where each
     /// document has it. A consolidated redline takes them once per reviewer, <paramref name="right"/>. The
-    /// bookmarks <paramref name="settled"/> by the merge are left where they are. Returns whether anything changed.
+    /// bookmarks <paramref name="settled"/> by the merge are left where they are. Returns whether a bookmark changed other
+    /// than in its number.
     /// </summary>
     internal static bool PlaceBookmarks(MainDocumentPart main, IrDocument left, IrDocument right, RenderState state,
         IReadOnlyCollection<string>? settled = null)
@@ -7396,7 +7397,7 @@ internal static partial class IrMarkupRenderer
                     EmitCarriedRemovedTable(member, state, sink);
                     continue;
                 }
-                var preserved = NormalizePreservedClone(new XElement(member), state);
+                var preserved = NormalizePreservedClone(new XElement(member), state, redrawn: true);
                 if (!fromRight)
                     ProjectLeftInsertionsAsDeletions(preserved);
                 else if (projectsLeftDeletionAsInsertion)
@@ -12390,7 +12391,7 @@ internal static partial class IrMarkupRenderer
     /// attrs are undeclared noise to the SDK schema the output is validated against. <c>xml:space</c> is content:
     /// without it Word trims the spaces at the ends of deleted text, and rejecting joins the words (issue #1998).
     /// </summary>
-    private static XElement NormalizePreservedClone(XElement clone, RenderState state)
+    private static XElement NormalizePreservedClone(XElement clone, RenderState state, bool redrawn = false)
     {
         foreach (var rev in clone.DescendantsAndSelf().Where(e => TrackedRevisionNames.Contains(e.Name)))
         {
@@ -12401,6 +12402,8 @@ internal static partial class IrMarkupRenderer
                     : PreservedRangeStarts.TryGetValue(rev.Name, out var startName)
                         ? state.ClosePreservedRange(startName, id.Value)
                         : state.PreserveOrRenumberId(id.Value);
+                if (!redrawn)
+                    state.KeptRevisionIds.Add(id.Value);
             }
             rev.Attributes()
                 .Where(a => !a.IsNamespaceDeclaration && a.Name.Namespace != W.w && a.Name.Namespace != XNamespace.Xml)
@@ -12679,9 +12682,9 @@ internal static partial class IrMarkupRenderer
                 ? originalId
                 : NextId().ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-        /// <summary>Whether <paramref name="revision"/> is an input's own, kept with its id.</summary>
-        public bool IsPreserved(XElement revision) =>
-            (string?)revision.Attribute(W.id) is { } id && _usedPreservedIds.Contains(id);
+        /// <summary>The redline's ids for the pending changes it keeps from the inputs as they are. One that is redrawn as this
+        /// diff's own, as when the revised document drops a paragraph the original has as inserted, is not among them.</summary>
+        public HashSet<string> KeptRevisionIds { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Bump the generated-id counter above every tracked-revision id in the preserved
         /// original maps, so kept original ids and generated ids can never collide.</summary>
