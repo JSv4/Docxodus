@@ -12397,7 +12397,8 @@ internal static partial class IrMarkupRenderer
     /// malformed input documents that reuse one id for unrelated revisions. Non-W-namespace extension
     /// attributes on revision elements (e.g. Word 2023's
     /// <c>w16du:dateUtc</c>) are dropped — the preserved facts are author/date/content, and the extension
-    /// attrs are undeclared noise to the SDK schema the output is validated against.
+    /// attrs are undeclared noise to the SDK schema the output is validated against. <c>xml:space</c> is content:
+    /// without it Word trims the spaces at the ends of deleted text, and rejecting joins the words (issue #1998).
     /// </summary>
     private static XElement NormalizePreservedClone(XElement clone, RenderState state)
     {
@@ -12412,7 +12413,7 @@ internal static partial class IrMarkupRenderer
                         : state.PreserveOrRenumberId(id.Value);
             }
             rev.Attributes()
-                .Where(a => !a.IsNamespaceDeclaration && a.Name.Namespace != W.w)
+                .Where(a => !a.IsNamespaceDeclaration && a.Name.Namespace != W.w && a.Name.Namespace != XNamespace.Xml)
                 .Remove();
         }
         return clone;
