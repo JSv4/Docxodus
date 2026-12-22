@@ -359,6 +359,51 @@ public class DocxDiffPreserveInputRevisionsTests
         Assert.Equal(AcceptedBodyText(right), AcceptedBodyText(result));
     }
 
+    /// <summary>A kept deletion still marks its spaces as content (issue #1998). Word drops the spaces at the ends of
+    /// a text element without <c>xml:space="preserve"</c>, so this reads the text by that rule: the characters
+    /// alone were right all along.</summary>
+    [Theory]
+    [InlineData(true)]    // both drafts carry the deletion
+    [InlineData(false)]   // only the revised draft does
+    public void Preserved_deletion_keeps_the_spaces_at_its_ends(bool shared)
+    {
+        string struck = R("Ship the") + Del("Ada", " blue") + Del("Ada", " steel ", 902) + R("crates.") +
+            "<w:del w:id=\"903\" w:author=\"Ada\"><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>" +
+            "<w:delInstrText xml:space=\"preserve\"> PAGE </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:del>";
+        var left = BodyDoc(shared ? struck : R("Ship the") + R("crates."), R("Leave before noon."));
+        var right = BodyDoc(struck, R("Leave before dusk."));
+
+        var result = DocxDiff.Compare(left, right, Preserve());
+
+        // The marks are in the redline itself, whatever rejecting would repair.
+        Assert.Equal(new[] { " blue", " steel ", " PAGE " }, MainXDoc(result).Descendants()
+            .Where(e => (e.Name == W + "delText" || e.Name == W + "delInstrText") && MarksItsSpaces(e)).Select(e => e.Value));
+        Assert.Equal("Ship the blue steel crates.Leave before noon.",
+            TextAsWordReadsIt(RevisionProcessor.RejectRevisions(result)));
+        Assert.Equal("Ship thecrates.Leave before dusk.",
+            TextAsWordReadsIt(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    /// <summary>The revised draft has the paragraph Ada deleted as live text, so her deletion is drawn as an insertion.
+    /// Its spaces must survive accepting.</summary>
+    [Fact]
+    public void Deletion_the_revised_document_undid_keeps_its_spaces_when_accepted()
+    {
+        const string deletedMark = "<w:pPr><w:rPr><w:del w:id=\"900\" w:author=\"Ada\"/></w:rPr></w:pPr>";
+        var left = BodyDoc(R("Load the truck."), deletedMark + Del("Ada", "Ship the ") + Del("Ada", "crates.", 902));
+        var right = BodyDoc(R("Load the truck."), R("Ship the ") + R("crates."));
+
+        var result = DocxDiff.Compare(left, right, Preserve());
+
+        Assert.Equal("Load the truck.Ship the crates.", TextAsWordReadsIt(RevisionProcessor.AcceptRevisions(result)));
+    }
+
+    private static bool MarksItsSpaces(XElement text) => (string?)text.Attribute(XNamespace.Xml + "space") == "preserve";
+
+    private static string TextAsWordReadsIt(WmlDocument d) =>
+        string.Concat(MainXDoc(d).Descendants(W + "t").Select(t =>
+            MarksItsSpaces(t) ? t.Value : t.Value.Trim()));
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
