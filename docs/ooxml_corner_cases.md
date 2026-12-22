@@ -865,8 +865,8 @@ Two distinct bugs followed from violating that table:
 A bookmark/field present in BOTH documents is *unchanged by the edit* (only the surrounding text moved), so its
 correct representation is a single **bare** (untracked) pair that survives both accept and reject — NOT a
 tracked `w:ins`/`w:del` copy. `NormalizeBookmarks`/`NormalizeFields` collapse to that; a wholly inserted/deleted
-bookmark or field keeps its revision context. A bookmark that covers other text in each document has no such pair and
-is stored once per document, tracked (issue #1957). Bookmarks nested in opaque content (`m:oMath`, `w:drawing`) are
+bookmark or field keeps its revision context. Where no one place serves both documents, as when a bookmark moved to
+other text, it is stored once per document, tracked (issue #1957). Bookmarks nested in opaque content (`m:oMath`, `w:drawing`) are
 deliberately left untouched — they are part of that element's canonical content hash, so renumbering them would
 break `reject ≡ left`.
 
@@ -940,7 +940,15 @@ Changes, and opened a three-reviewer consolidated redline of the same shape. Nei
 bookmark Docxodus tracks this way; only Docxodus's own accept and reject resolve it per side.
 
 So a bookmark that moved to other text, which the redline stores once per document (issue #1957), stays there twice
-after their own Accept All or Reject All. LibreOffice leaves the name to the copy that comes first in the document,
+after their own Accept All or Reject All:
+
+```xml
+<w:p><w:del ...><w:bookmarkStart w:id="1" w:name="_Ref"/></w:del><w:r><w:t>Alpha stays.</w:t></w:r><w:del ...><w:bookmarkEnd w:id="1"/></w:del></w:p>
+<w:p><w:ins ...><w:bookmarkStart w:id="2" w:name="_Ref"/></w:ins><w:r><w:t>Omega stays.</w:t></w:r><w:ins ...><w:bookmarkEnd w:id="2"/></w:ins></w:p>
+<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:fldSimple w:instr=" REF _Ref \h "><w:r><w:t>Alpha stays.</w:t></w:r></w:fldSimple></w:p>
+```
+
+LibreOffice leaves the name to the copy that comes first in the document,
 whichever side it is from, and calls the other `<name> Copy 1`; cross-references can then reach the wrong text. A
 single copy at the revised place would suit their Accept All, but no application could then restore the original's.
 

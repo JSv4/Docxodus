@@ -31,7 +31,9 @@ public sealed class DocxDiffReviewer
     public WmlDocument Document { get; set; } = null!;
 
     /// <summary>
-    /// The author name stamped on this reviewer's revisions in the consolidated output.
+    /// The author name stamped on this reviewer's revisions in the consolidated output. Give each reviewer a
+    /// different one: it tells their changes apart, so a bookmark that one of two reviewers with the same name
+    /// moved can stay where the base has it.
     /// </summary>
     public string Author { get; set; } = string.Empty;
 }

@@ -52,7 +52,7 @@ internal static partial class IrMarkupRenderer
         foreach (var revision in root.Descendants().Where(e => IrPreservedSources.TrackedRevisionNames.Contains(e.Name)))
         {
             revision.RemoveAnnotations<SameInBothViews>();
-            if (state.LeftPreservedOriginals is not null && state.IsPreserved(revision))
+            if (state.LeftPreservedOriginals is not null && state.KeptRevisionIds.Contains((string?)revision.Attribute(W.id) ?? ""))
                 revision.AddAnnotation(new SameInBothViews(Accepted: true));
             else if (state.AuthorOverride is { } reviewer && (string?)revision.Attribute(W.author) != reviewer)
                 revision.AddAnnotation(new SameInBothViews(Accepted: false));
@@ -97,8 +97,7 @@ internal static partial class IrMarkupRenderer
                 InsertAtSourceLeaf(next, here.Key.Offset, next.Value.Length, here.ToList(), state.NextId);
             else
                 next.AddBeforeSelf(here);
-        if (onePair)
-            markers.ForEach(m => LiftOutOfRevision(m.Marker, state));
+        markers.ForEach(m => LiftOutOfRevision(m.Marker, state));
         placed.SelectMany(name => now[name]).ToList().ForEach(m => RemoveBookmarkMarker(m.Child!));
         return placed.Count > 0 | (onePair && PlaceBookmarksPerView(root, original, revised, names, state, onePair: false));
 
@@ -127,7 +126,7 @@ internal static partial class IrMarkupRenderer
                 Last: marker.Child!.Name == W.bookmarkStart && range.First().Accept < range.Last().Accept));
     }
 
-    /// <summary>Divide the revision around <paramref name="marker"/>, if any, so that both views show the marker.</summary>
+    /// <summary>Divide the revision around <paramref name="marker"/>, if any, so that no view drops the marker with it.</summary>
     private static void LiftOutOfRevision(XElement marker, RenderState state)
     {
         while (marker.Parent is { } revision && IsRevision(revision))
@@ -137,6 +136,8 @@ internal static partial class IrMarkupRenderer
             marker.Remove();
             var rest = new XElement(revision.Name, revision.Attributes(), after);
             rest.SetAttributeValue(W.id, state.NextId());
+            if (state.KeptRevisionIds.Contains((string?)revision.Attribute(W.id) ?? ""))
+                state.KeptRevisionIds.Add((string)rest.Attribute(W.id)!);
             revision.AddAfterSelf(marker, rest.HasElements ? rest : null);
             if (!revision.HasElements)
                 revision.Remove();
