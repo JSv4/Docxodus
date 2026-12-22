@@ -16,19 +16,29 @@ internal sealed class IrPreservedSources
     internal Dictionary<XElement, List<XElement>>? LeftOriginals { get; private init; }
     internal Dictionary<XElement, List<XElement>>? SharedRightOriginals { get; private init; }
     internal Dictionary<XElement, XElement>? LeftDeletedInsertions { get; private init; }
+
+    /// <summary>The original's paragraphs and tables whose pending removal both documents carry, by the block they stand
+    /// in front of, or by the story when no block follows. Accepting takes each out whole, so none is part of that
+    /// block, and the redline keeps them whatever it does with it (issue #1999).</summary>
+    internal Dictionary<XElement, List<XElement>>? SharedRemovals { get; private init; }
     internal IReadOnlySet<string>? ReplacementAnchors { get; private init; }
 
     internal static IrPreservedSources Read(IrDocument irLeft, IrDocument irRight, WmlDocument left, WmlDocument right)
     {
         if (HasTrackedRevisionMarkup(left))
+        {
+            var leftOriginals = BuildPreservedOriginalIndex(irLeft, left);
+            var rightOriginals = BuildPreservedOriginalIndex(irRight, right);
             return new IrPreservedSources
             {
-                LeftOriginals = BuildPreservedOriginalIndex(irLeft, left, carryRemovedTables: false),
-                SharedRightOriginals = BuildPreservedOriginalIndex(irRight, right, carryRemovedTables: false),
+                LeftOriginals = leftOriginals,
+                SharedRightOriginals = rightOriginals,
                 LeftDeletedInsertions = BuildLeftDeletedInsertionIndex(irLeft, irRight, left),
+                SharedRemovals = MatchRemovals(leftOriginals, rightOriginals),
             };
+        }
 
-        var originals = BuildPreservedOriginalIndex(irRight, right, carryRemovedTables: true);
+        var originals = BuildPreservedOriginalIndex(irRight, right);
         HashSet<string>? replacements = null;
         if (originals is { Count: > 0 })
             foreach (var (anchor, block) in irRight.AnchorIndex)
@@ -96,8 +106,7 @@ internal sealed class IrPreservedSources
     /// merge-continues, then its accepted visible
     /// text to equal the working block's text. A verified group maps working → [originals] (one working
     /// block may correspond to SEVERAL originals: the mark-deleted members ride along and vanish again on
-    /// accept, exactly Word's shape). Any unexplained divergence (removed content controls, trailing
-    /// unmatched originals) stops the walk and returns the PARTIAL map — every entry
+    /// accept, exactly Word's shape). Any unexplained divergence (such as a removed content control) stops the walk and returns the PARTIAL map — every entry
     /// already emitted was verified in order, and unmapped blocks degrade to accepted-view emission rather
     /// than risking a wrong pairing. Only markup-bearing groups are mapped (a clean block's accepted
     /// emission already equals its original content, so mapping it would change nothing but bytes churn).
@@ -107,7 +116,7 @@ internal sealed class IrPreservedSources
     /// preserve through the same two emit hooks with zero extra plumbing.</para>
     /// </summary>
     private static Dictionary<XElement, List<XElement>>? BuildPreservedOriginalIndex(
-        IrDocument irRight, WmlDocument right, bool carryRemovedTables)
+        IrDocument irRight, WmlDocument right)
     {
         // The working (accepted) part trees: the IR read pins each part's parsed XDocument in Sources;
         // every body block's Source.Element lives in the w:document tree, note blocks in w:footnotes/w:endnotes.
@@ -126,12 +135,12 @@ internal sealed class IrPreservedSources
             var originalBody = main?.GetXDocument().Root?.Element(W.body);
             if (originalBody == null)
                 return null;
-            AlignPreservedChildren(workingBody, originalBody, map, carryRemovedTables);
+            AlignPreservedChildren(workingBody, originalBody, map);
 
             AlignPreservedNoteScope(WorkingRoot(W.footnotes),
-                main?.FootnotesPart?.GetXDocument().Root, W.footnote, map, carryRemovedTables);
+                main?.FootnotesPart?.GetXDocument().Root, W.footnote, map);
             AlignPreservedNoteScope(WorkingRoot(W.endnotes),
-                main?.EndnotesPart?.GetXDocument().Root, W.endnote, map, carryRemovedTables);
+                main?.EndnotesPart?.GetXDocument().Root, W.endnote, map);
         }
         return map.Count == 0 ? null : map;
     }
@@ -264,8 +273,7 @@ internal sealed class IrPreservedSources
     /// untouched by the accept normalization) and align their child blocks — the note-scope leg of
     /// <see cref="BuildPreservedOriginalIndex"/>. Null roots (scope absent on either side) are a no-op.</summary>
     private static void AlignPreservedNoteScope(
-        XElement? workingRoot, XElement? originalRoot, XName noteName, Dictionary<XElement, List<XElement>> map,
-        bool carryRemovedTables)
+        XElement? workingRoot, XElement? originalRoot, XName noteName, Dictionary<XElement, List<XElement>> map)
     {
         if (workingRoot == null || originalRoot == null)
             return;
@@ -275,21 +283,20 @@ internal sealed class IrPreservedSources
                 originalById[id] = note;
         foreach (var workingNote in workingRoot.Elements(noteName))
             if ((string?)workingNote.Attribute(W.id) is { } id && originalById.TryGetValue(id, out var originalNote))
-                AlignPreservedChildren(workingNote, originalNote, map, carryRemovedTables);
+                AlignPreservedChildren(workingNote, originalNote, map);
     }
 
     /// <summary>The container-level two-pointer alignment walk of <see cref="BuildPreservedOriginalIndex"/>
     /// (see there for the model and the conservative-bail rules). Adds verified markup-bearing groups to
     /// <paramref name="map"/>; a divergence stops THIS container's walk only (entries already added stand).
     ///
-    /// <para>With <paramref name="carryRemovedTables"/>, a table that accepting removes (every row
-    /// tracked-deleted, or emptied by a move) joins the group of the block that follows it, as a leading
-    /// member, so the redline keeps it in place with its rows still deleted (issue #866). Such a table
-    /// contributes no accepted text, so it never takes part in the group's identity check. The LEFT map
-    /// does not carry them: its delete-side projection accepts only groups of insertions.</para></summary>
+    /// <para>A table that accepting removes (every row tracked-deleted, or emptied by a move) joins the
+    /// group of the block that follows it, as a leading member, so the redline keeps it in place with its
+    /// rows still deleted (issue #866). Such a table contributes no accepted text, so it never takes part in
+    /// the group's identity check. What accepting removes after the last block is mapped from the container
+    /// itself.</para></summary>
     private static void AlignPreservedChildren(
-        XElement workingContainer, XElement originalContainer, Dictionary<XElement, List<XElement>> map,
-        bool carryRemovedTables)
+        XElement workingContainer, XElement originalContainer, Dictionary<XElement, List<XElement>> map)
     {
         var working = workingContainer.Elements().ToList();
         var original = originalContainer.Elements().ToList();
@@ -297,6 +304,8 @@ internal sealed class IrPreservedSources
         int i = 0;
         foreach (var w in working)
         {
+            if (w.Name == W.sectPr)
+                break;   // the section properties end the story: only a removed tail is left in front of them.
             var group = new List<XElement>();
 
             // AcceptDeletedAndMoveFromParagraphMarks rebuilds body/note containers from p/tbl blocks and
@@ -337,15 +346,15 @@ internal sealed class IrPreservedSources
                 acc.Append(AcceptedVisibleText(o));
                 i++;
 
-                // Word can close a move just outside the paragraph it starts in. Keep that end
-                // with the paragraph, even if accepting its mark joins it to the next paragraph.
+                // Word can close a move just outside its last paragraph. Keep that end with the
+                // paragraph, even if accepting its mark joins it to the next paragraph.
                 for (int j = i; j < original.Count && IsAcceptDiscardedLeaf(original[j], w); j++)
                 {
                     var end = original[j];
                     var start = end.Name == W.moveFromRangeEnd ? W.moveFromRangeStart
                         : end.Name == W.moveToRangeEnd ? W.moveToRangeStart : null;
                     if (start != null && (string?)end.Attribute(W.id) is { } id &&
-                        o.Elements(start).Any(e => (string?)e.Attribute(W.id) == id))
+                        original.Take(i).Elements(start).Any(e => (string?)e.Attribute(W.id) == id))
                         group.Add(end);
                 }
 
@@ -361,19 +370,71 @@ internal sealed class IrPreservedSources
             if (group.Any(g => g.Descendants().Any(d => TrackedRevisionNames.Contains(d.Name))))
                 map[w] = group;
 
-            // Step over what accept discards. A removed table is carried in the group when asked for; it is
+            // Step over what accept discards. A removed table is carried in the group; it is
             // dropped with the group if the walk then bails or resynchronizes, exactly as before.
             void SkipAcceptDiscarded(XElement workingBlock)
             {
                 while (i < original.Count && IsAcceptDiscarded(original[i], workingBlock))
                 {
-                    if (carryRemovedTables && original[i].Name == W.tbl)
+                    if (original[i].Name == W.tbl)
                         group.Add(original[i]);
                     i++;
                 }
             }
         }
+
+        var tail = original.Skip(i).Where(o => o.Name != W.sectPr).ToList();
+        if (tail.Count > 0)
+            map[workingContainer] = tail;
     }
+
+    /// <summary>Pair the pending removals of the original with the revised document's. Where the revised document has
+    /// one does not matter: drawn at its place in the original it rejects to the original, and accepting drops it.</summary>
+    private static Dictionary<XElement, List<XElement>>? MatchRemovals(
+        Dictionary<XElement, List<XElement>>? left, Dictionary<XElement, List<XElement>>? right)
+    {
+        if (left is null || right is null)
+            return null;
+        static XElement Identity(XElement removal) =>
+            IrMarkupRenderer.RenderState.SharedRevisionIdentity(WithoutOutlivingMarks(removal));
+
+        var unmatched = right.Values.SelectMany(group => group.Take(LeadingRemovals(group)))
+            .GroupBy(Identity, new XNodeEqualityComparer())
+            .ToDictionary(same => same.Key, same => same.Count(), new XNodeEqualityComparer());
+        var shared = new Dictionary<XElement, List<XElement>>();
+        foreach (var (block, group) in left)
+            foreach (var removal in group.Take(LeadingRemovals(group)))
+            {
+                var identity = Identity(removal);
+                if (unmatched.GetValueOrDefault(identity) == 0)
+                    continue;
+                unmatched[identity]--;
+                if (!shared.TryGetValue(block, out var removals))
+                    shared[block] = removals = new List<XElement>();
+                removals.Add(removal);
+            }
+        return shared;
+    }
+
+    /// <summary>How many members at the start of a preserved group accepting removes whole, the end of a move just
+    /// after a paragraph included.</summary>
+    internal static int LeadingRemovals(List<XElement> group) =>
+        group.TakeWhile(member => member.Name == W.moveFromRangeEnd || RevisionProcessor.AcceptRemovesTable(member) ||
+            HasDeletedParagraphMark(member) && RevisionProcessor.AcceptRemovesParagraph(WithoutOutlivingMarks(member))).Count();
+
+    /// <summary>A copy of a removed paragraph without its bookmarks and comment marks. Accepting puts them into the block
+    /// after, which draws them, so a removal kept apart from that block goes without.</summary>
+    internal static XElement WithoutOutlivingMarks(XElement removal)
+    {
+        var copy = new XElement(removal);
+        copy.Elements().Where(OutlivesItsParagraph).Remove();
+        return copy;
+    }
+
+    internal static bool OutlivesItsParagraph(XElement child) =>
+        child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd ||
+        child.Name == W.commentRangeStart || child.Name == W.commentRangeEnd ||
+        child.Name == W.r && child.Elements(W.commentReference).Any();
 
     /// <summary>A member of a preserved group that is a table accepting removes: it was carried in front of
     /// its group's block by <see cref="AlignPreservedChildren"/> and is emitted verbatim, rows still deleted,

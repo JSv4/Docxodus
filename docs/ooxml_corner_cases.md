@@ -1148,7 +1148,8 @@ revisions. (Word's **Compare** treats them as accepted instead — the flatten a
 and in footnote/endnote bodies, in v1; it WINS
 over `PreAcceptInputRevisions` when both are set). When the left document carries pending revisions of its
 own, the right document's are not preserved on their own, which would keep one side's history and flatten
-the other's: only a block whose two originals carry the same pending change keeps it (see the
+the other's: only a block whose two originals carry the same pending change keeps it, and a paragraph or
+table whose pending removal both carry is kept on its own, whatever happens to the block after it (see the
 `PreserveInputRevisions` doc comment). The `DocxCompare` front door does **not** enable it: the
 oracle batch this was decoded from turned out to be Word *Combine* output, and the front door models Compare,
 so it only pre-accepts — see the next section.

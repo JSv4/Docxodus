@@ -259,6 +259,8 @@ internal static partial class IrMarkupRenderer
             state.SharedRightPreservedOriginals = preserved.SharedRightOriginals;
             state.LeftPreservedOriginals = preserved.LeftOriginals;
             state.LeftDeletedInsertionOriginals = preserved.LeftDeletedInsertions;
+            state.SharedRemovals = preserved.SharedRemovals;
+            AcceptHalfDrawnMoves(script, state);
             state.PreservedReplacements = preserved.ReplacementAnchors;
             state.SeedGeneratedIdsAbovePreservedOriginals();
         }
@@ -267,6 +269,8 @@ internal static partial class IrMarkupRenderer
         // replace-gap arrangement (inserted blocks before deleted ones inside each gap).
         var bodyBlocks = new List<XElement>();
         RenderBlockOpsWordShaped(script.Operations, state, bodyBlocks);
+        if (state.LeftPreservedOriginals is not null)
+            PairMoveRanges(bodyBlocks);
         LowerUnpairedMoveRanges(bodyBlocks, state.GeneratedMoveNames);
 
         // SimplifyMoveMarkup (Task 4): rewrite native move markup as del/ins + strip range markers, a
@@ -921,13 +925,14 @@ internal static partial class IrMarkupRenderer
             }
             if (twoSided)
                 CloseGap();
-            if (markers is not null)
-                sink.AddRange(markers.PrefixOf(op));
+            sink.AddRange(PrefixOf(op, markers, state));
             int start = sink.Count;
             RenderBlockOp(op, state, sink);
             ApplyCommentAttachments(op, state, sink, start);
         }
         CloseGap();
+        if (opList.SelectMany(op => OpSourceBlocks(op, state).Left).FirstOrDefault()?.Parent is { } story)
+            sink.AddRange(SharedRemovals(story, state));
 
         // Whether an op consumes blocks of both documents (a gap boundary for the marker placement).
         bool OpIsTwoSided(IrEditOp op)
@@ -962,6 +967,63 @@ internal static partial class IrMarkupRenderer
     /// <summary>The shared empty marker list of a gap group with none; never added to.</summary>
     private static readonly List<XElement> NoMarkers = new();
 
+    /// <summary>What goes out in front of an op's block: its block-level markers, and the pending removals both documents
+    /// carry there, unless an unchanged block keeps its whole original, which holds them.</summary>
+    private static List<XElement> PrefixOf(IrEditOp op, BlockMarkerPlan? markers, RenderState state)
+    {
+        var prefix = markers?.PrefixOf(op) ?? NoMarkers;
+        if (state.SharedRemovals is null || OpSourceBlocks(op, state) is not { Left: [var left, ..], Right: var right } ||
+            !state.SharedRemovals.ContainsKey(left))
+            return prefix;
+        bool keepsWholeOriginal = op.Kind == IrEditOpKind.EqualBlock &&
+            state.SharedPreservedGroup(left, right[0])?.Count == state.LeftPreservedOriginals![left].Count;
+        return keepsWholeOriginal ? prefix : SharedRemovals(left, state).Concat(prefix).ToList();
+    }
+
+    /// <summary>The pending removals both documents carry in front of <paramref name="block"/> of the original, or at
+    /// the end of the story it is (<see cref="IrPreservedSources.SharedRemovals"/>).</summary>
+    private static List<XElement> SharedRemovals(XElement block, RenderState state)
+    {
+        if (state.SharedRemovals?.GetValueOrDefault(block) is not { } originals)
+            return NoMarkers;
+        return originals.Where(o => !state.AcceptedMoveBlocks.Contains(o))
+            .Select(removal => StripUnids(NormalizePreservedClone(WithoutOutlivingMarks(removal), state))).ToList();
+    }
+
+    /// <summary>Give each move range in <paramref name="story"/> its one end. Word can close a range at the start of the
+    /// block after it, and the blocks are drawn one by one, some of them as accepted, so an end can be missing, repeated or
+    /// left without its start. A start with nothing moved behind it goes too.</summary>
+    private static void PairMoveRanges(List<XElement> story)
+    {
+        foreach (var (start, end, moved) in new[] { (W.moveFromRangeStart, W.moveFromRangeEnd, W.moveFrom), (W.moveToRangeStart, W.moveToRangeEnd, W.moveTo) })
+        {
+            // The ranges still open, each with the last paragraph it moves; only the latest one can still grow.
+            var open = new List<(XElement Start, XElement? Paragraph)>();
+            foreach (var e in story.SelectMany(block => block.DescendantsAndSelf()).ToList())
+                if (e.Name == start)
+                    open.Add((e, null));
+                else if (e.Name == moved && open.Count > 0)
+                    open[^1] = (open[^1].Start, e.Ancestors(W.p).FirstOrDefault() ?? open[^1].Paragraph);
+                else if (e.Name == end && open.RemoveAll(range => (string?)range.Start.Attribute(W.id) == (string?)e.Attribute(W.id)) == 0)
+                    Remove(e);
+            foreach (var (opened, paragraph) in open)
+                if (paragraph is null)
+                    Remove(opened);
+                else if (paragraph.Parent is null)
+                    story.Insert(story.IndexOf(paragraph) + 1, new XElement(end, opened.Attribute(W.id)));
+                else
+                    paragraph.AddAfterSelf(new XElement(end, opened.Attribute(W.id)));
+        }
+
+        void Remove(XElement marker)
+        {
+            if (marker.Parent is null)
+                story.Remove(marker);
+            else
+                marker.Remove();
+        }
+    }
+
     private static List<GapGroup> RenderGapGroups(IEnumerable<IrEditOp> ops, RenderState state, BlockMarkerPlan? markers)
     {
         var groups = new List<GapGroup>();
@@ -969,7 +1031,7 @@ internal static partial class IrMarkupRenderer
         {
             var els = new List<XElement>();
             RenderBlockOp(op, state, els);
-            var prefix = markers?.PrefixOf(op) ?? NoMarkers;
+            var prefix = PrefixOf(op, markers, state);
             if (els.Count == 0 && prefix.Count == 0)
                 continue; // a section-break op renders nothing
             var para = els.Count == 1 && els[0].Name == W.p ? els[0] : null;
@@ -1860,6 +1922,8 @@ internal static partial class IrMarkupRenderer
                 EmitWholeBlock(anchors[m], state.Left, state, sink, RevKind.Del, fromRight: false);
                 continue;
             }
+            if (m > 0)
+                sink.AddRange(SharedRemovals(memberPara, state));   // the op's prefix holds the first member's.
             var memberTokens = ParagraphRenderTokens(anchors[m], state.Left, state.Settings);
             var leftRuns = new SourceRunModel(memberPara);
 
@@ -1946,10 +2010,14 @@ internal static partial class IrMarkupRenderer
             }
         }
 
+        XElement? lastLeft = null;
         foreach (var cell in cells)
         {
             var leftPara = cell.LeftAnchor is null ? null : SourceElement(cell.LeftAnchor, state.Left);
             var rightPara = cell.RightAnchor is null ? null : SourceElement(cell.RightAnchor, state.RightSource);
+            if (leftPara is not null && lastLeft is not null && leftPara != lastLeft)
+                sink.AddRange(SharedRemovals(leftPara, state));   // the op's prefix holds the first paragraph's.
+            lastLeft = leftPara ?? lastLeft;
 
             var leftTokens = cell.LeftAnchor is null
                 ? (IReadOnlyList<IrDiffToken>)Array.Empty<IrDiffToken>()
@@ -3315,6 +3383,8 @@ internal static partial class IrMarkupRenderer
             // Render the note's block ops to a fresh block list (same dispatch as the body).
             var noteBlocks = new List<XElement>();
             RenderBlockOpsWordShaped(diff.Ops, state, noteBlocks);
+            if (state.LeftPreservedOriginals is not null)
+                PairMoveRanges(noteBlocks);
             if (settings is { RenderMoves: true, SimplifyMoveMarkup: true })
                 SimplifyMoveMarkup(noteBlocks);
 
@@ -3324,7 +3394,7 @@ internal static partial class IrMarkupRenderer
 
             // Replace the note's block-level children (w:p / w:tbl / w:sdt), keeping any non-block prelude.
             // The note's bookmarks and comment ranges between blocks ride with the rendered blocks (issue #1149).
-            noteEl.Elements().Where(e => IsBlockContent(e) || IsBlockLevelMarker(e)).Remove();
+            noteEl.Elements().Where(e => IsBlockContent(e) || IsBlockLevelMarker(e) || PreservedRangeStarts.ContainsKey(e.Name)).Remove();
             noteEl.Add(noteBlocks);
 
             // Re-id a MATCHED note's definition to its RIGHT/scope id so the definition shares an id space with
@@ -12389,6 +12459,43 @@ internal static partial class IrMarkupRenderer
         sink.Add(StripUnids(preserved));
     }
 
+    /// <summary>A pending move both documents carry is kept with both its halves or not at all. When only one can be drawn,
+    /// as when the revised document edits the moved text at its new place, rejecting would repeat the text or lose it,
+    /// so both halves are drawn as accepted, like a change only one document has.</summary>
+    private static void AcceptHalfDrawnMoves(IrEditScript script, RenderState state)
+    {
+        if (state.LeftPreservedOriginals is not { } originals)
+            return;
+        // The blocks each move covers. A range can open in one block and close in a later one.
+        var halves = new List<(string Move, XName Side, XElement Block)>();
+        var open = new Dictionary<(XName Start, string? Id), string>();
+        foreach (var block in originals.Values.SelectMany(group => group))
+            foreach (var e in block.DescendantsAndSelf())
+                if (e.Name == W.moveFromRangeStart || e.Name == W.moveToRangeStart)
+                    open[(e.Name, (string?)e.Attribute(W.id))] = (string?)e.Attribute(W.name) ?? "";
+                else if (PreservedRangeStarts.TryGetValue(e.Name, out var start))
+                    open.Remove((start, (string?)e.Attribute(W.id)));
+                else if (e.Name == W.moveFrom || e.Name == W.moveTo)
+                    halves.AddRange(open.Where(range => range.Key.Start == e.Name + "RangeStart").Select(range => (range.Value, e.Name, block)));
+        if (halves.Count == 0)
+            return;
+
+        var drawn = (state.SharedRemovals?.Values.SelectMany(removals => removals) ?? NoMarkers).ToHashSet();
+        foreach (var op in script.Operations.Concat(script.NoteOps?.SelectMany(note => note.Ops) ?? Enumerable.Empty<IrEditOp>()))
+            if (op.Kind == IrEditOpKind.EqualBlock && SourceElement(op.LeftAnchor, state.Left) is { } left &&
+                SourceElement(op.RightAnchor, state.RightSource) is { } right && state.SharedPreservedGroup(left, right) is { } kept)
+                drawn.UnionWith(originals[left].TakeLast(kept.Count));
+
+        // A move without one of its sides has it where the originals could not be read, so that side cannot be drawn.
+        while (halves.GroupBy(half => half.Move).FirstOrDefault(move => move.Any(half => !drawn.Contains(half.Block)) ||
+            move.Select(half => half.Side).Distinct().Count() < 2) is { } move)
+        {
+            state.AcceptedMoveBlocks.UnionWith(move.Select(half => half.Block));
+            drawn.ExceptWith(state.AcceptedMoveBlocks);
+            halves.RemoveAll(half => half.Move == move.Key);
+        }
+    }
+
     /// <summary>
     /// Normalize a PRESERVED original clone before emission: every tracked-revision element gets a FRESH
     /// <c>w:id</c> from the render's single ascending counter (the input's own ids would collide with this
@@ -12580,9 +12687,9 @@ internal static partial class IrMarkupRenderer
         public HashSet<XElement> EmittedCarriedTables { get; } = new();
 
         /// <summary>Accepted-working-element → ORIGINAL LEFT body element(s) for the narrowly supported
-        /// dirty-left delete projection. Unlike <see cref="PreservedOriginals"/>, this map is never used to
-        /// carry a left block verbatim: its raw <c>w:ins</c> wrappers are converted to delete-grade markup when
-        /// the comparison deletes that block.</summary>
+        /// dirty-left delete projection. Unlike <see cref="PreservedOriginals"/>, a block is not
+        /// carried from this map verbatim, but for the removals both inputs carry (<see cref="SharedRemovals"/>): its raw
+        /// <c>w:ins</c> wrappers are converted to delete-grade markup when the comparison deletes that block.</summary>
         public Dictionary<XElement, List<XElement>>? LeftPreservedOriginals { get; set; }
 
         /// <summary>Accepted-working-element → ORIGINAL RIGHT body element(s), built only when the LEFT input
@@ -12591,25 +12698,40 @@ internal static partial class IrMarkupRenderer
         /// carries the same markup (issue #885).</summary>
         public Dictionary<XElement, List<XElement>>? SharedRightPreservedOriginals { get; set; }
 
+        /// <summary>See <see cref="IrPreservedSources.SharedRemovals"/>.</summary>
+        public Dictionary<XElement, List<XElement>>? SharedRemovals { get; set; }
+
+        /// <summary>Blocks of the original holding a pending move that is drawn as accepted (<see cref="AcceptHalfDrawnMoves"/>).</summary>
+        public HashSet<XElement> AcceptedMoveBlocks { get; } = new();
+
         /// <summary>The ORIGINAL right group of a content-equal pair when both inputs' originals carry the
         /// same revision markup — a pending change the two documents share — or null. Keeping it is
         /// symmetric, unlike keeping a revision only the right input has. The comparison ignores what each
         /// package numbers independently (revision ids, rsids and paragraph ids) and how its XML is written
-        /// (the indentation between elements, issue #1938; attribute order and namespace declarations, #1941).</summary>
+        /// (the indentation between elements, issue #1938; attribute order and namespace declarations, #1941).
+        /// When the two differ only in what accepting removes in front of the block, the rest is shared.</summary>
         internal List<XElement>? SharedPreservedGroup(XElement leftSrc, XElement rightSrc)
         {
             if (SharedRightPreservedOriginals == null || LeftPreservedOriginals == null ||
                 !SharedRightPreservedOriginals.TryGetValue(rightSrc, out var rightGroup) ||
-                !LeftPreservedOriginals.TryGetValue(leftSrc, out var leftGroup) ||
-                rightGroup.Count != leftGroup.Count)
+                !LeftPreservedOriginals.TryGetValue(leftSrc, out var leftGroup))
                 return null;
-            return rightGroup.Zip(leftGroup)
-                .All(pair => XNode.DeepEquals(SharedRevisionIdentity(pair.First), SharedRevisionIdentity(pair.Second)))
-                ? rightGroup
-                : null;
+            if (Same(leftGroup, rightGroup))
+                return rightGroup;
+            int leftRemovals = LeadingRemovals(leftGroup), rightRemovals = LeadingRemovals(rightGroup);
+            var rest = rightGroup.Skip(rightRemovals).ToList();
+            return rest.Descendants().Any(e => TrackedRevisionNames.Contains(e.Name)) &&
+                Same(leftGroup.Skip(leftRemovals).ToList(), rest) &&
+                // Accepting put the removals' marks into the block, and its original does not have them.
+                !leftGroup.Take(leftRemovals).Concat(rightGroup.Take(rightRemovals)).Elements().Any(OutlivesItsParagraph)
+                ? rest : null;
+
+            bool Same(List<XElement> left, List<XElement> right) =>
+                left.Count == right.Count && !left.Any(AcceptedMoveBlocks.Contains) && left.Zip(right)
+                    .All(pair => XNode.DeepEquals(SharedRevisionIdentity(pair.First), SharedRevisionIdentity(pair.Second)));
         }
 
-        private static XElement SharedRevisionIdentity(XElement original)
+        internal static XElement SharedRevisionIdentity(XElement original)
         {
             var clone = new XElement(original);
             IrHasher.NormalizeForComparison(clone);
@@ -12644,9 +12766,10 @@ internal static partial class IrMarkupRenderer
         /// provide and falls back to the accepted-view renderer.</summary>
         internal List<XElement>? ProjectableLeftDeletionGroup(XElement src)
         {
-            if (LeftPreservedOriginals == null || !LeftPreservedOriginals.TryGetValue(src, out var group))
+            if (LeftPreservedOriginals == null || !LeftPreservedOriginals.TryGetValue(src, out var original))
                 return null;
-            return group.All(member => member.DescendantsAndSelf()
+            var group = original.Skip(LeadingRemovals(original)).ToList();
+            return group.Count > 0 && group.All(member => member.DescendantsAndSelf()
                     .Where(e => TrackedRevisionNames.Contains(e.Name))
                     .All(e => e.Name == W.ins)) &&
                 !group.Any(member => member.DescendantsAndSelf(W.fldSimple).Any())

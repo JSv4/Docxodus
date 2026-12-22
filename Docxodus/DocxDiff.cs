@@ -862,7 +862,9 @@ public sealed class DocxDiffSettings
     /// When the LEFT input carries tracked revisions of its own, the right input's markup is NOT preserved
     /// on its own, which would keep one side's history and flatten the other's. The exception is a
     /// content-equal block whose two originals carry the same markup (revision ids aside): that is a pending
-    /// change both documents share, and it is preserved.
+    /// change both documents share, and it is preserved. A paragraph or table whose pending removal both
+    /// documents carry (a deletion, or the old place of a move) is kept too when the block after it
+    /// changes; a shared move is kept with both its halves or not at all.
     /// NOT preserved (flattened to the accepted view, attributable to this diff only): foreign markup inside
     /// MODIFIED/format-only/split/merge/moved blocks and inside changed header/footer stories — the
     /// char-precise renderers there require accept-view sources; the LEFT side's foreign markup in deleted
