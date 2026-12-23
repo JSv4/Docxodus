@@ -2817,17 +2817,17 @@ function placeCaretAtOffset(el: HTMLElement, offset: number): void {
 const LEADING_ISLAND_SELECTOR = `${RENDERED_TEXT_DELETION_SELECTOR}, ${NOTE_CITATION_SELECTOR}`;
 
 /**
- * The side of the content at the collapsed caret's offset in `block` that takes no room in the text and holds no caret
- * (`islandsAt`: a tracked deletion shown inline, a picture, a field that shows nothing, a note citation) a split there
- * keeps it on. The offset names every side of that content (issue #1958). With the caret before all of it, "before" takes
- * it into the new paragraph with the text after it, as Enter before a deletion does (issue #1926); with any of it before
- * the caret, "after" keeps it all at the end of the paragraph, as Enter after a footnote's citation keeps the citation in
- * Word: a paragraph mark cannot go between two of them, and each stays with the text it follows. With none of it at the
- * caret, the side of a picture page view draws outside the paragraph (`promotedPictureSide`), else undefined.
+ * The side of the content at the caret's offset in `block`, or a selection's start, that takes no room in the text and
+ * holds no caret (`islandsAt`: a tracked deletion shown inline, a picture, a field that shows nothing, a note citation)
+ * a split there keeps it on. The offset names every side of that content (issue #1958). With the caret before all of it,
+ * "before" takes it into the new paragraph with the text after it, as Enter before a deletion does (issue #1926); with any
+ * of it before the caret, "after" keeps it all at the end of the paragraph, as Enter after a footnote's citation keeps the
+ * citation in Word: a paragraph mark cannot go between two of them, and each stays with the text it follows. With none of
+ * it at the caret, the side of a picture page view draws outside the paragraph (`promotedPictureSide`), else undefined.
  */
 function splitSideAt(block: HTMLElement): "before" | "after" | undefined {
   const selection = block.ownerDocument.defaultView?.getSelection();
-  const caret = selection?.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+  const caret = selection?.rangeCount ? selection.getRangeAt(0) : null;
   if (!caret || !block.contains(caret.startContainer)) return undefined;
   const { here, before } = islandsAt(block, caret);
   return !here.length ? promotedPictureSide(block) : before ? "after" : "before";
@@ -2900,7 +2900,7 @@ function contentRangeIn(el: HTMLElement, start: number, length: number): Range |
 }
 
 /** The islands of `block` (`islandsIn`: shown deletions, pictures, fields that show no text, note citations) at the
- *  collapsed `caret`'s offset, and how many of them stand before it. They take no place in the text, so that offset
+ *  offset `caret` starts at, and how many of them stand before it. They take no place in the text, so that offset
  *  alone does not tell which side of one the caret is on. The offsets are the session's: the spaces the page shows
  *  before the text that the session does not hold (`trimBounds`) are left out. */
 function islandsAt(block: HTMLElement, caret: Range): { here: Element[]; before: number } {
@@ -6687,6 +6687,10 @@ export class DocxEditor {
     const lastSpan = last.span ?? { start: 0, length: blockContentText(last.block).length };
     const firstIndex = this.editableList().indexOf(first.block);
     const lines = text.split(/\r\n|\r|\n/);
+    // A citation the selection starts after stays before what replaces it, and before the caret when nothing does (issue
+    // #1958). The engine reads the side only where it inserts without replacing text.
+    const side = splitSideAt(first.block) ?? "";
+    const islands = side === "after" ? islandsBefore(first.block, window.getSelection()!.getRangeAt(0)) : 0;
     const tx = typeof bridge.BeginTransaction === "function" ? bridge.BeginTransaction(this.handle) : 0;
     let ok = true, stopped = -1;
     let caretIndex = firstIndex, caretOffset = firstSpan.start + lines[0].length;
@@ -6721,7 +6725,7 @@ export class DocxEditor {
         for (let k = parts.length - 1; k >= 0; k--) {
           const [from, to] = parts[k];
           if (to > from || (k === 0 && text)) {
-            id = step(bridge.ReplaceTextAtSpan(this.handle, id, from, to - from, k === 0 ? text : "", "")).modified?.[0]?.id ?? id;
+            id = step(bridge.ReplaceTextAtSpan(this.handle, id, from, to - from, k === 0 ? text : "", side)).modified?.[0]?.id ?? id;
           }
         }
         const shown = blockContentText(block);
@@ -6729,6 +6733,21 @@ export class DocxEditor {
       };
       let firstId = ids[0]!, lastId = ids[ids.length - 1]!;
       firstId = replaceAround(first.block, firstId, firstSpan.start, firstSpan.length, lines[0]).id;
+      const addLines = (id: string) => {
+        for (const line of lines.slice(1)) {
+          const second = step(bridge.SplitParagraph(this.handle, id, caretOffset, side)).created?.[0]?.id;
+          if (!second) throw new Error("the engine made no new paragraph");
+          id = line ? step(bridge.ReplaceTextAtSpan(this.handle, second, 0, 0, line, "before")).modified?.[0]?.id ?? second : second;
+          caretIndex++;
+          caretOffset = line.length;
+        }
+        return id;
+      };
+      // Once joined, a citation that ends the first paragraph cannot be told from one that starts the rest of the last, so
+      // after one the lines go in before the join. (Tracked, the merge is only recorded: the two stay apart.)
+      const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
+      const linesFirst = !tracked && side === "after";
+      if (linesFirst) firstId = addLines(firstId);
       let keptInLast = "";
       if (lastSpan.length > 0) ({ id: lastId, kept: keptInLast } = replaceAround(last.block, lastId, 0, lastSpan.length, ""));
       if (ids.length > 2) {
@@ -6744,19 +6763,11 @@ export class DocxEditor {
       // joins its two ends as they are. (Tracked, the merge is only recorded: nothing to take out.)
       // The space is taken out only where the merged paragraph has one: an engine that joins
       // without it leaves the text as it is.
-      const tracked = this.options.trackedChanges === TrackedChangeMode.RenderInline;
       if (!tracked && kept && rest && !/\s$/.test(kept) && !/^\s/.test(rest)
         && this.sessionTextOf(current)?.[kept.length] === " ") {
         current = step(bridge.ReplaceTextAtSpan(this.handle, current, kept.length, 1, "", "")).modified?.[0]?.id ?? current;
       }
-      for (const line of lines.slice(1)) {
-        const split = step(bridge.SplitParagraph(this.handle, current, caretOffset));
-        const second = split.created?.[0]?.id;
-        if (!second) throw new Error("the engine made no new paragraph");
-        current = line ? step(bridge.ReplaceTextAtSpan(this.handle, second, 0, 0, line, "")).modified?.[0]?.id ?? second : second;
-        caretIndex++;
-        caretOffset = line.length;
-      }
+      if (!linesFirst) addLines(current);
     } catch {
       ok = false;
     } finally {
@@ -6772,7 +6783,7 @@ export class DocxEditor {
       // A merge or a split can change list numbering and border grouping: the whole flow again.
       this.remount(ok ? caretIndex : firstIndex);
       const target = this.editableList()[ok ? caretIndex : firstIndex];
-      if (target) placeCaretAtOffset(target, ok ? caretOffset : firstSpan.start);
+      if (target) placeCaretPast(target, ok ? caretOffset : firstSpan.start, ok && text ? 0 : islands);
       // (the blocks are the ones the selection held, in order: the stop left them as they were)
       const edited = ok ? target : this.editableList()[firstIndex + stopped];
       if ((ok || stopped >= 0) && edited) {

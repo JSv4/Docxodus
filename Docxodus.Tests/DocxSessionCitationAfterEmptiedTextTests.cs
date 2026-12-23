@@ -47,4 +47,19 @@ public class DocxSessionCitationAfterEmptiedTextTests
 
         Assert.Equal("X^", Flat(session, p));
     }
+
+    [Theory]
+    [InlineData("Keep", "gone", 4, DeletedTextSide.After, "Keep^X")]
+    [InlineData("gone", "rest", 0, DeletedTextSide.Before, "X^rest")]
+    public void TextInsertedBesideTheCitation_OnceTheWordOnItsOtherSideIsDeleted_GoesOnItsSide(
+        string before, string after, int offset, DeletedTextSide side, string expected)
+    {
+        // The emptied run past the citation was taken for content beside it, so the side did not pass the citation.
+        var (session, p) = Open(Run(before), Citation(), Run(after));
+        Assert.True(session.ReplaceTextAtSpan(p, offset, 4, "").Success);
+
+        Assert.True(session.ReplaceTextAtSpan(p, offset, 0, "X", side).Success);
+
+        Assert.Equal(expected, Flat(session, p));
+    }
 }

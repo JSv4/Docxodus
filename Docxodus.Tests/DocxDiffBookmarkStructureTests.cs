@@ -1017,11 +1017,11 @@ public class DocxDiffBookmarkStructureTests
     }
 
     [Theory]
-    [InlineData("Pay [the price soon./Then <one two] three> four./{Alpha} beta.", "Pay a [new price soon./Then <one two] three> four./{Alpha} beta.")] // _Ref's end divides the insertion
-    [InlineData("Then <one [two >four./Alpha] beta {gamma}.", "Then <one [two >four./Alpha beta] {gamma}.")] // and so does each document's start
-    [InlineData("Ship <today >now./Pay <in full >soon./{Alpha} beta.", "Ship <today >now./Pay <in full >soon./Alpha {beta}.")] // two insertions with one id
-    [InlineData("<Gone entirely here.>/{Alpha} beta.", "Alpha {beta}.")] // the revised draft drops it
-    public void Compare_BookmarkAmongPendingInsertions_StandsWhereEachDocumentHasIt(string before, string after)
+    [InlineData("Pay [the price soon./Then <one two] three> four./{Alpha} beta.", "Pay a [new price soon./Then <one two] three> four./{Alpha} beta.", "the price soon.¶Then ")] // _Ref's end divides the insertion
+    [InlineData("Then <one [two >four./Alpha] beta {gamma}.", "Then <one [two >four./Alpha beta] {gamma}.", "four.¶Alpha")] // and so does each document's start
+    [InlineData("Ship <today >now./Pay <in full >soon./{Alpha} beta.", "Ship <today >now./Pay <in full >soon./Alpha {beta}.", null)] // two insertions with one id
+    [InlineData("<Gone entirely here.>/{Alpha} beta.", "Alpha {beta}.", null)] // the revised draft drops it
+    public void Compare_BookmarkAmongPendingInsertions_StandsWhereEachDocumentHasIt(string before, string after, string? refInRejected)
     {
         // Issue #1957: both views count an insertion that both drafts carry, and Reject All alone one that the revised draft
         // drops. Taking one for the other put the bookmarks after it on the wrong words.
@@ -1033,6 +1033,7 @@ public class DocxDiffBookmarkStructureTests
         foreach (var name in new[] { "_Ref", "_Other" })
             Assert.Equal(Covered(Doc(after), name), Covered(RevisionProcessor.AcceptRevisions(redline), name));
         Assert.Equal(Covered(Doc(before), "_Other"), Covered(RevisionProcessor.RejectRevisions(redline), "_Other"));
+        Assert.Equal(refInRejected, Covered(RevisionProcessor.RejectRevisions(redline), "_Ref"));
     }
 
     [Theory]
