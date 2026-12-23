@@ -865,7 +865,8 @@ Two distinct bugs followed from violating that table:
 A bookmark/field present in BOTH documents is *unchanged by the edit* (only the surrounding text moved), so its
 correct representation is a single **bare** (untracked) pair that survives both accept and reject — NOT a
 tracked `w:ins`/`w:del` copy. `NormalizeBookmarks`/`NormalizeFields` collapse to that; a wholly inserted/deleted
-bookmark or field keeps its revision context. Bookmarks nested in opaque content (`m:oMath`, `w:drawing`) are
+bookmark or field keeps its revision context. Where no one place serves both documents, as when a bookmark moved to
+other text, it is stored once per document, tracked (issue #1957). Bookmarks nested in opaque content (`m:oMath`, `w:drawing`) are
 deliberately left untouched — they are part of that element's canonical content hash, so renumbering them would
 break `reject ≡ left`.
 
@@ -937,6 +938,19 @@ block-level markers. Word behaves the same way: it opened a redline with a delet
 the body and an inserted one tracked directly in a table cell without complaint, kept both through Reject All
 Changes, and opened a three-reviewer consolidated redline of the same shape. Neither application loses a
 bookmark Docxodus tracks this way; only Docxodus's own accept and reject resolve it per side.
+
+So a bookmark that moved to other text, which the redline stores once per document (issue #1957), stays there twice
+after their own Accept All or Reject All:
+
+```xml
+<w:p><w:del ...><w:bookmarkStart w:id="1" w:name="_Ref"/></w:del><w:r><w:t>Alpha stays.</w:t></w:r><w:del ...><w:bookmarkEnd w:id="1"/></w:del></w:p>
+<w:p><w:ins ...><w:bookmarkStart w:id="2" w:name="_Ref"/></w:ins><w:r><w:t>Omega stays.</w:t></w:r><w:ins ...><w:bookmarkEnd w:id="2"/></w:ins></w:p>
+<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:fldSimple w:instr=" REF _Ref \h "><w:r><w:t>Alpha stays.</w:t></w:r></w:fldSimple></w:p>
+```
+
+LibreOffice leaves the name to the copy that comes first in the document,
+whichever side it is from, and calls the other `<name> Copy 1`; cross-references can then reach the wrong text. A
+single copy at the revised place would suit their Accept All, but no application could then restore the original's.
 
 ### Docxodus code
 
@@ -1149,8 +1163,9 @@ and in footnote/endnote bodies, in v1; it WINS
 over `PreAcceptInputRevisions` when both are set). When the left document carries pending revisions of its
 own, the right document's are not preserved on their own, which would keep one side's history and flatten
 the other's: only a block whose two originals carry the same pending change keeps it, and a paragraph or
-table whose pending removal both carry is kept on its own, whatever happens to the block after it (see the
-`PreserveInputRevisions` doc comment). The `DocxCompare` front door does **not** enable it: the
+table whose pending removal both carry is kept on its own, whatever happens to the block after it. A move
+whose text the right document edits, and removals in a few places, are still accepted (see "only the shared
+ones are kept" in `docs/architecture/ir_diff_engine.md`). The `DocxCompare` front door does **not** enable it: the
 oracle batch this was decoded from turned out to be Word *Combine* output, and the front door models Compare,
 so it only pre-accepts — see the next section.
 

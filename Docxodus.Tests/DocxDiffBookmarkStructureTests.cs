@@ -442,8 +442,9 @@ public class DocxDiffBookmarkStructureTests
     }
 
     /// <summary>For each of the redline and its two resolutions: every bookmark start has its end, every end its start,
-    /// and no name is declared twice, in the body and its notes.</summary>
-    private static void AssertBookmarksWhole(WmlDocument redline)
+    /// and no name is declared twice, in the body and its notes. The redline itself may hold <paramref name="stored"/>
+    /// bookmarks of one name, each resolution one. No insertion stands in another, and no deletion.</summary>
+    private static void AssertBookmarksWhole(WmlDocument redline, int stored = 1)
     {
         foreach (var doc in new[] { redline, RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline) })
         {
@@ -457,9 +458,10 @@ public class DocxDiffBookmarkStructureTests
                 var starts = root.Descendants<BookmarkStart>().Select(b => b.Id?.Value).ToList();
                 var ends = root.Descendants<BookmarkEnd>().Select(b => b.Id?.Value).ToList();
                 Assert.Equal(starts.OrderBy(i => i), ends.OrderBy(i => i));
+                Assert.DoesNotContain(root.Descendants(), e => e is InsertedRun or DeletedRun && e.Parent!.GetType() == e.GetType());
                 names.AddRange(root.Descendants<BookmarkStart>().Select(b => b.Name?.Value ?? ""));
             }
-            Assert.Equal(names.Count, names.Distinct().Count());
+            Assert.All(names.GroupBy(name => name), copies => Assert.InRange(copies.Count(), 1, doc == redline ? stored : 1));
         }
     }
 
@@ -590,8 +592,9 @@ public class DocxDiffBookmarkStructureTests
     // ---- issue #1957 ---------------------------------------------------------------------------
 
     /// <summary>The text the bookmark <paramref name="name"/> covers in the body or a note of <paramref name="doc"/>, with "¶"
-    /// between paragraphs; "unclosed" when it has no end, and null when no bookmark has that name.</summary>
-    private static string? Covered(WmlDocument doc, string name)
+    /// between paragraphs; "unclosed" when it has no end, and null when no bookmark has that name. With
+    /// <paramref name="before"/>, the text in front of it instead.</summary>
+    private static string? Covered(WmlDocument doc, string name, bool before = false)
     {
         using var ms = new MemoryStream(doc.DocumentByteArray);
         using var w = WordprocessingDocument.Open(ms, false);
@@ -602,12 +605,15 @@ public class DocxDiffBookmarkStructureTests
             if (root.Descendants<BookmarkStart>().FirstOrDefault(b => b.Name?.Value == name) is not { } start)
                 continue;
             var text = new System.Text.StringBuilder();
-            bool inside = false;
+            bool inside = before;
             foreach (var e in root.Descendants())
             {
-                if (e == start) inside = true;
+                if (e == start && before) return text.ToString();
+                else if (e == start) inside = true;
                 else if (inside && e is BookmarkEnd end && end.Id?.Value == start.Id?.Value) return text.ToString().TrimEnd('¶');
                 else if (inside && e is Text t) text.Append(t.Text);
+                else if (inside && e is TabChar) text.Append('\t');
+                else if (inside && e is FieldChar { FieldCharType.InnerText: "begin" or "end" }) text.Append('«');
                 else if (inside && e is Paragraph && text.Length > 0) text.Append('¶');
             }
             return "unclosed";
@@ -855,19 +861,19 @@ public class DocxDiffBookmarkStructureTests
     }
 
     [Theory]
-    [InlineData("two paragraphs merged in place")]
-    [InlineData("two paragraphs merged with an edit")]
-    [InlineData("merged, the bookmark growing over the merged text")]
-    [InlineData("merged with an edit at the bookmark's end")]
-    [InlineData("split with an edit at the bookmark's end")]
-    [InlineData("split, the bookmark shrinking to the first paragraph")]
-    [InlineData("split in place")] // control: closed and exact before the fix
-    public void Compare_ParagraphsMergedOrSplit_LeaveEveryBookmarkClosedAndNamedOnce(string shape)
+    [InlineData("two paragraphs merged in place", 1)]
+    [InlineData("two paragraphs merged with an edit", 2)]
+    [InlineData("merged, the bookmark growing over the merged text", 2)]
+    [InlineData("merged with an edit at the bookmark's end", 2)]
+    [InlineData("split with an edit at the bookmark's end", 2)]
+    [InlineData("split, the bookmark shrinking to the first paragraph", 2)]
+    [InlineData("split in place", 1)] // control: closed and exact before the fix
+    public void Compare_ParagraphsMergedOrSplit_KeepEachDocumentsBookmarks(string shape, int stored)
     {
         // Issue #1957: a paragraph merged with the next or split in two has its mark tracked while its text is edited in
         // place, and the bookmark pass took it for a paragraph replaced whole. It kept a bookmark both documents have as
         // it was drawn, one end of it inside a revision, so one view left the bookmark open or kept an end without its
-        // start. Where the two documents' ranges cannot both be kept by one bookmark, it keeps the revised document's.
+        // start. Where no one range covers each document's text, the redline stores a tracked bookmark for each.
         static string Mark(string name, int id, string text) =>
             $"<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r><w:bookmarkEnd w:id=\"{id}\"/>";
         static string Run(string text) => $"<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>";
@@ -893,21 +899,253 @@ public class DocxDiffBookmarkStructureTests
 
         var redline = DocxCompare.Compare(original, revised);
 
-        AssertBookmarksWhole(redline);
+        AssertBookmarksWhole(redline, stored);
         Assert.Equal(Projection(revised), Projection(RevisionProcessor.AcceptRevisions(redline)));
         Assert.Equal(Projection(original), Projection(RevisionProcessor.RejectRevisions(redline)));
         foreach (var name in BookmarkMarkers(revised).Names)
+        {
             Assert.Equal(Covered(revised, name), Covered(RevisionProcessor.AcceptRevisions(redline), name));
+            Assert.Equal(Covered(original, name), Covered(RevisionProcessor.RejectRevisions(redline), name));
+        }
     }
 
-    /// <summary>A paragraph citing note 1, a footnote or an endnote, whose one paragraph is <paramref name="paragraph"/>.</summary>
-    private static WmlDocument NoteDoc(bool endnote, string paragraph)
+    /// <summary>A paragraph of <paramref name="text"/>. The bookmark <c>_Ref</c> covers what stands in square brackets and
+    /// <c>_Other</c> what stands in braces. « and » enclose a field's result, &lt; and &gt; a pending insertion, and ☐ is a
+    /// checkbox field.</summary>
+    private static string MarkedParagraph(string text) => "<w:p><w:r><w:t xml:space=\"preserve\">" + System.Text.RegularExpressions.Regex.Replace(
+        text, @"[\[\]{}«»<>☐\t]", c => "</w:t></w:r>" + Mark(c.Value[0]) + "<w:r><w:t xml:space=\"preserve\">") + "</w:t></w:r></w:p>";
+
+    private static string Mark(char c)
+    {
+        static string Field(string type) => $"<w:r><w:fldChar w:fldCharType=\"{type}\"/></w:r>";
+        static string Code(string code) => $"<w:r><w:instrText xml:space=\"preserve\"> {code} </w:instrText></w:r>";
+        return c switch
+        {
+            '[' => "<w:bookmarkStart w:id=\"1\" w:name=\"_Ref\"/>",
+            ']' => "<w:bookmarkEnd w:id=\"1\"/>",
+            '{' => "<w:bookmarkStart w:id=\"2\" w:name=\"_Other\"/>",
+            '}' => "<w:bookmarkEnd w:id=\"2\"/>",
+            '«' => Field("begin") + Code("DATE") + Field("separate"),
+            '»' => Field("end"),
+            '<' => "<w:ins w:id=\"90\" w:author=\"Ada\" w:date=\"2024-02-01T00:00:00Z\">",
+            '>' => "</w:ins>",
+            '☐' => Field("begin") + Code("FORMCHECKBOX") + Field("end"),
+            _ => "<w:r><w:tab/></w:r>",
+        };
+    }
+
+    /// <summary>The XML of <paramref name="paragraphs"/> (see <see cref="MarkedParagraph"/>) and a closing one. One that
+    /// starts with | is a table row, and one that is only a bracket is a marker between paragraphs, or after the closing one
+    /// if it is a last ].</summary>
+    private static string MarkedBody(string[] paragraphs, string closing = "stays")
+    {
+        const string TableStart = "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>";
+        var texts = paragraphs.ToList();
+        texts.Insert(texts.Count - (texts[^1] == "]" ? 1 : 0), $"The clause body {closing} as it was.");
+        return string.Concat(texts.Select(text => text is "[" or "]" ? Mark(text[0]) :
+            !text.StartsWith('|') ? MarkedParagraph(text) : TableStart + "<w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>" +
+                MarkedParagraph(text[1..]) + "</w:tc></w:tr></w:tbl>")).Replace("</w:tbl>" + TableStart, "") + "<w:sectPr/>";
+    }
+
+    /// <summary>Two documents by the shape that tells them apart, as <see cref="MarkedBody"/> takes them.</summary>
+    private static readonly Dictionary<string, (string[] Before, string[] After)> MovedRanges = new()
+    {
+        ["one range: paragraphs merged around it"] = (new[] { "One stays.", "[Two stays.]", "Three stays." }, new[] { "One stays.[Two stays.]Three stays." }),
+        ["one range: a checkbox whose paragraph is split"] = (new[] { "Paid in full[☐] yes." }, new[] { "Paid in full", "[☐] yes." }),
+        ["to an unchanged paragraph"] = (new[] { "[Alpha stays.]", "Omega stays." }, new[] { "Alpha stays.", "[Omega stays.]" }),
+        ["to an edited paragraph"] = (new[] { "[Alpha stays.]", "The price of goods is agreed." }, new[] { "Alpha stays.", "[The price of goods is fixed.]" }),
+        ["from an edited paragraph"] = (new[] { "[The price of goods is agreed.]", "Omega stays." }, new[] { "The price of goods is fixed.", "[Omega stays.]" }),
+        ["to an inserted paragraph"] = (new[] { "[Alpha stays.]" }, new[] { "Alpha stays.", "[Fresh words appear now.]" }),
+        ["from a deleted paragraph"] = (new[] { "[Old words vanish now.]", "Omega stays." }, new[] { "[Omega stays.]" }),
+        ["to one half of a split paragraph"] = (new[] { "[Alpha stays.]", "First stands. Second stands." }, new[] { "Alpha stays.", "[First stands. ]", "Second stands." }),
+        ["one range: back into an inserted paragraph"] = (new[] { "[Crew and hull stay here.]" }, new[] { "[Fresh words.", "and hull stay here.]" }),
+        ["within an unchanged paragraph"] = (new[] { "[Alpha words] and omega words." }, new[] { "Alpha words and [omega words.]" }),
+        ["within an edited paragraph"] = (new[] { "[Alpha words] and omega words are agreed." }, new[] { "Alpha words and [omega words] are fixed." }),
+        ["grown in an unchanged paragraph"] = (new[] { "[Alpha words] and omega words." }, new[] { "[Alpha words and omega words.]" }),
+        ["grown into the next paragraph"] = (new[] { "[Alpha stays.]", "Omega stays." }, new[] { "[Alpha stays.", "Omega stays.]" }),
+        ["from one field's result to another's"] = (new[] { "From «[3 May]» to «7 May»." }, new[] { "From «3 May» to «[7 May]»." }),
+        ["from around a field to its result"] = (new[] { "On [«3 May»] we met." }, new[] { "On «[3 May]» we met." }),
+        ["an empty one to another paragraph"] = (new[] { "[]", "Omega stays." }, new[] { "", "Omega [] stays." }),
+        ["to the text after a tab"] = (new[] { "[Alpha\twords] stay." }, new[] { "Alpha\t[words] stay." }),
+        ["past another bookmark"] = (new[] { "[Alpha {beta] gamma} delta." }, new[] { "Alpha {beta [gamma} delta.]" }),
+        ["to another row"] = (new[] { "|[Alpha stays.]", "|Omega stays." }, new[] { "|Alpha stays.", "|[Omega stays.]" }),
+        ["to an inserted row"] = (new[] { "|[Alpha stays.]", "|Omega stays." }, new[] { "|Alpha stays.", "|[Fresh words appear now.]", "|Omega stays." }),
+        ["an empty one past a deleted row"] = (new[] { "|[]Alpha stays.", "|Old words vanish.", "|Omega stays." }, new[] { "|Alpha stays.", "|[]Omega stays." }),
+        ["into inserted words"] = (new[] { "[Alpha] stays." }, new[] { "Alpha and [some fresh] words stays." }),
+        ["between paragraphs, to the document's end"] = (new[] { "[", "Alpha stays.", "]", "Omega stays." }, new[] { "Alpha stays.", "[", "Omega stays.", "]" }),
+        ["back from the document's end"] = (new[] { "Alpha [stays.", "]" }, new[] { "[Alpha stays.]" }),
+    };
+
+    public static IEnumerable<object[]> MovedRangeCases() =>
+        from shape in MovedRanges.Keys from route in new[] { "compare", "both drafts pending", "one reviewer", "two reviewers" } select new object[] { shape, route };
+
+    [Theory]
+    [MemberData(nameof(MovedRangeCases))]
+    public void ABookmarkWhoseRangeMoved_CoversEachDocumentsOwnTextInItsView(string shape, string route)
+    {
+        // Issue #1957: the redline had the revised document's range alone, so Reject All kept the bookmark there, lost it,
+        // or left it open. In "both drafts pending" each draft also carries the same tracked insertion. Of the "two
+        // reviewers" the first only edits the closing words, and the second moves the bookmark.
+        var pending = route == "both drafts pending" ? """
+            <w:p><w:r><w:t xml:space="preserve">Ship </w:t></w:r><w:ins w:id="90" w:author="Ada" w:date="2024-02-01T00:00:00Z"><w:r><w:t>today.</w:t></w:r></w:ins></w:p>
+            """ : "";
+        WmlDocument Doc(string[] paragraphs, string closing = "stays") => Ir.IrTestDocuments.FromBodyXml(pending + MarkedBody(paragraphs, closing));
+        var (before, after) = MovedRanges[shape];
+        var (original, revised) = (Doc(before), Doc(after));
+        var reviewers = new List<DocxDiffReviewer> { new() { Document = revised, Author = "Ada" } };
+        if (route == "two reviewers")
+        {
+            reviewers.Insert(0, new() { Document = Doc(before, "remains"), Author = "Ben" });
+            revised = Doc(after, "remains");
+        }
+
+        var redline = route.EndsWith("reviewer") || route.EndsWith("reviewers")
+            ? DocxCompare.Consolidate(original, reviewers)
+            : DocxCompare.Compare(original, revised, new DocxDiffSettings { PreserveInputRevisions = pending != "" });
+
+        var (accepted, rejected) = (RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline));
+        int stored = shape.StartsWith("one range") ? 1 : 2;
+        AssertBookmarksWhole(redline, stored);
+        Assert.Equal(stored, BookmarkMarkers(redline).Names.Count(name => name == "_Ref"));
+        foreach (var (view, document) in new[] { (accepted, RevisionProcessor.AcceptRevisions(revised)), (rejected, RevisionProcessor.RejectRevisions(original)) })
+        {
+            foreach (var name in new[] { "_Ref", "_Other" })
+                Assert.Equal((Covered(document, name, before: true), Covered(document, name)), (Covered(view, name, before: true), Covered(view, name)));
+            Assert.Equal(BodyText(document), BodyText(view));
+        }
+        Assert.Empty(SchemaErrors(redline).Except(SchemaErrors(original)).Except(SchemaErrors(revised)));
+    }
+
+    [Theory]
+    [InlineData("Pay [the price soon./Then <one two] three> four./{Alpha} beta.", "Pay a [new price soon./Then <one two] three> four./{Alpha} beta.")] // _Ref's end divides the insertion
+    [InlineData("Then <one [two >four./Alpha] beta {gamma}.", "Then <one [two >four./Alpha beta] {gamma}.")] // and so does each document's start
+    [InlineData("Ship <today >now./Pay <in full >soon./{Alpha} beta.", "Ship <today >now./Pay <in full >soon./Alpha {beta}.")] // two insertions with one id
+    [InlineData("<Gone entirely here.>/{Alpha} beta.", "Alpha {beta}.")] // the revised draft drops it
+    public void Compare_BookmarkAmongPendingInsertions_StandsWhereEachDocumentHasIt(string before, string after)
+    {
+        // Issue #1957: both views count an insertion that both drafts carry, and Reject All alone one that the revised draft
+        // drops. Taking one for the other put the bookmarks after it on the wrong words.
+        static WmlDocument Doc(string text) => Ir.IrTestDocuments.FromBodyXml(MarkedBody(text.Split('/')));
+
+        var redline = DocxCompare.Compare(Doc(before), Doc(after), new DocxDiffSettings { PreserveInputRevisions = true });
+
+        AssertBookmarksWhole(redline, stored: 2);
+        foreach (var name in new[] { "_Ref", "_Other" })
+            Assert.Equal(Covered(Doc(after), name), Covered(RevisionProcessor.AcceptRevisions(redline), name));
+        Assert.Equal(Covered(Doc(before), "_Other"), Covered(RevisionProcessor.RejectRevisions(redline), "_Other"));
+    }
+
+    [Theory]
+    [InlineData("alpha beta []keep me here.", "alpha beta/keep me[] here.")] // a paragraph split
+    [InlineData("alpha beta []gamma delta.", "alpha []delta.")]
+    [InlineData("alpha beta gamma []delta.", "[]alpha beta gamma delta.")]
+    public void Compare_WordsLastEditMark_IsOneUntrackedPointWhereTheRevisedDocumentHasIt(string before, string after)
+    {
+        // Word moves _GoBack to the last edit on every save, so its move is no change to show.
+        static WmlDocument Doc(string text) => Ir.IrTestDocuments.FromBodyXml(MarkedBody(text.Split('/')).Replace("_Ref", "_GoBack"));
+
+        var redline = DocxCompare.Compare(Doc(before), Doc(after));
+
+        AssertBookmarksWhole(redline);
+        Assert.Equal(Covered(Doc(after), "_GoBack", before: true), Covered(RevisionProcessor.AcceptRevisions(redline), "_GoBack", before: true));
+        Assert.All(new[] { redline, RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline) }, doc => Assert.Equal("", Covered(doc, "_GoBack")));
+    }
+
+    [Theory]
+    [InlineData("[alpha beta gamma]", "[first beta gamma]", "[alpha beta last]", "first beta last")]
+    [InlineData("See [alpha beta gamma] now", "See [first beta gamma] now", "See [alpha beta last] now", "first beta last")]
+    [InlineData("See [alpha beta gamma] now", "See [new alpha beta gamma] now", "See [alpha beta gamma more] now", "new alpha beta gamma more")]
+    [InlineData("See [alpha beta/gamma delta] now", "See [first beta/gamma delta] now", "See [alpha beta/gamma last] now", "first beta¶gamma last")]
+    [InlineData("alpha beta gamma/one [two three]", "alpha [beta] gamma/one two three", "alpha beta gamma/one [two four]", "beta")]
+    [InlineData("zero one two [three] four", "zero [uno] two three four", "zero one two [tres] four", "uno")]
+    [InlineData("See [alpha beta] now", "See alpha beta now", "See [alpha last] now", null)]
+    [InlineData("[alpha beta] gamma", "[new/alpha beta] gamma", "alpha beta gamma", null)]
+    [InlineData("alpha beta gamma/one [two] three", "alpha beta {gamma one }two three", "alpha beta gamma one [two] three", null)]
+    public void Consolidate_ReviewersWhoEditOneBookmark_LeaveItWholeInEveryView(string text, string ada, string ben, string? kept)
+    {
+        // Issue #1957: each reviewer's end of the bookmark was tracked under that reviewer, so accepting one of them left it
+        // open. Where Ada moves the bookmark or removes it, that counts, whoever comes first. Ada's _Ref has the id of the
+        // others' _Other, as Word numbers a document's bookmarks again on every save.
+        static WmlDocument Doc(string text, bool swapIds = false) => Ir.IrTestDocuments.FromBodyXml(System.Text.RegularExpressions.Regex.Replace(
+            MarkedBody(text.Split('/')), "w:id=\"([12])\"", id => (id.Groups[1].Value == "1") == swapIds ? "w:id=\"2\"" : "w:id=\"1\""));
+        var reviewers = new[] { new DocxDiffReviewer { Document = Doc(ada, swapIds: true), Author = "Ada" }, new DocxDiffReviewer { Document = Doc(ben), Author = "Ben" } };
+
+        foreach (var order in new[] { reviewers, reviewers.Reverse().ToArray() })
+        {
+            var redline = DocxCompare.Consolidate(Doc(text), order);
+
+            AssertBookmarksWhole(redline, stored: 2);
+            Assert.Equal(kept, Covered(RevisionProcessor.AcceptRevisions(redline), "_Ref"));
+            Assert.Equal(Covered(Doc(text), "_Ref"), Covered(RevisionProcessor.RejectRevisions(redline), "_Ref"));
+        }
+    }
+
+    [Theory]
+    [InlineData("Ada", "One stays with two [three] four here.", "three", "")]
+    [InlineData("Ben", "One stays with two [three] four here.", "three", "")]
+    [InlineData("Ada", "One stays with two th[ree four he]re.", "ree four he", "he")]
+    [InlineData("Ben", "One stays with two th[ree four he]re.", "ree four he", "he")]
+    public void Consolidate_BookmarkMovedToAWordAnotherReviewerDeletes_MarksItInThatReviewersView(string first, string ada, string alone, string together)
+    {
+        // Ada's markers go in the middle of the words Ben deletes, so his deletion is divided there and does not take them along.
+        static WmlDocument Doc(string text) => Ir.IrTestDocuments.FromBodyXml(MarkedBody(new[] { text }));
+        var reviewers = new[] { new DocxDiffReviewer { Document = Doc(ada), Author = "Ada" },
+            new DocxDiffReviewer { Document = Doc("[One] stays here."), Author = "Ben" } };
+
+        var redline = DocxCompare.Consolidate(Doc("[One] stays with two three four here."), reviewers.OrderBy(reviewer => reviewer.Author != first).ToArray());
+
+        AssertBookmarksWhole(redline, stored: 2);
+        Assert.Equal(alone, Covered(AcceptOnly(redline, "Ada"), "_Ref"));
+        Assert.Equal(together, Covered(RevisionProcessor.AcceptRevisions(redline), "_Ref"));
+        Assert.Equal("One", Covered(AcceptOnly(redline, "Ben"), "_Ref"));
+        Assert.Equal("One", Covered(RevisionProcessor.RejectRevisions(redline), "_Ref"));
+    }
+
+    /// <summary>Accept what <paramref name="author"/> changed and reject the rest, which is to accept it all once the others'
+    /// insertions are written as deletions and their deletions as insertions.</summary>
+    private static WmlDocument AcceptOnly(WmlDocument redline, string author)
+    {
+        using var stream = new OpenXmlMemoryStreamDocument(redline);
+        using (var doc = stream.GetWordprocessingDocument())
+        {
+            var root = doc.MainDocumentPart!.GetXDocument().Root!;
+            foreach (var change in root.Descendants().Where(e => (e.Name == W.ins || e.Name == W.del) && (string?)e.Attribute(W.author) != author).ToList())
+                change.Name = change.Name == W.ins ? W.del : W.ins;
+            foreach (var text in root.Descendants(W.delText).Where(t => t.Ancestors(W.ins).Any()).ToList())
+                text.Name = W.t;
+            doc.MainDocumentPart.PutXDocument();
+        }
+        return RevisionProcessor.AcceptRevisions(stream.GetModifiedWmlDocument());
+    }
+
+    [Theory]
+    [InlineData("Ada", "Second clause")]
+    [InlineData("Ben", "Third clause")]
+    public void Consolidate_BookmarkTwoReviewersMove_KeepsTheFirstReviewersRange(string first, string kept)
+    {
+        // A name can mark one range only. Two reviewers who each moved the bookmark used to leave it twice or unclosed.
+        static WmlDocument Doc(int marked) => Ir.IrTestDocuments.FromBodyXml(string.Concat(new[] { "First clause", "Second clause", "Third clause" }
+            .Select((text, i) => i == marked ? $"<w:p><w:bookmarkStart w:id=\"1\" w:name=\"_Ref\"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>"
+                : $"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")));
+        var reviewers = new[] { new DocxDiffReviewer { Document = Doc(1), Author = "Ada" }, new DocxDiffReviewer { Document = Doc(2), Author = "Ben" } };
+
+        var redline = DocxCompare.Consolidate(Doc(0), reviewers.OrderBy(reviewer => reviewer.Author != first).ToArray());
+
+        AssertBookmarksWhole(redline, stored: 2);
+        Assert.Equal(kept, Covered(RevisionProcessor.AcceptRevisions(redline), "_Ref"));
+        Assert.Equal("First clause", Covered(RevisionProcessor.RejectRevisions(redline), "_Ref"));
+    }
+
+    /// <summary>A paragraph citing footnotes or endnotes, each of one of <paramref name="paragraphs"/>. The text before the
+    /// last citation is always the same.</summary>
+    private static WmlDocument NoteDoc(bool endnote, params string[] paragraphs)
     {
         var kind = endnote ? "endnote" : "footnote";
         var notes = $"<w:{kind} w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}>" +
             $"<w:{kind} w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>" +
-            $"<w:{kind} w:id=\"1\">{paragraph}</w:{kind}>";
-        var body = $"<w:p><w:r><w:t xml:space=\"preserve\">See the note </w:t></w:r><w:r><w:{kind}Reference w:id=\"1\"/></w:r></w:p>";
+            string.Concat(paragraphs.Select((paragraph, i) => $"<w:{kind} w:id=\"{i + 1}\">{paragraph}</w:{kind}>"));
+        var body = "<w:p>" + string.Concat(paragraphs.Select((_, i) =>
+            $"<w:r><w:t xml:space=\"preserve\">{(i + 1 < paragraphs.Length ? "First this " : "See the note ")}</w:t></w:r><w:r><w:{kind}Reference w:id=\"{i + 1}\"/></w:r>")) + "</w:p>";
         return endnote ? Ir.IrTestDocuments.FromParts(body, endnotesInnerXml: notes) : Ir.IrTestDocuments.FromParts(body, footnotesInnerXml: notes);
     }
 
@@ -970,24 +1208,43 @@ public class DocxDiffBookmarkStructureTests
         AssertBookmarksWhole(redline);
     }
 
-    [Fact]
-    public void Compare_NoteRewordedAroundItsBookmark_KeepsTheBookmarkOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compare_BookmarkMovedInANoteBehindANewOne_StaysInItsNote(bool endnote)
     {
-        // Issue #1957: the bookmark pass covered the body only, so a bookmark both documents have in a reworded note kept a
-        // copy per side, and the redline as stored named it twice.
-        static WmlDocument Doc(string text) => NoteDoc(false,
-            $"<w:p><w:bookmarkStart w:id=\"5\" w:name=\"_RefNote\"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id=\"5\"/></w:p>");
-        var original = Doc("Delivery of the widgets");
-        var revised = Doc("Acceptance testing");
+        // Issue #1957: the new note is empty in the original's view, so the moved bookmark's place there, counted in
+        // characters, is also in the new note. Rejecting removes that note and would take the bookmark's start with it.
+        var original = NoteDoc(endnote, MarkedParagraph("[Tide tables] apply."));
+        var revised = NoteDoc(endnote, MarkedParagraph("Harbour dues are extra."), MarkedParagraph("Tide tables[ apply.]"));
 
         var redline = DocxCompare.Compare(original, revised);
 
-        AssertBookmarksWhole(redline);
+        AssertBookmarksWhole(redline, stored: 2);
+        Assert.Equal("_Ref= apply.", NoteBookmarks(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Equal("_Ref=Tide tables", NoteBookmarks(RevisionProcessor.RejectRevisions(redline)));
+    }
+
+    [Theory]
+    [InlineData("", "", 1)]
+    [InlineData("See ", "On ", 2)]
+    public void Compare_NoteRewordedAroundItsBookmark_KeepsTheBookmark(string leadBefore, string leadAfter, int stored)
+    {
+        // Issue #1957: the bookmark pass covered the body only, so a bookmark both documents have in a reworded note kept a
+        // copy per side, and the redline as stored named it twice. One on part of the note lost its place on Reject All.
+        static WmlDocument Doc(string text, string lead) => NoteDoc(false,
+            $"<w:p><w:r><w:t xml:space=\"preserve\">{lead}</w:t></w:r><w:bookmarkStart w:id=\"5\" w:name=\"_RefNote\"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id=\"5\"/></w:p>");
+        var original = Doc("Delivery of the widgets", leadBefore);
+        var revised = Doc("Acceptance testing", leadAfter);
+
+        var redline = DocxCompare.Compare(original, revised);
+
+        AssertBookmarksWhole(redline, stored);
         Assert.Equal("_RefNote=Acceptance testing", NoteBookmarks(RevisionProcessor.AcceptRevisions(redline)));
         Assert.Equal("_RefNote=Delivery of the widgets", NoteBookmarks(RevisionProcessor.RejectRevisions(redline)));
         using var ms = new MemoryStream(redline.DocumentByteArray);
         using var w = WordprocessingDocument.Open(ms, false);
-        Assert.Single(w.MainDocumentPart!.FootnotesPart!.Footnotes!.Descendants<BookmarkStart>());
+        Assert.Equal(stored, w.MainDocumentPart!.FootnotesPart!.Footnotes!.Descendants<BookmarkStart>().Count());
     }
 
     [Theory]
