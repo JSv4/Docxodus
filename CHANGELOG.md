@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Printing tracked changes as Word does (`RevisionPresentation.Word`, `--markup-presentation word`) no longer lets the markup move or miscolour the text:
+  - A paragraph whose whole text is deleted takes the lines that text takes. It was given an empty paragraph's placeholder space as well, which could wrap onto a line of its own and push the rest of the page down. One that also holds a section break was squeezed to almost no height.
+  - Inserted, deleted and moved text that has a colour of its own prints in its author's colour, or in the green of a move. It kept its own colour, so the change could not be told from the text around it.
+- A run border of `nil` draws nothing, as `none` does (`w:bdr`). It was drawn as a box, which also moved the words after it.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.
