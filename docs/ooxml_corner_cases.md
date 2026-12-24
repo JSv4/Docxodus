@@ -4578,9 +4578,15 @@ Gaps are PDF baseline steps less 16pt.
 body, a header, a footer, or a table cell in one of them (content controls and custom XML are
 transparent; bookmarks and other markup are skipped). No neighbor gives 0, except after the last
 paragraph of a header or footer, where Word keeps the 14pt: the body below an automatic header, and
-an automatic footer's lines, sit exactly where the explicit-280 controls put them. A table gives 14pt. Frames, floating tables and tracked paragraph
+an automatic footer's lines, sit exactly where the explicit-280 controls put them. A table gives 14pt. Frames, floating tables and deleted paragraph
 marks or rows keep their explicit values, as do notes and text boxes. The converter stamps and
 applies the header and footer parts with the main document.
+
+**Inserted paragraph marks and rows.** Word gives a paragraph whose mark is a tracked insertion (`w:ins` or
+`w:moveTo` in `w:pPr/w:rPr`) the same 14pt, and one next to a table whose rows are tracked insertions: the
+paragraph is there whether the insertion is shown or accepted. Both kept the explicit values here,
+which put each new paragraph of a redline 9pt too close to the next. A deleted mark still keeps them: accepting it
+joins the paragraph to the next one, and what Word shows for it has not been measured.
 
 The control row was a renderer bug of its own: the paginated header and footer bands are flex
 columns (the footer's is bottom-anchored), and flex items never collapse their margins, so every
@@ -5117,6 +5123,48 @@ Three differences remain, none part of this fix:
 - Code: `Docxodus/WmlToHtmlConverter.cs` (`ProcessTable`).
 - Tests: `HtmlConverterBlockSiblingTests`, `HC056_TablePrecededByParagraph_HasNoImplicitTopMargin`,
   `npm/tests/export-table-boundary.spec.ts`; bench cases `tables-boundary-*` (core-v51).
+
+## Tables: space between the cells (`w:tblCellSpacing`), and `outset`/`inset` borders
+
+```xml
+<w:tblPr>
+  <w:tblW w:w="6000" w:type="dxa"/>
+  <w:tblCellSpacing w:w="50" w:type="dxa"/>
+  <w:tblBorders><!-- single, w:sz="6", on all six sides --></w:tblBorders>
+  <w:tblLayout w:type="fixed"/>
+</w:tblPr>
+<w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="3000"/><w:gridCol w:w="1500"/></w:tblGrid>
+```
+
+| Renderer | Between two cells | Borders | Table width |
+|---|---|---|---|
+| Word | 5pt, twice `w:w` | a frame around the table, and a complete box around each cell | 300pt, the grid's total |
+| LibreOffice 24.2 | none | one line shared by neighbours | 300pt |
+| Docxodus before | none | one line shared by neighbours | 300pt |
+| Docxodus | 5pt | as Word | 300pt |
+
+`w:w` is the space on *one* side of a cell. Two cells, two rows, and an outer cell and the frame are all twice
+that apart. The space is part of the grid: a middle column's cell is `2 × w:w` narrower than its `w:gridCol`, and
+an outer column gives up another `w:w` and the frame's own width. A CSS column holds only its cells, so
+`CreateColGroup` subtracts the same amounts, and the table keeps its width.
+
+The table's `top`, `left`, `bottom` and `right` borders draw the frame. A cell's box comes from its own
+`w:tcBorders`, else from `insideH` and `insideV`, on the outer sides of the table too. No two cells share a
+border, so none of the rules for conflicting borders apply.
+
+`w:tblCellSpacing` is allowed on the table, its style, and each row's `w:trPr`. HTML has one value for a table,
+so the first row's value counts, else the table's (`Internal/TableCellSpacing.cs`). Rows with different values
+in one table are not reproduced. Zero, negative, `auto` and `pct` values mean no space.
+
+**`outset` and `inset`.** Word draws both as one line as wide as `w:sz` states, so `w:sz="6"` is a 0.75pt line.
+LibreOffice draws two thin lines. Docxodus drew 4.5pt whatever the size, which moved the text of every bordered
+cell; `BorderWidthInPoints` now uses the stated width, as for `single`.
+
+### Tests
+
+`Docxodus.Tests/TableCellSpacingRenderingTests.cs`, `npm/tests/export-table-cell-spacing.spec.ts`.
+
+---
 
 ## Exact table rows: zero uses the content height (issue #1339)
 

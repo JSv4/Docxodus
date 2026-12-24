@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- HTML and PDF: space between a table's cells (`w:tblCellSpacing`) is drawn. It was ignored, so the cells touched and every row below the first sat too high. As in Word, the table's outer borders frame the table and each cell has its own box.
+- HTML and PDF: `outset` and `inset` borders are as wide as the document states, not always 4.5pt, which had moved the text next to them.
+- HTML and PDF: automatic paragraph spacing (`w:beforeAutospacing`, `w:afterAutospacing`) applies to a paragraph whose mark is a tracked insertion, and next to a table whose rows are. It fell back to the stated values, usually 5pt instead of 14pt, so new text in a redline sat too close together.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

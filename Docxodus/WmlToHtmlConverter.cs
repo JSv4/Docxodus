@@ -6756,8 +6756,18 @@ namespace Docxodus
                 rows.Select(Internal.TableGridModel.GridBefore).DefaultIfEmpty(0).Min(),
                 rows.Select(row => Internal.TableGridModel.RowGrid(row).LastOrDefault().End).DefaultIfEmpty(0).Max()));
             var style = new Dictionary<string, string>();
-            style.AddIfMissing("border-collapse", "collapse");
             style.AddIfMissing("border", "none");
+            var cellSpacing = Internal.TableCellSpacing.Of(element);
+            if (cellSpacing > 0)
+            {
+                // CSS spacing is the whole space between two cells, and as in Word the table's edge gets it too.
+                style["border-collapse"] = "separate";
+                style["border-spacing"] = PointsCss(cellSpacing * 2 / 20m);
+                foreach (var side in new[] { W.top, W.right, W.bottom, W.left })
+                    GenerateBorderStyle(element.Element(W.tblPr)?.Element(W.tblBorders), side, style, BorderType.Cell);
+            }
+            else
+                style["border-collapse"] = "collapse";
 
             // Check if the table is explicitly borderless (all borders nil/none or missing)
             var isBorderless = IsTableBorderless(element);
@@ -7058,10 +7068,19 @@ namespace Docxodus
             if (used <= 0)
                 return null;
 
+            // Between spaced cells a grid column's width holds half of each space next to it, and at the table's edge all
+            // of that space and the frame. A CSS column holds only its cells.
+            var spacing = Internal.TableCellSpacing.Of(tableElement);
+            decimal Edge(XName side) => spacing <= 0 ? 0m : spacing + 20m * (
+                tableElement.Elements(W.tblPr).Elements(W.tblBorders).Elements(side).FirstOrDefault() is { } frame
+                && (string?)frame.Attribute(W.val) is { } type and not ("nil" or "none")
+                    ? ParagraphBorderLayoutWidthInPoints(type, WordprocessingMLUtil.BorderSize(frame)) : 0m);
+            var leading = Edge(W.left);
+            var trailing = Edge(W.right);
             return new XElement(Xhtml.colgroup,
-                cols.Skip(grid.LeadingColumns).Take(used).Select(w => new XElement(Xhtml.col,
-                    new XAttribute("style", string.Format(
-                        NumberFormatInfo.InvariantInfo, "width: {0}pt;", w!.Value / 20m)))));
+                cols.Skip(grid.LeadingColumns).Take(used).Select((w, i) => new XElement(Xhtml.col,
+                    new XAttribute("style", string.Format(NumberFormatInfo.InvariantInfo, "width: {0:0.####}pt;",
+                        Math.Max(1m, w!.Value - 2 * spacing - (i == 0 ? leading : 0m) - (i == used - 1 ? trailing : 0m)) / 20m)))));
         }
 
         /// <summary>
@@ -10230,6 +10249,8 @@ namespace Docxodus
 
         private static void AdjustTableBorders(XElement tbl)
         {
+            // Cells with space between them share no border.
+            if (Internal.TableCellSpacing.Of(tbl) > 0) return;
             var ta = tbl
                 .Elements(W.tr)
                 .Select(r => r
@@ -12071,8 +12092,8 @@ namespace Docxodus
             { "dashDotStroked", new BorderMappingInfo() { CssName = "solid", CssSize = 3.0m }},
             { "threeDEmboss", new BorderMappingInfo() { CssName = "ridge", CssSize = 6.0m }},
             { "threeDEngrave", new BorderMappingInfo() { CssName = "groove", CssSize = 6.0m }},
-            { "outset", new BorderMappingInfo() { CssName = "outset", CssSize = 4.5m }},
-            { "inset", new BorderMappingInfo() { CssName = "inset", CssSize = 4.5m }},
+            { "outset", new BorderMappingInfo() { CssName = "outset", CssSize = 1.0m }},
+            { "inset", new BorderMappingInfo() { CssName = "inset", CssSize = 1.0m }},
         };
 
         /// <summary>The CSS width, in points, painted for a border of type <paramref name="type"/>
@@ -12088,7 +12109,7 @@ namespace Docxodus
                 return sz <= 8 ? 8m : 11.25m;
             if (type.ToLower().Contains("dash"))
                 return sz <= 4 ? 1m : sz <= 12 ? 1.5m : 2m;
-            return type != "single" ? borderInfo.CssSize : borderWidthInPoints;
+            return type is "single" or "outset" or "inset" ? borderWidthInPoints : borderInfo.CssSize;
         }
 
         private const string ExactParagraphBorderAttribute = "data-docx-exact-border";
