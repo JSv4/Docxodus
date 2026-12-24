@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- HTML and PDF keep the formatting of text whose style id holds spaces or punctuation, such as `Normal(Web)`. The generated class name repeated the id, which made a CSS rule browsers drop, so the text lost its spacing, indents and fonts. Such characters are now `_` in the class name.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

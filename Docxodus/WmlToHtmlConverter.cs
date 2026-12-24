@@ -2223,13 +2223,16 @@ namespace Docxodus
                     string classNameToUse;
                     var firstOne = grp.First();
                     var styles = firstOne.Styles;
-                    if (styles.ContainsKey("PtStyleName"))
+                    if (styles.TryGetValue("PtStyleName", out var styleName))
                     {
-                        classNameToUse = htmlConverterSettings.CssClassPrefix + styles["PtStyleName"];
+                        // A style id may be any string. As written, a space makes two classes of it and other
+                        // punctuation a selector the browser rejects, with every declaration of the rule.
+                        styleName = Regex.Replace(styleName, @"[^\w\-]", "_");
+                        classNameToUse = htmlConverterSettings.CssClassPrefix + styleName;
                         if (usedCssClassNames.Contains(classNameToUse))
                         {
                             classNameToUse = htmlConverterSettings.CssClassPrefix +
-                                styles["PtStyleName"] + "-" +
+                                styleName + "-" +
                                 classCounter.ToString().Substring(1);
                             classCounter++;
                         }
