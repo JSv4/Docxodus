@@ -21,6 +21,10 @@ would close the gap. The evidence comes from
   placed documents scored like the well-placed ones, the sample mean would go from 59.5 to about 64 and
   the median from 57 to about 67. At half, about 69 and 75. These are simulations, not forecasts.
 
+**Also in the benchmark.** The hostile-input track is covered in item 6. Our lowest published PDF score is
+the separate react-docxodus-viewer package, at 51.0 mean. It uses Docxodus to render, so the converter
+fixes may help it, but it was not diagnosed here.
+
 ## What counts as an acceptable change
 
 Every change must pass all five checks. One that fails is dropped, however many points it is worth.
@@ -145,7 +149,8 @@ possible break:
 
 1. Accept tracked insertions and deletions, and every character whose width can be measured.
 2. Add Word's break opportunities after hyphens and slashes, pinned by authored fixtures.
-3. Treat fields, notes and inline pictures as fixed-width pieces.
+3. Treat note references and inline pictures as fixed-width pieces. A field's result is ordinary text: it
+   can wrap, so keep its own break opportunities, with a wrapping field as a control case.
 
 Keep the safeguard that restores the browser's layout when the planned lines do not appear. The other 224
 lines had none of these conditions and need their own diagnosis.
@@ -191,17 +196,33 @@ so only the benchmark's scorer can show its value.
 
 These reach few documents, but each is a plain specification gap with a small fix.
 
-### 6. Always return a document
+### 6. Always return a document, or a clear refusal, in bounded time
 
-**Rule.** One block that cannot be laid out must not cost the user every other page. Draw it as Word
-does, or clip it, and report it. A strict option keeps today's refusal.
+**Rule.** One block that cannot be laid out must not cost the user every other page. Work must grow in
+line with the size of the input, and input beyond a stated limit is refused with a message naming the limit.
 
-**Evidence.** Seven published conversions failed. Four of them convert here with both versions, so those
-failures depend on the environment. Three still fail on `main`: a table taller than the page, an image
-taller than the page, and a paragraph with no measurable position.
+**Blocks that stop a conversion.** Seven published conversions failed. Four of them convert here with both
+versions, so those failures depend on the environment. Three still fail on `main`: a table taller than the
+page, an image taller than the page, and a paragraph with no measurable position. In
+`npm/src/export-browser.ts`, draw the block as Word does, or clip it, and report the block and page. The
+render report must mark the output as incomplete, and a strict option keeps today's refusal.
 
-**Change.** In `npm/src/export-browser.ts`, turn those refusals into diagnostics that name the block and
-page. The render report must mark the output as incomplete, so nobody mistakes it for a clean one.
+**Hostile input.** The benchmark also runs malformed and malicious packages. We score 91.6 for conversion
+and 80.8 to 94.2 for redlines, depending on the build. Every zero is a crash or a timeout. We reproduced
+the causes on `main` with small files written for this purpose:
+
+| Input | Result on `main` | Where |
+|---|---|---|
+| Fields nested 20, 200 and 1,000 deep | 3 s, 44 s, then a stack overflow. 2,000 unclosed fields also overflow. | `FieldRetriever.InstrText` rebuilds the text of every inner field at each level |
+| Comparing 2,000 and 20,000 empty paragraphs with one paragraph | 2 s, then unfinished after 110 s (npm build) | `IrEditScriptBuilder.TryBuildStoryFinalMixedRegionOp` rescans the rest of the document from each block |
+| Comparing a paragraph with 5,000 and 50,000 unknown attributes | 0.8 s, then 23 s (npm build) | Not located |
+
+Make the first two linear, with an explicit limit on field depth like the existing one on XML depth
+(`PartDepthGuard`). The browser build also loses points for refusing correctly without saying why, so its
+errors should name the limit or the invalid part.
+
+**Done when** each case has a test that doubles the input and checks that work grows no more than about
+twice, and no input in the public track crashes or times out.
 
 ## Work items: redline
 
@@ -239,9 +260,19 @@ exactly. Reversibility outranks similarity to Word. Fix the six pairs where reje
 
 ### 9. Slowest comparisons
 
-The median comparison takes 255 ms, but the slowest 1% take over 4.7 s and the worst takes 46 s. The cause
-is not known. Profile the four slowest pairs, find the step that grows faster than the document, and add a
-synthetic case with that shape to `benchmarks/docxdiff-stress`.
+**Evidence.** The median comparison takes 255 ms, but the slowest 1% take over 4.7 s and the worst takes
+46 s. We sampled the call stack of the four slowest pairs. Two causes stand out:
+
+- **Matching changed regions.** `IrBlockAligner.FillOneGap` scores blocks on one side against blocks on
+  the other, so a large rewritten region costs the product of the two sizes. It dominated two pairs and
+  appeared in a third.
+- **Rewriting the document once per header or footer.** `BindHeaderFooterReference` in
+  `IrMarkupRenderer.cs` saves the main document each time it links one. It appeared in three pairs and
+  dominated one.
+
+**Change.** Save the document once after all links are made. Then reduce the number of blocks compared,
+without changing which match is chosen. The existing `benchmarks/docxdiff-stress` harness checks both
+speed and identical output, so add a synthetic case of each shape there.
 
 ## Measuring progress
 
@@ -280,8 +311,8 @@ that reads positions from a real PDF (`npm-export/tests`), and authored fixtures
 | 2 | Item 4, and the font test in item 2 | One is nearly done. The other decides how much font work is worth doing. |
 | 3 | Item 1, floating tables first | Lowest scores, and a clear specification to follow |
 | 4 | Item 3, and the rest of item 2 if the test supports it | Next largest causes |
-| 5 | Items 5 and 6 | Small gaps and the zero scores |
-| Alongside | Items 7 to 9 | A separate engine, so no conflict |
+| 5 | Item 5, and the blocks that stop a conversion in item 6 | Small gaps and the zero scores |
+| Alongside | Hostile input in item 6, and items 7 to 9 | Mostly a separate engine, so little conflict |
 
 The WASM download is about 10 KB under its size limit (6,195,558 of 6,205,440 bytes in the prototype
 build). Put layout logic in the TypeScript layer where possible.
@@ -296,5 +327,6 @@ build). Put layout logic in the TypeScript layer where possible.
   with a different Chromium.
 - **First differences are assigned by a script.** It gives the same row for both Word versions in 82% of
   documents, and most of the others involve the Mac-only offset or fonts missing on one platform.
+- **The slow-comparison causes come from a few stack samples per pair**, not a full profile.
 - **Leaders' scores are published results.** We did not rerun those tools, and their font setup may differ
   from ours.
