@@ -11,8 +11,9 @@ would close the gap. The evidence comes from
 
 - **DOCX to PDF is our weak track.** We score 58.8 mean and 55.4 median. The two leaders average 79.0.
   Redlining is strong: 71.4 mean and 81.2 median, where Word's own compare scores 85.1.
-- **The published PDF score still describes `main`.** It was measured on 17.1.0. On 141 documents
-  rendered with both versions, `main` places every word identically in 140.
+- **The published PDF score is a 17.1.0 baseline that matches `main` on word positions.** On 141 documents
+  rendered with both versions, `main` places every word identically in 140. Appearance can differ, because
+  17.3.0 changed revision colours and table change bars.
 - **Position decides the score.** Where at least 95% of words sit within 3pt of Word's, we average 81.
   Where fewer than half do, we average 49, and that is 58% of the sample.
 - **Three causes make up 69% of the gap to the leaders:** fonts we have no matching face for, blocks that
@@ -34,7 +35,7 @@ Every change must pass all five checks. One that fails is dropped, however many 
 2. **It has a source.** That is the ECMA-376 or MS-OE376 text, or Word's behaviour on fixtures we
    author ourselves.
 3. **It holds in Word for Mac and Word for Windows.** Where they disagree, we chase neither.
-4. **It helps documents nobody tuned on.** The gain must also appear in the held-out set (see
+4. **It helps documents nobody tuned on.** The gain must also appear in the check set (see
    [Measuring progress](#measuring-progress)).
 5. **It has control cases.** Fixtures beside each reproducer show that nearby markup does not change.
 
@@ -283,10 +284,14 @@ speed and identical output, so add a synthetic case of each shape there.
 
 **Held-out documents.** 591 of the 1000 documents were never rendered for this diagnosis, only scanned
 for constructs. Of these, 97 share a source with a rendered one, so the held-out set is the other 494.
-Nobody opens one to debug it. A change that helps the working set but not the held-out set is overfitted
-and is reverted.
+Nobody opens one to debug it. Split it in two at random, by source:
 
-**Every pull request reports** the table below for both sets and both Word versions, and lists every
+- **Check set.** Scored on every pull request. A change that helps the working set but not this one is
+  overfitted and is reverted.
+- **Final set.** Scored only at the end of each step below, and never used to accept or revert a single
+  change. Repeated decisions tune work to any set they use, so this one shows whether that has happened.
+
+**Every pull request reports** the table below for the working and check sets, on both Word versions, and lists every
 document that got worse. A drop of more than 2 points in any document needs an explanation.
 
 | Working sample, against Word for Mac | Now | First target | Second target |
@@ -307,7 +312,7 @@ that reads positions from a real PDF (`npm-export/tests`), and authored fixtures
 
 | Step | What | Why here |
 |---|---|---|
-| 1 | Position check and held-out set | Everything after it is judged by it |
+| 1 | Position check, check set and final set | Everything after it is judged by it |
 | 2 | Item 4, and the font test in item 2 | One is nearly done. The other decides how much font work is worth doing. |
 | 3 | Item 1, floating tables first | Lowest scores, and a clear specification to follow |
 | 4 | Item 3, and the rest of item 2 if the test supports it | Next largest causes |
@@ -320,7 +325,7 @@ build). Put layout logic in the TypeScript layer where possible.
 ## Limits of this evidence
 
 - **We have no official score for `main` or the prototype.** Causes were measured on `main`, and scores
-  are the published 17.1.0 ones. That is sound for PDF, where positions are the same. For redlines, 192 of
+  are the published 17.1.0 ones. That is sound for PDF positions, but not for colour. For redlines, 192 of
   1000 outputs differ between the versions.
 - **The position check is our diagnostic**, not the benchmark's scorer.
 - **The environment differs from the benchmark's.** We used the same three font families, but on Linux
