@@ -3018,6 +3018,7 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
         element: element as HTMLElement, bottom,
       }))
         .filter(({ element, bottom }) => bottom > boundary + 1 && !isPreservedExactLineInk(element, content)
+          && !element.closest("[data-docx-table-in-margin]")
           && !findOversizedExactRow(element))
         .sort((left, right) => right.bottom - left.bottom);
       // Collapsed trailing margins contribute to scrollHeight even though no

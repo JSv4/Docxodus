@@ -621,6 +621,16 @@ The print snapshot still verifies every visible fragment, so shrinking a box aft
 cannot silently hide another paragraph. This does not change the existing exact-row text-layer
 preservation below.
 
+### Floating tables
+
+The converter states a floating table's place on its wrapper: an anchor per axis (`data-docx-table-h-anchor`,
+`data-docx-table-v-anchor`) with an alignment or an offset in points, and the distance to keep above it. The paginator
+sets the horizontal place with margins when it measures a section. For the vertical place, `flowToPages` rewrites the
+order of its blocks when it reaches the table: text that fits above goes in front of it, a blank fills what is left, and
+a page whose text is already in the table's place starts over with its tables first. The table stays an ordinary block, so
+it splits at the page's end as any other does. The rules are in
+[ooxml_corner_cases.md](../ooxml_corner_cases.md#floating-tables-the-table-stands-at-its-place-and-the-text-goes-around-it).
+
 ### Fixed tables beyond the paper (issue #1563)
 
 Positive DXA widths in fixed or inferred-fixed tables retain their authored geometry. Centered
