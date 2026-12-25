@@ -1126,7 +1126,8 @@ public class MarkdownAnchorTargetDto
 /// boundary. Every field is optional on the wire: an omitted field uses the
 /// .NET default. Enum-valued settings are integer-coded to match the TypeScript
 /// enum positions in <c>npm/src/types.ts</c> (RevisionGranularity 0=Fine,
-/// 1=WmlComparerCompatible; FormatComparison 0=ModeledOnly, 1=Full).
+/// 1=WmlComparerCompatible; FormatComparison 0=ModeledOnly, 1=Full;
+/// UntrackedFormattingSource 0=Original, 1=Revised).
 /// </summary>
 public class DocxDiffSettingsDto
 {
@@ -1142,6 +1143,7 @@ public class DocxDiffSettingsDto
     public int? MinimumAnchorWordCount { get; set; }
     public int? RevisionGranularity { get; set; }
     public int? FormatComparison { get; set; }
+    public int? UntrackedFormattingSource { get; set; }
 }
 
 /// <summary>

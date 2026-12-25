@@ -59,5 +59,6 @@ test('a heading kept with a paragraph that cites several notes stays on that par
   const mechanics = pages.findIndex(text => text.includes('Mechanics of Conversion'));
   expect(mechanics).toBe(23);
   expect(pages[mechanics]).toContain('Notice of Conversion');
-  expect(pages[mechanics + 1]).toContain('pay all declared but unpaid dividends');
+  // With Word's justified lines the kept paragraph ends on its heading's page; the pair above splits.
+  expect(pages[mechanics]).toContain('pay all declared but unpaid dividends');
 });

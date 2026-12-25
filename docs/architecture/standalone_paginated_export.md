@@ -1127,6 +1127,26 @@ discards them from selection, warns (or fails in strict mode), and tries the nex
 face or substitute. Caller cancellation, the render deadline and cleanup abort
 the same host resolver signal across all attempts.
 
+#### What a substitute keeps
+
+The table (`npm/src/font-contract.ts`) lists each declared family's substitutes in order of
+preference, and the resolver takes the first one it has. Word spaces lines by the font's own line box
+(`hhea` ascender, descender and line gap), and a free substitute often has another one, also when its
+letter widths match: Caladea's is 1.150 em, Cambria's 1.172 em. Where they differ, an entry states the
+declared family's `lineMetrics`, and `font-runtime.ts` writes them into the substitute's `@font-face`
+rule as `ascent-override`, `descent-override` and `line-gap-override`. Everything that measures the
+face afterwards, in the page or on a canvas, then sees the declared font's line.
+
+A substitute with other letter widths can also carry a `widthScale`, written as `size-adjust`. It is
+the ratio of the two families' widths over lines of English text. That gives a paragraph about the
+right number of lines, but it cannot make each line break in the same place, so such a pair stays
+`metricCompatible: false` and warns. `size-adjust` scales the overrides too, so they are divided by it.
+
+One face can stand in for several families in a document, each with its own line box, so the rules are
+written per face and adjustment, and the face's bytes are repeated in the HTML for each. A PDF embeds
+the face once. A generic fallback, which happens when no substitute is configured, keeps the metrics of
+whatever font the browser picks.
+
 #### Fonts embedded in the document
 
 A DOCX can carry its own faces: `w:fontTable` links a family's `w:embedRegular`, `w:embedBold`,
@@ -1690,12 +1710,14 @@ Hard breaks, tabs, bidi, pictures and columns retain their existing layout; mixe
 HTML-painted line choices described below. Eligibility
 is paragraph-local: neighboring rich text, tables, lists, links or different line-spacing rules
 do not change an otherwise eligible paragraph's fitting, kerning or paint policy. Exact paragraphs
-retain HTML paint; automatic paragraphs retain the vector painter. Notes, comments, textboxes
-and frames remain excluded, and table/list contents keep HTML paint, while ordinary running-story paragraphs still
+retain HTML paint; automatic paragraphs retain the vector painter. Comments, textboxes
+and frames remain excluded, and table/list/note contents keep HTML paint, while ordinary running-story paragraphs still
 qualify. The vector keeps the positioned paint phase of baseline-adjusted HTML runs, preserving
 PDF text order around tables and other unprepared content. Graphics, wrapping frames and unsupported
-picture flow retain the document-level guard
-because they can change the available line intervals of neighboring paragraphs.
+picture flow anywhere in the document keep the vector painter off, because they can change the
+available line intervals of neighboring paragraphs. Justified paragraphs still get Word's line
+choices there: all their lines but the last fill the band, so a paragraph whose lines are narrower
+stands beside a float and is left alone.
 `TestFiles/ExactJustificationFlow/word-observations.json` pins the native legacy/modern boundary.
 
 Auto-spacing retains the resolved font height's precision through the spacing multiple. The
@@ -1719,10 +1741,20 @@ When Word condenses a line, that line's text segments are wrapped in
 `[data-docx-condensed-line]` spans whose negative `word-spacing` removes exactly the overflow the
 browser measures for the line unwrapped (plus 1/16 px); the browser still justifies it, so glyphs,
 run elements and source text are untouched. The change commits only if every resulting line
-matches Word's inventory, and is otherwise undone. Inline fields, comment anchors, tabs, pictures,
-breaks, character scaling, letter or word spacing, raised text, columns and graphics retain the
-existing flow; left-aligned text and compatibility modes below 15 without `w:wpJustification`
-never condense.
+matches Word's inventory, and is otherwise undone.
+
+Tracked changes, comment anchors, note references, raised text, letter spacing and capitals inside
+the paragraph only change the advance of their own words, and an inline element's margins, borders and
+padding count with the word they touch. Text before the last tab or inline box at
+the paragraph's start (a typed number, for example) only narrows the first line, unless it holds a
+space, which justification would stretch too. A word with a hyphen or a dash is split where the
+browser can break it, found by laying the paragraphs out once without any width. Paragraphs in
+several columns take the width of one column, and footnote paragraphs go through the same step on
+every measured and final copy of their note, so all copies have the same lines.
+
+Page and style-reference fields, tabs, pictures and breaks after the first word, character scaling,
+word spacing, right-to-left and East Asian text retain the existing flow; left-aligned text and
+compatibility modes below 15 without `w:wpJustification` never condense.
 
 The converter retains resolved `w:w` percentages as `--docx-character-scale`, including an explicit
 100% reset of inherited formatting. For plain automatically spaced body paragraphs, resolved fixed-width cells and running

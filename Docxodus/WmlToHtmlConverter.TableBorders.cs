@@ -58,7 +58,7 @@ public static partial class WmlToHtmlConverter
         table.RemoveAnnotations<ExactTableBorders>();
         var rows = WordprocessingMLUtil.TableRows(table).ToList();
         var widths = table.Element(W.tblGrid)?.Elements(W.gridCol).Select(c => WordprocessingMLUtil.AttributeToTwips(c.Attribute(W._w)) ?? 0).ToList();
-        if (!IsFixedLayoutTable(table) || widths == null || widths.Count == 0 || widths.Any(w => w <= 0)
+        if (TableCellSpacing.Of(table) > 0 || !IsFixedLayoutTable(table) || widths == null || widths.Count == 0 || widths.Any(w => w <= 0)
             || rows.Count == 0) return false;
         var grids = rows.Select(TableGridModel.RowGrid).ToList();
         foreach (var cell in grids.SelectMany(r => r)) cell.Cell.RemoveAnnotations<ExactTableCellBorders>();

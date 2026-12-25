@@ -73,6 +73,7 @@ export type {
   FontResolverOutcome,
   FontResolverRequest,
   FontResolverResponse,
+  FontLineMetrics,
   FontSubstitutionEntry,
 } from "./font-contract.js";
 
