@@ -345,6 +345,20 @@ redline = docx_diff_compare(left, right, DocxDiffSettings(minimum_anchor_word_co
 
 Leave it at the default, 0, for other documents.
 
+**Fonts and sizes that come from the theme or the document defaults.** A redline cannot track a change
+to the document defaults, the theme or a table style's borders. By default it keeps the original's, so
+rejecting everything gives back the original exactly, and such a change may not show after accepting.
+To make the redline and its accepted view look like the revised document, take them from it instead:
+
+```python
+from docx_scalpel import DocxDiffFormattingSource, DocxDiffSettings, docx_diff_compare
+
+settings = DocxDiffSettings(untracked_formatting_source=DocxDiffFormattingSource.REVISED)
+redline = docx_diff_compare(left, right, settings)
+```
+
+Rejecting then restores the original's text and tracked formatting, but not those three.
+
 For an open session, `session.get_semantic_changes()` compares the exact opening package with the
 current logical checkpoint. It requires the default
 `DocxSessionSettings(capture_initial_projection=True)`. The schema and package-suppression rules are

@@ -121,6 +121,18 @@ public class RedlineCliTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [Theory]
+    [InlineData("Georgia", "--revised-formatting")]
+    [InlineData("Arial")]
+    public async Task RevisedFormatting_TakesTheModifiedDocumentsTheme(string themeFont, params string[] flags)
+    {
+        var (original, modified) = DocxDiffUntrackedFormattingTests.Pair("theme fonts");
+
+        var run = await Redline(original.DocumentByteArray, modified.DocumentByteArray, flags);
+
+        Assert.Contains($"typeface=\"{themeFont}\"", DocxDiffUntrackedFormattingTests.ThemeXml(run.Redline));
+    }
+
     [Fact]
     public async Task ByDefault_PendingChangesAreAccepted_AndStderrSaysSoForEachInput()
     {

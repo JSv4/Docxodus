@@ -20,7 +20,7 @@ export const table = (text: string) => '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="
   + '<w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>'
   + `${line(text)}</w:tc></w:tr></w:tbl>`;
 
-export function sectionMarkDocx(body: string, finalSection = CONTINUOUS, compat = 15): Uint8Array {
+export function sectionMarkDocx(body: string, finalSection = CONTINUOUS, compat = 15, settings = ''): Uint8Array {
   return storedZip(Object.entries({
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
       + ['document', 'styles', 'settings'].map(p => `<Override PartName="/word/${p}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${p === 'document' ? 'document.main' : p}+xml"/>`).join('') + '</Types>',
@@ -29,6 +29,6 @@ export function sectionMarkDocx(body: string, finalSection = CONTINUOUS, compat 
       + ['styles', 'settings'].map(p => `<Relationship Id="r${p}" Type="${R_NS}/${p}" Target="${p}.xml"/>`).join('') + '</Relationships>',
     'word/document.xml': `<w:document xmlns:w="${W_NS}"><w:body>${body}${finalSection}</w:body></w:document>`,
     'word/styles.xml': `<w:styles xmlns:w="${W_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif" w:cs="Liberation Serif"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
-    'word/settings.xml': `<w:settings xmlns:w="${W_NS}"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${compat}"/></w:compat></w:settings>`,
+    'word/settings.xml': `<w:settings xmlns:w="${W_NS}">${settings}<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${compat}"/></w:compat></w:settings>`,
   }).map(([name, value]) => ({ name, data: xml(value) })));
 }

@@ -1386,7 +1386,7 @@ namespace Docxodus
 
             MergeRevisionParagraphGroups(wordDoc, htmlConverterSettings);
             NormalizeFieldResults(wordDoc, htmlConverterSettings);
-            InsertAppropriateNonbreakingSpaces(wordDoc, htmlConverterSettings.RenderPagination == PaginationMode.Paginated);
+            InsertAppropriateNonbreakingSpaces(wordDoc, htmlConverterSettings);
             ReverseTableBordersForRtlTables(wordDoc);
             foreach (var part in wordDoc.ContentParts())
                 foreach (var table in part.GetXDocument().Descendants(W.tbl).Where(t => t.Descendants(W.tab).Any()))
@@ -1648,7 +1648,7 @@ namespace Docxodus
                 };
 
                 // Extract page dimensions
-                var dims = ExtractPageDimensions(sectPr);
+                var dims = PageDimensions.FromSectionProperties(sectPr, SettingsRoot(wordDoc));
                 sectionMeta.PageWidthPt = dims.PageWidthPt;
                 sectionMeta.PageHeightPt = dims.PageHeightPt;
                 sectionMeta.MarginTopPt = dims.MarginTopPt;
@@ -1783,54 +1783,6 @@ namespace Docxodus
             }
 
             return result;
-        }
-
-        /// <summary>
-        /// Extracts page dimensions from a sectPr element.
-        /// Returns default US Letter dimensions if sectPr is null.
-        /// </summary>
-        private static (double PageWidthPt, double PageHeightPt, double MarginTopPt, double MarginRightPt,
-            double MarginBottomPt, double MarginLeftPt, double ContentWidthPt, double ContentHeightPt,
-            double HeaderPt, double FooterPt) ExtractPageDimensions(XElement? sectPr)
-        {
-            // Default to US Letter: 8.5" x 11" (612pt x 792pt) with 1" margins (72pt)
-            double pageWidthPt = 612;
-            double pageHeightPt = 792;
-            double marginTopPt = 72;
-            double marginRightPt = 72;
-            double marginBottomPt = 72;
-            double marginLeftPt = 72;
-            double headerPt = 36; // 0.5 inch
-            double footerPt = 36;
-
-            if (sectPr != null)
-            {
-                // Parse page size (w:pgSz) - values are in twips (1/20 of a point)
-                var pgSz = sectPr.Element(W.pgSz);
-                if (pgSz != null)
-                {
-                    pageWidthPt = PagePoints(pgSz, W._w) ?? pageWidthPt;
-                    pageHeightPt = PagePoints(pgSz, W.h) ?? pageHeightPt;
-                }
-
-                // Page margins accept twips or universal units (ECMA-376 §17.6.11).
-                var pgMar = sectPr.Element(W.pgMar);
-                if (pgMar != null)
-                {
-                    marginTopPt = MarginPoints(pgMar, W.top, marginTopPt);
-                    marginRightPt = MarginPoints(pgMar, W.right, marginRightPt);
-                    marginBottomPt = MarginPoints(pgMar, W.bottom, marginBottomPt);
-                    marginLeftPt = MarginPoints(pgMar, W.left, marginLeftPt);
-                    headerPt = MarginPoints(pgMar, W.header, headerPt);
-                    footerPt = MarginPoints(pgMar, W.footer, footerPt);
-                }
-            }
-
-            double contentWidthPt = pageWidthPt - marginLeftPt - marginRightPt;
-            double contentHeightPt = pageHeightPt - marginTopPt - marginBottomPt;
-
-            return (pageWidthPt, pageHeightPt, marginTopPt, marginRightPt, marginBottomPt, marginLeftPt,
-                contentWidthPt, contentHeightPt, headerPt, footerPt);
         }
 
         private static double MarginPoints(XElement margins, XName name, double fallback)
@@ -2223,24 +2175,23 @@ namespace Docxodus
                     string classNameToUse;
                     var firstOne = grp.First();
                     var styles = firstOne.Styles;
-                    if (styles.ContainsKey("PtStyleName"))
+                    if (styles.TryGetValue("PtStyleName", out var styleName))
                     {
-                        classNameToUse = htmlConverterSettings.CssClassPrefix + styles["PtStyleName"];
-                        if (usedCssClassNames.Contains(classNameToUse))
-                        {
-                            classNameToUse = htmlConverterSettings.CssClassPrefix +
-                                styles["PtStyleName"] + "-" +
-                                classCounter.ToString().Substring(1);
-                            classCounter++;
-                        }
+                        // A style id may be any string. As written, a space makes two classes of it and other
+                        // punctuation a selector the browser rejects, with every declaration of the rule.
+                        // Letters outside the basic plane are two surrogates, which CSS allows.
+                        styleName = Regex.Replace(styleName, @"[^\w\-\ud800-\udfff]", "_");
+                        classNameToUse = htmlConverterSettings.CssClassPrefix + styleName;
+                        while (!usedCssClassNames.Add(classNameToUse))
+                            classNameToUse = htmlConverterSettings.CssClassPrefix + styleName + "-" +
+                                classCounter++.ToString().Substring(1);
                     }
                     else
                     {
-                        classNameToUse = htmlConverterSettings.CssClassPrefix +
-                            classCounter.ToString().Substring(1);
-                        classCounter++;
+                        do
+                            classNameToUse = htmlConverterSettings.CssClassPrefix + classCounter++.ToString().Substring(1);
+                        while (!usedCssClassNames.Add(classNameToUse));
                     }
-                    usedCssClassNames.Add(classNameToUse);
                     sb.Append(firstOne.Element.Name.LocalName + "." + classNameToUse + " {" + LineEndings.Lf);
                     foreach (var st in firstOne.Styles.Where(s => s.Key != "PtStyleName"))
                     {
@@ -2408,6 +2359,16 @@ namespace Docxodus
                     ?.IndexOf((string?)revision.Attribute(W.author)) is { } i)
                 AddClass(html, $"{settings.RevisionCssClassPrefix ?? "rev-"}author-{i}");
         }
+
+        /// <summary>
+        /// Whether <paramref name="run"/> prints in its revision's colour (Word presentation). Word replaces
+        /// the text's own colour with the author's, or a move's green, so the run writes no colour and takes
+        /// that of the innermost <c>ins</c> or <c>del</c> around it.
+        /// </summary>
+        private static bool TakesRevisionColor(WmlToHtmlConverterSettings settings, XElement run) =>
+            settings.RevisionPresentation == RevisionPresentation.Word && settings.ShowTextRevisionMarkup &&
+            run.Ancestors().TakeWhile(e => e.Name != W.p)
+                .Any(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo);
 
         /// <summary>Add <paramref name="className"/> to <paramref name="element"/>'s class list.</summary>
         private static void AddClass(XElement element, string className)
@@ -3236,7 +3197,7 @@ namespace Docxodus
                          body.Elements(W.p).LastOrDefault()?.Element(W.pPr)?.Element(W.sectPr);
 
             // Extract page dimensions
-            var dims = ExtractPageDimensions(sectPr);
+            var dims = PageDimensions.FromSectionProperties(sectPr, SettingsRoot(wordDoc));
 
             var sb = new StringBuilder();
             sb.AppendLf();
@@ -3275,7 +3236,7 @@ namespace Docxodus
             WmlToHtmlConverterSettings settings)
         {
             var sectionDimensions = CollectSectionData(body)
-                .Select(section => ExtractPageDimensions(section.sectPr))
+                .Select(section => PageDimensions.FromSectionProperties(section.sectPr))
                 .ToList();
             var prefix = settings.PaginationCssClassPrefix ?? "page-";
             var sb = new StringBuilder();
@@ -3313,7 +3274,7 @@ namespace Docxodus
             // Match pagination's main-story traversal: it recognizes section breaks inside
             // tables but intentionally excludes floating text-box stories.
             var sectionDimensions = CollectSectionData(body)
-                .Select(section => ExtractPageDimensions(section.sectPr))
+                .Select(section => PageDimensions.FromSectionProperties(section.sectPr))
                 .ToList();
             var first = sectionDimensions[0];
             return sectionDimensions.Skip(1).All(section =>
@@ -6756,8 +6717,18 @@ namespace Docxodus
                 rows.Select(Internal.TableGridModel.GridBefore).DefaultIfEmpty(0).Min(),
                 rows.Select(row => Internal.TableGridModel.RowGrid(row).LastOrDefault().End).DefaultIfEmpty(0).Max()));
             var style = new Dictionary<string, string>();
-            style.AddIfMissing("border-collapse", "collapse");
             style.AddIfMissing("border", "none");
+            var cellSpacing = Internal.TableCellSpacing.Of(element);
+            if (cellSpacing > 0)
+            {
+                // CSS spacing is the whole space between two cells, and as in Word the table's edge gets it too.
+                style["border-collapse"] = "separate";
+                style["border-spacing"] = Internal.TableCellSpacing.Between(cellSpacing).Pixels + "px";
+                foreach (var side in new[] { W.top, W.right, W.bottom, W.left })
+                    GenerateBorderStyle(element.Element(W.tblPr)?.Element(W.tblBorders), side, style, BorderType.Cell);
+            }
+            else
+                style["border-collapse"] = "collapse";
 
             // Check if the table is explicitly borderless (all borders nil/none or missing)
             var isBorderless = IsTableBorderless(element);
@@ -7111,10 +7082,19 @@ namespace Docxodus
             if (used <= 0)
                 return null;
 
+            // Between spaced cells a grid column's width holds half of each space next to it, and at the table's edge all
+            // of that space and the frame. A CSS column holds only its cells.
+            var spacing = Internal.TableCellSpacing.Between(Internal.TableCellSpacing.Of(tableElement)).Pixels * 7.5m;
+            decimal Edge(XName side) => spacing <= 0 ? 0m : spacing + 20m * (
+                tableElement.Elements(W.tblPr).Elements(W.tblBorders).Elements(side).FirstOrDefault() is { } frame
+                && (string?)frame.Attribute(W.val) is { } type and not ("nil" or "none")
+                    ? ParagraphBorderLayoutWidthInPoints(type, WordprocessingMLUtil.BorderSize(frame)) : 0m);
+            var leading = Edge(W.left);
+            var trailing = Edge(W.right);
             return new XElement(Xhtml.colgroup,
-                cols.Skip(grid.LeadingColumns).Take(used).Select(w => new XElement(Xhtml.col,
-                    new XAttribute("style", string.Format(
-                        NumberFormatInfo.InvariantInfo, "width: {0}pt;", w!.Value / 20m)))));
+                cols.Skip(grid.LeadingColumns).Take(used).Select((w, i) => new XElement(Xhtml.col,
+                    new XAttribute("style", string.Format(NumberFormatInfo.InvariantInfo, "width: {0:0.####}pt;",
+                        Math.Max(1m, w!.Value - 2 * spacing - (i == 0 ? leading : 0m) - (i == used - 1 ? trailing : 0m)) / 20m)))));
         }
 
         /// <summary>
@@ -7217,9 +7197,12 @@ namespace Docxodus
                 if (gridSpan != null)
                     colSpan = new XAttribute("colspan", (int) gridSpan);
             }
+            // What whole pixels leave out of the space between the rows goes inside the cell, so the rows keep their distance.
+            var spacingRest = element.Ancestors(W.tbl).FirstOrDefault() is { } spacedTable
+                ? Internal.TableCellSpacing.Between(Internal.TableCellSpacing.Of(spacedTable)).RestInPoints : 0m;
             foreach (var side in new[] { W.top, W.right, W.bottom, W.left })
                 style["padding-" + side.LocalName] = string.Format(NumberFormatInfo.InvariantInfo, "{0:0.####}pt",
-                    CellMarginTwips(element, side) / 20m);
+                    CellMarginTwips(element, side) / 20m + (side == W.bottom ? spacingRest : 0m));
 
             var cell = new XElement(Xhtml.td,
                 rowSpan,
@@ -7668,14 +7651,16 @@ namespace Docxodus
 
         private static object CreateSectionDivs(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings, XElement element)
         {
-            // A registry needs the source section identity even when adjacent properties match.
+            // A registry needs the source section identity even when adjacent properties match, and so do page
+            // borders that are not the same on a section's first page.
             // Plain flow output can still combine sections with identical formatting.
             var groupedIntoDivs = element
                 .Elements()
                 .GroupAdjacent(e => {
                     var section = e.Annotation<SectionAnnotation>()?.SectionElement;
-                    return settings.RenderHeadersAndFooters && settings.RenderHeaderFooterRegistry
-                        && settings.RenderPagination != PaginationMode.Paginated
+                    return (settings.RenderPagination == PaginationMode.Paginated
+                            ? (string?)section?.Element(W.pgBorders)?.Attribute(W.display) is "firstPage" or "notFirstPage"
+                            : settings.RenderHeadersAndFooters && settings.RenderHeaderFooterRegistry)
                         ? (object?)section ?? ""
                         : section?.ToXmlString() ?? "";
                 });
@@ -7695,7 +7680,7 @@ namespace Docxodus
                             .Elements(W.bidi)
                             .FirstOrDefault(b => b.Attribute(W.val) == null || b.Attribute(W.val).ToBoolean() == true);
 
-                        dims = PageDimensions.FromSectionProperties(sectAnnotation.SectionElement);
+                        dims = PageDimensions.FromSectionProperties(sectAnnotation.SectionElement, SettingsRoot(wordDoc));
                     }
 
                     var div = new XElement(Xhtml.div,
@@ -7763,6 +7748,9 @@ namespace Docxodus
                         div.Add(new XAttribute("data-page-num-start", pgStart));
                     if ((string?)pgNumType?.Attribute(W.fmt) is { } pgFmt)
                         div.Add(new XAttribute("data-page-num-fmt", pgFmt));
+
+                    if (settings.RenderPagination == PaginationMode.Paginated)
+                        div.Add(PageBorderAttributes(wordDoc, sectAnnotation?.SectionElement!.Element(W.pgBorders)));
 
                     sectionIndex++;
                     return div;
@@ -8098,6 +8086,45 @@ namespace Docxodus
             if (IsOnOffPropertyEnabled(wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root?
                 .Element(W.compat)?.Element(W.wpJustification)))
                 yield return new XAttribute("data-docx-wordperfect-justification", "true");
+            if (IsOnOffPropertyEnabled(SettingsRoot(wordDoc)?.Element(W.mirrorMargins)))
+                yield return new XAttribute("data-docx-mirror-margins", "true");
+        }
+
+        private static XElement? SettingsRoot(WordprocessingDocument wordDoc) =>
+            wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root;
+
+        /// <summary>
+        /// A section's page borders (<c>w:pgBorders</c>) for the paginated view, which draws them on each page:
+        /// <c>data-page-borders</c> says what they are measured from, on which pages and in which layer they
+        /// stand and whether they go around the header and footer, and <c>data-page-border-{side}</c> gives a
+        /// side's distance and line width in points, its CSS line style and its colour. Word's art borders have
+        /// no line to draw.
+        /// </summary>
+        private static IEnumerable<XAttribute> PageBorderAttributes(WordprocessingDocument wordDoc, XElement? borders)
+        {
+            static string? Style(XElement side) => (string?)side.Attribute(W.val) is not { } type ? null
+                : type == "thick" ? "solid" : BorderStyleMap.TryGetValue(type, out var style) ? style.CssName : null;
+            var sides = borders?.Elements().Where(side => Style(side) != null).ToList();
+            if (sides == null || sides.Count == 0) yield break;
+            decimal Number(XElement side, XName name) =>
+                decimal.TryParse((string?)side.Attribute(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : 0m;
+            var compatibility = SettingsRoot(wordDoc);
+            yield return new XAttribute("data-page-borders", string.Join(" ", new[]
+            {
+                (string?)borders!.Attribute(W.offsetFrom) ?? "text",
+                (string?)borders.Attribute(W.display) ?? "allPages",
+                (string?)borders.Attribute(W.zOrder) ?? "front",
+                IsOnOffPropertyEnabled(compatibility?.Element(W.bordersDoNotSurroundHeader)) ? null : "header",
+                IsOnOffPropertyEnabled(compatibility?.Element(W.bordersDoNotSurroundFooter)) ? null : "footer",
+            }.Where(word => word != null)));
+            foreach (var side in sides)
+            {
+                var color = ResolveThemeColor(side, W.color, W.themeColor, W.themeTint, W.themeShade, GetThemeColorScheme(side));
+                yield return new XAttribute("data-page-border-" + side.Name.LocalName, string.Format(NumberFormatInfo.InvariantInfo,
+                    "{0:0.##} {1:0.###} {2} {3}", Number(side, W.space), Math.Min(96m, Math.Max(2m, Number(side, W.sz))) / 8m,
+                    Style(side),
+                    color is null or "auto" ? "black" : ConvertColor(color)));
+            }
         }
 
         private static int ReadCompatibilityMode(WordprocessingDocument wordDoc)
@@ -9116,6 +9143,8 @@ namespace Docxodus
 
             var style = DefineRunStyle(run, out var secondaryDecoration);
             ApplyFieldResultPresentation(run, style);
+            if (TakesRevisionColor(settings, run))
+                style.Remove("color");
             if (IsOrdinarySpaceRun(run))
             {
                 style["line-height"] = "0";
@@ -9549,7 +9578,7 @@ namespace Docxodus
                 style.Add("PtStyleName", styleName);
 
             // W.bdr
-            if (rPr.Element(W.bdr) != null && (string?) rPr.Elements(W.bdr).Attributes(W.val).FirstOrDefault() != "none")
+            if (rPr.Element(W.bdr) != null && (string?) rPr.Elements(W.bdr).Attributes(W.val).FirstOrDefault() is not ("none" or "nil"))
             {
                 style.AddIfMissing("border", "solid windowtext 1.0pt");
                 style.AddIfMissing("padding", "0");
@@ -10283,6 +10312,8 @@ namespace Docxodus
 
         private static void AdjustTableBorders(XElement tbl)
         {
+            // Cells with space between them share no border.
+            if (Internal.TableCellSpacing.Of(tbl) > 0) return;
             var ta = tbl
                 .Elements(W.tr)
                 .Select(r => r
@@ -11342,7 +11373,7 @@ namespace Docxodus
             return (int)Math.Max(0m, w / 96m * 1440m / multiplier + spacingWidth + tabLength * 1440m + checkboxWidth);
         }
 
-        private static void InsertAppropriateNonbreakingSpaces(WordprocessingDocument wordDoc, bool paginated)
+        private static void InsertAppropriateNonbreakingSpaces(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings)
         {
             var math = MathContext(wordDoc);
             foreach (var part in wordDoc.ContentParts())
@@ -11351,7 +11382,7 @@ namespace Docxodus
                 var root = pxd.Root;
                 if (root == null) return;
 
-                var newRoot = (XElement)InsertAppropriateNonbreakingSpacesTransform(root, paginated, math);
+                var newRoot = (XElement)InsertAppropriateNonbreakingSpacesTransform(root, settings, math);
                 root.ReplaceWith(newRoot);
                 part.PutXDocument();
             }
@@ -11363,7 +11394,7 @@ namespace Docxodus
         // Ordinary run whitespace stays unchanged: the intrinsic pre-wrap rule preserves its width
         // and its original breaking semantics. An otherwise empty paragraph still needs the literal
         // NBSP placeholder below so HTML produces a line box.
-        private static object InsertAppropriateNonbreakingSpacesTransform(XNode node, bool paginated, MathRenderingContext math)
+        private static object InsertAppropriateNonbreakingSpacesTransform(XNode node, WmlToHtmlConverterSettings settings, MathRenderingContext math)
         {
             XElement? element = node as XElement;
             if (element != null)
@@ -11403,7 +11434,11 @@ namespace Docxodus
                     // A floating (wp:anchor) drawing is not content either: it leaves the text flow, and
                     // the paginated view lifts it into the page box, so a paragraph holding nothing else
                     // lost its line. Word and LibreOffice keep the paragraph mark's line (issue #880).
-                    bool hasContent = ParagraphHasInFlowContent(element, math) || (paginated &&
+                    // Deleted text shown as Word prints it is content. Counted as empty, a wholly deleted
+                    // paragraph got the placeholder after its struck text, which can wrap to a new line.
+                    // The Docxodus presentation keeps that placeholder: the editor types into it.
+                    bool hasContent = ParagraphHasInFlowContent(element, settings, math) ||
+                        (settings.RenderPagination == PaginationMode.Paginated &&
                         element.Elements().Where(e => e.Name != W.pPr).SelectMany(e => InFlowDescendantsAndSelf(e))
                             .Any(e => e.Name == W.br && (string?)e.Attribute(W.type) == "page"
                                 && e.Ancestors(W.p).FirstOrDefault() == element));
@@ -11415,7 +11450,7 @@ namespace Docxodus
                             element.Attributes(),
                             new XAttribute(PtOpenXml.EmptyParagraph, true),
                             sectionMark ? new XAttribute(StructuralParagraphAttribute, SectionMarkParagraph) : null,
-                            element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, paginated, math)),
+                            element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, settings, math)),
                             sectionMark ? null : new XElement(W.r,
                                 element.Elements(W.pPr).Elements(W.rPr),
                                 new XElement(W.t, "\u00A0")));
@@ -11423,7 +11458,7 @@ namespace Docxodus
 
                 return new XElement(element.Name,
                     element.Attributes(),
-                    element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, paginated, math)));
+                    element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, settings, math)));
             }
             return node;
         }
@@ -11440,12 +11475,15 @@ namespace Docxodus
             && paragraph.ElementsBeforeSelf().LastOrDefault(e => !IsBlockBoundaryMarker(e)) is { } previous
             && previous.Name == W.p && Internal.BlockMetadataOps.SectionBreakIn(previous) == null;
 
-        private static bool ParagraphHasInFlowContent(XElement element, MathRenderingContext math) => element.Elements()
+        private static bool ParagraphHasInFlowContent(XElement element,
+            WmlToHtmlConverterSettings settings, MathRenderingContext math) => element.Elements()
             .Where(e => e.Name != W.pPr).SelectMany(child => InFlowDescendantsAndSelf(child))
             .Any(e => e.Name == W.dayLong || e.Name == W.dayShort || e.Name == W.drawing ||
                 e.Name == W.monthLong || e.Name == W.monthShort || e.Name == W.noBreakHyphen ||
                 e.Name == W._object || e.Name == W.pgNum || e.Name == W.ptab || e.Name == W.separator ||
-                e.Name == W.softHyphen || e.Name == W.sym || (e.Name == W.t && e.Value.Length != 0) ||
+                e.Name == W.softHyphen || e.Name == W.sym ||
+                ((e.Name == W.t || (e.Name == W.delText && settings.ShowDeletedRevisionContent &&
+                    settings.RevisionPresentation == RevisionPresentation.Word)) && e.Value.Length != 0) ||
                 e.Name == W.tab || e.Name == W.yearLong || e.Name == W.yearShort ||
                 ((e.Name == M.oMath || e.Name == M.oMathPara)
                     && !e.Ancestors().Any(a => a.Name == M.oMath || a.Name == M.oMathPara)
@@ -11492,6 +11530,7 @@ namespace Docxodus
         private class SectionAnnotation
         {
             public XElement? SectionElement;
+            public XElement? DocumentSettings;
         }
 
         /// <summary>
@@ -11534,7 +11573,7 @@ namespace Docxodus
             /// Creates PageDimensions from a w:sectPr element.
             /// Returns US Letter defaults (8.5"x11" with 1" margins) if sectPr is null.
             /// </summary>
-            public static PageDimensions FromSectionProperties(XElement? sectPr)
+            public static PageDimensions FromSectionProperties(XElement? sectPr, XElement? documentSettings = null)
             {
                 // Default to US Letter: 8.5" x 11" (612pt x 792pt) with 1" margins (72pt)
                 var dims = new PageDimensions
@@ -11570,6 +11609,24 @@ namespace Docxodus
                     dims.MarginLeftPt = MarginPoints(pgMar, W.left, dims.MarginLeftPt);
                     dims.HeaderPt = MarginPoints(pgMar, W.header, dims.HeaderPt);
                     dims.FooterPt = MarginPoints(pgMar, W.footer, dims.FooterPt);
+
+                    // The gutter widens the margin on the side the pages are bound at. Bound at the top, it
+                    // moves the header down too; facing pages are always bound at a side (ECMA-376 17.15.1.50).
+                    var gutter = MarginPoints(pgMar, W.gutter, 0);
+                    bool Setting(XName name) => IsOnOffPropertyEnabled(documentSettings?.Element(name));
+                    var atTop = Setting(W.gutterAtTop) && !Setting(W.mirrorMargins) && !Setting(W.bookFoldPrinting)
+                        && !Setting(W.bookFoldRevPrinting) && !Setting(W.printTwoOnOne);
+                    // One that leaves no room for the text is not counted.
+                    if (gutter <= 0 || gutter >= (atTop ? dims.ContentHeightPt : dims.ContentWidthPt)) return dims;
+                    if (atTop)
+                    {
+                        dims.MarginTopPt += gutter;
+                        dims.HeaderPt += gutter;
+                    }
+                    else if (IsOnOffPropertyEnabled(sectPr.Element(W.rtlGutter)))
+                        dims.MarginRightPt += gutter;
+                    else
+                        dims.MarginLeftPt += gutter;
                 }
 
                 return dims;
@@ -11608,7 +11665,9 @@ namespace Docxodus
             }
 
             var reverseDescendants = xd.Descendants().Reverse().ToList();
+            var documentSettings = SettingsRoot(wordDoc);
             var currentSection = InitializeSectionAnnotation(reverseDescendants);
+            currentSection.DocumentSettings = documentSettings;
 
             foreach (var d in reverseDescendants)
             {
@@ -11619,7 +11678,8 @@ namespace Docxodus
 
                     currentSection = new SectionAnnotation()
                     {
-                        SectionElement = d
+                        SectionElement = d,
+                        DocumentSettings = documentSettings
                     };
                 }
                 else
@@ -12124,8 +12184,8 @@ namespace Docxodus
             { "dashDotStroked", new BorderMappingInfo() { CssName = "solid", CssSize = 3.0m }},
             { "threeDEmboss", new BorderMappingInfo() { CssName = "ridge", CssSize = 6.0m }},
             { "threeDEngrave", new BorderMappingInfo() { CssName = "groove", CssSize = 6.0m }},
-            { "outset", new BorderMappingInfo() { CssName = "outset", CssSize = 4.5m }},
-            { "inset", new BorderMappingInfo() { CssName = "inset", CssSize = 4.5m }},
+            { "outset", new BorderMappingInfo() { CssName = "outset", CssSize = 1.0m }},
+            { "inset", new BorderMappingInfo() { CssName = "inset", CssSize = 1.0m }},
         };
 
         /// <summary>The CSS width, in points, painted for a border of type <paramref name="type"/>
@@ -12141,7 +12201,7 @@ namespace Docxodus
                 return sz <= 8 ? 8m : 11.25m;
             if (type.ToLower().Contains("dash"))
                 return sz <= 4 ? 1m : sz <= 12 ? 1.5m : 2m;
-            return type != "single" ? borderInfo.CssSize : borderWidthInPoints;
+            return type is "single" or "outset" or "inset" ? borderWidthInPoints : borderInfo.CssSize;
         }
 
         private const string ExactParagraphBorderAttribute = "data-docx-exact-border";
@@ -14418,8 +14478,8 @@ namespace Docxodus
             var extentEmu = (long?)anchor.Elements(WP.extent)
                 .Attributes(NoNamespace.cx).FirstOrDefault() ?? 0L;
 
-            var sectPr = anchor.Annotation<SectionAnnotation>()?.SectionElement;
-            var dims = PageDimensions.FromSectionProperties(sectPr);
+            var section = anchor.Annotation<SectionAnnotation>();
+            var dims = PageDimensions.FromSectionProperties(section?.SectionElement, section?.DocumentSettings);
             var referencePt = (string?)positionH?.Attribute(NoNamespace.relativeFrom) == "page"
                 ? dims.PageWidthPt
                 : dims.ContentWidthPt;
