@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Three kinds of large document no longer take far longer to convert or compare than their size explains. The output is the same as before.
+  - Fields nested in each other's codes: 200 levels convert in under a second instead of over 7, and 2,000 fields that are never closed in 2.4 seconds instead of over two minutes.
+  - Comparing a document whose paragraphs were nearly all rewritten: with 3,000 paragraphs, 7 seconds instead of 45. A long run of blank paragraphs removed from a document is also compared faster.
+  - Comparing a document that gains many headers and footers: the main document is written once, not once for each of them.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

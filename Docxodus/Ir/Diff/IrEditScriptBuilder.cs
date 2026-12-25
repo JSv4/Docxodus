@@ -1192,8 +1192,8 @@ internal static class IrEditScriptBuilder
         }
         int detectedRegionEnd = -1;
         // Entry indexes below these are already proven to decline (issue #931): a run that declined at its
-        // structure gate makes later starts in the same run decline too, and a mixed region of pairs alone
-        // never fuses from any start inside it. Skipping them keeps a long run linear instead of
+        // structure gate makes later starts in the same run decline too, and a mixed region can decline for a
+        // reason that holds from every start inside it. Skipping them keeps a long run linear instead of
         // re-segmenting it once per paragraph; the decisions, and so the ops, are unchanged.
         int runDeclinedUntil = -1;
         int mixedDeclinedUntil = -1;
@@ -1247,8 +1247,8 @@ internal static class IrEditScriptBuilder
                 {
                     fused = TryBuildStoryFinalMixedRegionOp(
                         alignmentEntries, entryIndex, fusionSettings, sourcesAfterLeft, leftIndex,
-                        out consumed, out trailingSectionOps, out int pairsOnlyRegionEnd);
-                    mixedDeclinedUntil = Math.Max(mixedDeclinedUntil, pairsOnlyRegionEnd);
+                        out consumed, out trailingSectionOps, out int declinedRegionEnd);
+                    mixedDeclinedUntil = Math.Max(mixedDeclinedUntil, declinedRegionEnd);
                 }
                 if (fused is not null && detectOnly)
                 {
@@ -1695,11 +1695,27 @@ internal static class IrEditScriptBuilder
     private static IrEditOp? TryBuildStoryFinalMixedRegionOp(
         IrNodeList<IrAlignedBlock> entries, int start, IrDiffSettings settings,
         Dictionary<int, List<int>> sourcesAfterLeft, Dictionary<IrBlock, int> leftIndex, out int consumed,
-        out List<IrEditOp>? trailingSectionOps, out int pairsOnlyRegionEnd)
+        out List<IrEditOp>? trailingSectionOps, out int declinedRegionEnd)
     {
         consumed = 0;
         trailingSectionOps = null;
-        pairsOnlyRegionEnd = -1;
+        // Where a declined region ends, when every later start inside it would decline for the same reason.
+        declinedRegionEnd = -1;
+
+        // MAXIMALITY: the stream owns whole regions, never fragments. If more one-sided gap matter
+        // directly precedes the start (an upstream non-streamable/table break) or the collection
+        // broke ON a one-sided entry (a mid-gap table or non-streamable paragraph), this run is a
+        // slice of a larger replace region — the replace-gap grammar arranges those as a whole.
+        // Section-break entries are transparent to this test on both sides (story-end metadata).
+        static bool IsOneSidedGapMatter(IrAlignedBlock e) =>
+            e.Kind is IrAlignmentKind.Inserted or IrAlignmentKind.Deleted &&
+            e.Left is not IrSectionBreak && e.Right is not IrSectionBreak;
+        int prev = start - 1;
+        while (prev >= 0 && !IsOneSidedGapMatter(entries[prev]) &&
+               entries[prev].Kind is IrAlignmentKind.Inserted or IrAlignmentKind.Deleted)
+            prev--;
+        if (prev >= 0 && IsOneSidedGapMatter(entries[prev]))
+            return null;
 
         var leftParas = new List<IrParagraph>();
         var rightParas = new List<IrParagraph>();
@@ -1765,14 +1781,15 @@ internal static class IrEditScriptBuilder
         }
         if (j <= start)
             return null;
-        if (leftParas.Count == 0 || rightParas.Count == 0)
-            return null;
-        // A region of word-matched pairs alone has no one-sided member: it is a pure run, which the checks
-        // below always refuse (no leading one-sided member at the story end, no deleted member inside it).
-        // Every later start up to j collects a sub-region of the same kind, so it declines too (issue #931).
-        if (pairs.Count == leftParas.Count && pairs.Count == rightParas.Count)
+        // Every start up to j collects to the same j, so three refusals hold for all of them: one side has no
+        // paragraph; the collection broke on one-sided gap matter (maximality, above); or it has word-matched
+        // pairs alone, a pure run, which the checks below always refuse (no leading one-sided member at the
+        // story end, no deleted member inside it) (issue #931).
+        if (leftParas.Count == 0 || rightParas.Count == 0 ||
+            (j < entries.Count && IsOneSidedGapMatter(entries[j])) ||
+            (pairs.Count == leftParas.Count && pairs.Count == rightParas.Count))
         {
-            pairsOnlyRegionEnd = j;
+            declinedRegionEnd = j;
             return null;
         }
         // A pair the aligner released as a rewrite (#1739) is not streamed into a region that still
@@ -1780,22 +1797,6 @@ internal static class IrEditScriptBuilder
         // new text, would restore the correspondence just rejected. Without a pair, the zero-pair
         // rules below still demand a shared content word.
         if (hasRewrite && pairs.Count > 0)
-            return null;
-        // MAXIMALITY: the stream owns whole regions, never fragments. If more one-sided gap matter
-        // directly precedes the start (an upstream non-streamable/table break) or the collection
-        // broke ON a one-sided entry (a mid-gap table or non-streamable paragraph), this run is a
-        // slice of a larger replace region — the replace-gap grammar arranges those as a whole.
-        // Section-break entries are transparent to this test on both sides (story-end metadata).
-        static bool IsOneSidedGapMatter(IrAlignedBlock e) =>
-            e.Kind is IrAlignmentKind.Inserted or IrAlignmentKind.Deleted &&
-            e.Left is not IrSectionBreak && e.Right is not IrSectionBreak;
-        int prev = start - 1;
-        while (prev >= 0 && !IsOneSidedGapMatter(entries[prev]) &&
-               entries[prev].Kind is IrAlignmentKind.Inserted or IrAlignmentKind.Deleted)
-            prev--;
-        if (prev >= 0 && IsOneSidedGapMatter(entries[prev]))
-            return null;
-        if (j < entries.Count && IsOneSidedGapMatter(entries[j]))
             return null;
         bool runEndsStory = OnlySectionBreakEntriesFrom(entries, j);
 
