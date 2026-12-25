@@ -516,6 +516,172 @@ public class DocxDiffGapArrangementTests
         return new WmlDocument("gap-arrangement-table.docx", stream.ToArray());
     }
 
+    // ---------------------------------------------------------------- a tail only one side has
+
+    [Theory]
+    // The story's last mark cannot be deleted or inserted, so the mark before the tail carries the revision.
+    [InlineData(new[] { "head" }, new[] { "head", "golf hotel" }, new[] { "INS", "-" })]
+    [InlineData(new[] { "head", "golf hotel" }, new[] { "head" }, new[] { "DEL", "-" })]
+    [InlineData(new[] { "head", "golf hotel", "", "india" }, new[] { "head" }, new[] { "DEL", "DEL", "DEL", "-" })]
+    [InlineData(new[] { "head", "" }, new[] { "head" }, new[] { "DEL", "-" })]
+    // An edited paragraph before the tail, too.
+    [InlineData(new[] { "Every harbor pilot logs tide charts before noon.", "golf hotel" },
+        new[] { "Every harbor pilot logs tide charts before dusk." }, new[] { "DEL", "-" })]
+    // A paragraph moved to or from the end is one of the two as well.
+    [InlineData(new[] { "head", "golf hotel india", "end" }, new[] { "head", "end", "golf hotel india" }, new[] { "-", "DEL", "INS", "-" })]
+    // Control: a tail followed by a shared paragraph keeps its own marks.
+    [InlineData(new[] { "head", "golf hotel", "end" }, new[] { "head", "end" }, new[] { "-", "DEL", "-" })]
+    [InlineData(new[] { "head", "end" }, new[] { "head", "golf hotel", "end" }, new[] { "-", "INS", "-" })]
+    public void OneSidedTail_LeavesTheStorysLastMarkUnrevised(string[] oldText, string[] newText, string[] marks)
+    {
+        var (left, right) = (Doc(oldText), Doc(newText));
+        var result = DocxDiff.Compare(left, right);
+
+        Assert.Equal(marks, BodyParas(result).Select(p => ParaMark(p) ?? "-"));
+        AssertRoundTrip(result, left, right);
+        foreach (var takesLast in new[] { true, false })
+        {
+            Assert.Equal(newText, MergedByMarks(result, "DEL", "del", takesLast).Select(p => p.Text));
+            Assert.Equal(oldText, MergedByMarks(result, "INS", "ins", takesLast).Select(p => p.Text));
+        }
+    }
+
+    [Theory]
+    [InlineData("center", "center", "right")]
+    [InlineData("center", "right", null)]
+    [InlineData(null, "right", "center")]
+    public void OneSidedTail_GivesBackBothSidesProperties_WhicheverParagraphAMergeKeeps(string? oldHead, string? newHead, string? tail)
+    {
+        var shorter = Doc(("shared head", oldHead), ("shared middle", oldHead));
+        var longer = Doc(("shared head", oldHead), ("shared middle", newHead), ("golf hotel", tail));
+        foreach (var (left, right) in new[] { (shorter, longer), (longer, shorter) })
+        {
+            var result = DocxDiff.Compare(left, right);
+            foreach (var takesLast in new[] { true, false })
+            {
+                Assert.Equal(Paragraphs(right), MergedByMarks(result, "DEL", "del", takesLast));
+                Assert.Equal(Paragraphs(left), MergedByMarks(result, "INS", "ins", takesLast));
+            }
+            Assert.Equal(Paragraphs(right), Paragraphs(RevisionProcessor.AcceptRevisions(result)));
+            Assert.Equal(Paragraphs(left), Paragraphs(RevisionProcessor.RejectRevisions(result)));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OneSidedTail_InEveryKindOfStory_ComesBackExactly_AllAtOnceAndOneByOne(bool appended)
+    {
+        var (shorter, longer) = (StoriesDoc("golf hotel"), StoriesDoc("golf hotel", "india juliett", ""));
+        var (left, right) = appended ? (shorter, longer) : (longer, shorter);
+        var redline = DocxCompare.Compare(left, right);
+
+        Assert.All(Stories(redline), story => Assert.Null(ParaMark(story.Elements(W + "p").Last())));
+        Assert.Equal(StoryTexts(right), StoryTexts(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Equal(StoryTexts(left), StoryTexts(RevisionProcessor.RejectRevisions(redline)));
+        foreach (bool accept in new[] { true, false })
+        {
+            using var session = new DocxSession(redline.DocumentByteArray);
+            while (session.ListRevisions() is { Count: > 0 } pending)
+                Assert.True((accept ? session.AcceptRevision(pending[0].Id) : session.RejectRevision(pending[0].Id)).Success);
+            Assert.Equal(StoryTexts(accept ? right : left), StoryTexts(new WmlDocument("resolved.docx", session.Save())));
+        }
+    }
+
+    [Theory]
+    // A bookmark that only the longer document has, before, around or after the tail.
+    [InlineData("", "<w:p><w:r><w:t>tail</w:t></w:r></w:p>" + Bookmark, "INS")]
+    [InlineData("", Bookmark + "<w:p><w:r><w:t>tail</w:t></w:r></w:p>", "INS")]
+    // Control: one both documents have between the paragraphs would move into the kept one.
+    [InlineData(Bookmark, Bookmark + "<w:p><w:r><w:t>tail</w:t></w:r></w:p>", null)]
+    public void OneSidedTail_WithABookmarkBesideIt_ComesBackExactly(string shorterEnd, string longerEnd, string? keptMark)
+    {
+        const string head = "<w:p><w:r><w:t>head</w:t></w:r></w:p>";
+        var (left, right) = (Ir.IrTestDocuments.FromBodyXml(head + shorterEnd), Ir.IrTestDocuments.FromBodyXml(head + longerEnd));
+        static IEnumerable<string> Blocks(WmlDocument doc)
+        {
+            using var stream = new MemoryStream(doc.DocumentByteArray);
+            using var document = WordprocessingDocument.Open(stream, false);
+            return document.MainDocumentPart!.GetXDocument().Root!.Element(W + "body")!.Elements()
+                .Select(e => e.Name.LocalName + " " + e.Value).ToList();
+        }
+        var redline = DocxDiff.Compare(left, right);
+
+        Assert.Equal(keptMark, ParaMark(BodyParas(redline)[0]));
+        Assert.Equal(Blocks(right), Blocks(RevisionProcessor.AcceptRevisions(redline)));
+        Assert.Equal(Blocks(left), Blocks(RevisionProcessor.RejectRevisions(redline)));
+    }
+
+    private const string Bookmark = "<w:bookmarkStart w:id=\"1\" w:name=\"Place\"/><w:bookmarkEnd w:id=\"1\"/>";
+
+    /// <summary>A document whose header, footnote, table cell and body each hold the paragraphs of <paramref name="texts"/>.</summary>
+    private static WmlDocument StoriesDoc(params string[] texts)
+    {
+        string paragraphs = string.Concat(texts.Select(text => $"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"));
+        using var stream = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.AddNewPart<StyleDefinitionsPart>().Styles = new DocumentFormat.OpenXml.Wordprocessing.Styles();
+            main.AddNewPart<DocumentSettingsPart>().Settings = new DocumentFormat.OpenXml.Wordprocessing.Settings();
+            var header = main.AddNewPart<HeaderPart>();
+            header.Header = new DocumentFormat.OpenXml.Wordprocessing.Header($"<w:hdr xmlns:w=\"{W}\">{paragraphs}</w:hdr>");
+            main.AddNewPart<FootnotesPart>().Footnotes = new DocumentFormat.OpenXml.Wordprocessing.Footnotes(
+                $"<w:footnotes xmlns:w=\"{W}\"><w:footnote w:id=\"2\">{paragraphs}</w:footnote></w:footnotes>");
+            main.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
+                $"<w:document xmlns:w=\"{W}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>" +
+                "<w:p><w:r><w:t>Opening line</w:t></w:r><w:r><w:footnoteReference w:id=\"2\"/></w:r></w:p>" +
+                "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>" +
+                $"<w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>{paragraphs}</w:tc></w:tr></w:tbl>{paragraphs}" +
+                $"<w:sectPr><w:headerReference w:type=\"default\" r:id=\"{main.GetIdOfPart(header)}\"/></w:sectPr></w:body></w:document>");
+        }
+        return new WmlDocument("gap-arrangement-stories.docx", stream.ToArray());
+    }
+
+    private static List<XElement> Stories(WmlDocument document)
+    {
+        using var stream = new MemoryStream(document.DocumentByteArray);
+        using var doc = WordprocessingDocument.Open(stream, false);
+        var main = doc.MainDocumentPart!;
+        return new OpenXmlPart[] { main, main.HeaderParts.Single(), main.FootnotesPart! }
+            .SelectMany(part => part.GetXDocument().Descendants())
+            .Where(e => (e.Name == W + "body" || e.Name == W + "tc" || e.Name == W + "hdr" || e.Name == W + "footnote") && e.Elements(W + "p").Any())
+            .ToList();
+    }
+
+    private static List<string> StoryTexts(WmlDocument document) => Stories(document)
+        .Select(story => story.Name.LocalName + ": " + string.Join(" | ", story.Elements(W + "p").Select(p => p.Value))).ToList();
+
+    private static List<(string Text, string? Jc)> Paragraphs(WmlDocument doc) => BodyParas(doc).Select(p => (p.Value,
+        (string?)p.Element(W + "pPr")?.Element(W + "jc")?.Attribute(W + "val"))).ToList();
+
+    /// <summary>
+    /// The paragraphs left when the text in <paramref name="gone"/> goes and every paragraph with that mark joins the
+    /// next one, as ECMA-376 17.13.5.15 defines it. The last mark of a story has no next one, so it stays. A merge
+    /// keeps the last paragraph's properties here (as Docxodus does) or the first's (as LibreOffice does).
+    /// </summary>
+    private static List<(string Text, string? Jc)> MergedByMarks(WmlDocument redline, string mark, string gone, bool takesLast)
+    {
+        var merged = new List<(string, string?)>();
+        string text = "";
+        XElement? first = null;
+        var paragraphs = BodyParas(redline);
+        foreach (var p in paragraphs)
+        {
+            first ??= p;
+            text += string.Concat(p.Descendants().Where(e => (e.Name == W + "t" || e.Name == W + "delText")
+                && !e.Ancestors(W + gone).Concat(e.Ancestors(W + (gone == "del" ? "moveFrom" : "moveTo"))).Any()).Select(e => e.Value));
+            if (ParaMark(p) == mark && p != paragraphs[^1])
+                continue;
+            var pPr = (takesLast ? p : first).Element(W + "pPr");
+            if (gone == "ins" && pPr?.Element(W + "pPrChange") is { } change)
+                pPr = change.Element(W + "pPr");
+            merged.Add((text, (string?)pPr?.Element(W + "jc")?.Attribute(W + "val")));
+            (text, first) = ("", null);
+        }
+        return merged;
+    }
+
     // ---------------------------------------------------------------- pPr / pPrChange discipline
 
     [Fact]

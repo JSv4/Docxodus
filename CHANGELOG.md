@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A redline no longer marks the last paragraph mark of the body, a table cell, a header, a footer or a note as deleted or inserted when only one document has the last paragraphs. That mark has no paragraph after it to join, so accepting the deletion or rejecting the insertion in another application, such as LibreOffice, left an extra empty paragraph. The mark in front of those paragraphs carries the change instead, as when they are typed or deleted with tracking on.
+  - In such a redline the last kept paragraph has the inserted or deleted mark, and the last paragraph records a formatting change when the two documents end with different paragraph formatting. Accepting and rejecting in Docxodus give the same documents as before.
+  - Endings that contain a table, comparisons with `PreserveInputRevisions`, and `DocxDiff.Consolidate` are unchanged.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

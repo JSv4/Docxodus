@@ -536,6 +536,7 @@ internal static partial class IrMarkupRenderer
                 // synthesizes a decimal multilevel definition on open — its compare oracle carries
                 // exactly that. Mirror the repair so numbered lists survive into the redline.
                 RepairDanglingNumberingReferences(main);
+                KeepStoriesLastMarks(main, state);
                 // Word always writes a settings part; a package without one makes LibreOffice fall
                 // back to its own default tab stop (≈709 twips) instead of Word's 720, drifting every
                 // tab-positioned run cumulatively. Backfill a minimal settings part with the 720-twip
@@ -630,6 +631,88 @@ internal static partial class IrMarkupRenderer
             return settings.NormalizeRevisionAuthors
                 ? NormalizeRevisionAuthors(rendered, settings.AuthorForRevisions)
                 : rendered;
+        }
+    }
+
+    /// <summary>The elements whose last paragraph has no paragraph after it to join.</summary>
+    private static readonly HashSet<XName> Stories = new()
+        { W.body, W.tc, W.hdr, W.ftr, W.footnote, W.endnote, W.txbxContent };
+
+    /// <summary>
+    /// Move the paragraph-mark revisions of a story's trailing paragraphs up by one paragraph when only one side has
+    /// those paragraphs. A deleted or inserted mark joins its paragraph with the one after it (ECMA-376 17.13.5.15,
+    /// 17.13.5.20), and a story's last mark has none after it: it cannot go, and a consumer that resolves the revision
+    /// leaves an empty paragraph. So the kept paragraph in front of them is marked, and the last paragraph keeps a live
+    /// mark with the properties each side's story ends with. Runs once list ids are final, as it copies properties.
+    /// </summary>
+    private static void KeepStoriesLastMarks(MainDocumentPart main, RenderState state)
+    {
+        // The inputs' own pending marks are theirs to place.
+        if (state.Settings.PreserveInputRevisions)
+            return;
+        foreach (var part in RevisionBearingParts(main).Where(p => p is not WordprocessingCommentsPart))
+        {
+            bool changed = false;
+            foreach (var story in part.GetXDocument().Descendants().Where(e => Stories.Contains(e.Name)).ToList())
+                changed |= KeepStorysLastMark(story, state);
+            if (changed)
+                part.PutXDocument();
+        }
+    }
+
+    private static bool KeepStorysLastMark(XElement story, RenderState state)
+    {
+        // Bookmark ends only one side has go with the paragraphs. One both sides keep between them stays where it is.
+        var blocks = story.Elements().Where(e => e.Name != W.sectPr &&
+            !((e.Name == W.ins || e.Name == W.del) && e.Elements().All(IsBlockLevelMarker))).ToList();
+        int end = blocks.FindLastIndex(e => !IsBlockLevelMarker(e));
+        if (end < 0 || MarkOf(blocks[end]) is not { } mark || (mark.Name != W.ins && mark.Name != W.del) ||
+            !state.IsOwnRevision(mark))
+            return false;
+        int k = end;
+        while (k >= 0 && MarkOf(blocks[k])?.Name == mark.Name)
+            k--;
+        if (k < 0 || blocks[k].Name != W.p || MarkOf(blocks[k]) is not null)
+            return false;
+
+        var (kept, last) = (blocks[k], blocks[end]);
+        var (keptPPr, lastPPr) = (kept.Element(W.pPr), last.Element(W.pPr)!);
+        if (keptPPr?.Element(W.sectPr) is not null || lastPPr.Element(W.sectPr) is not null)
+            return false;
+        bool deleted = mark.Name == W.del;
+        var (left, right) = deleted ? (Current(lastPPr), Current(keptPPr)) : (Original(keptPPr), Current(lastPPr));
+        bool differs = !IrHasher.CanonicalHash(PPrForCompare(left)).Equals(IrHasher.CanonicalHash(PPrForCompare(right)));
+        bool markDiffers = !IrHasher.CanonicalHash(MarkRPrForCompare(left)).Equals(IrHasher.CanonicalHash(MarkRPrForCompare(right)));
+        // Properties that may not be recorded could not be given back.
+        if (differs && !state.Settings.TrackParagraphFormatChanges || markDiffers && !state.Settings.TrackParagraphMarkFormatChanges)
+            return false;
+
+        if (markDiffers)
+            StampMarkRPrChange(right, left, state);
+        if (differs)
+            right.Add(new XElement(W.pPrChange, state.RevisionAttributes(), PPrForCompare(left)));
+        lastPPr.Remove();
+        if (right.HasElements)
+            last.AddFirst(right);
+        MarkParagraphMark(kept, deleted ? RevKind.Del : RevKind.Ins, state);
+        return true;
+
+        static XElement? MarkOf(XElement block) => block.Name != W.p ? null : block.Element(W.pPr)?.Element(W.rPr)?.Elements()
+            .FirstOrDefault(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo);
+
+        // The properties a paragraph has now, or had before the change it records.
+        static XElement Current(XElement? pPr) => Of(pPr, pPr?.Element(W.rPr));
+        static XElement Original(XElement? pPr) => Of(
+            pPr?.Element(W.pPrChange) is { } change ? change.Element(W.pPr) : pPr,
+            pPr?.Element(W.rPr)?.Element(W.rPrChange) is { } markChange ? markChange.Element(W.rPr) : pPr?.Element(W.rPr));
+        static XElement Of(XElement? properties, XElement? markProperties)
+        {
+            var pPr = PPrForCompare(properties);
+            pPr.Elements(W.numPr).Elements(W.numberingChange).Remove();
+            var rPr = MarkRPrForCompare(new XElement(W.pPr, markProperties));
+            if (rPr.HasElements)
+                pPr.Add(rPr);
+            return pPr;
         }
     }
 
@@ -12778,6 +12861,11 @@ internal static partial class IrMarkupRenderer
             new XAttribute(W.id, _nextId++),
             new XAttribute(W.date, Settings.DateTimeForRevisions),
         };
+
+        /// <summary>Whether <paramref name="revision"/> records this comparison, not a pending change of an input.</summary>
+        public bool IsOwnRevision(XElement revision) =>
+            (string?)revision.Attribute(W.author) == Settings.AuthorForRevisions &&
+            (string?)revision.Attribute(W.date) == Settings.DateTimeForRevisions;
 
         /// <summary>A fresh revision id (for move-range markers, which carry only an id, not the full triple).</summary>
         public int NextId() => _nextId++;
