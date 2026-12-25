@@ -689,11 +689,13 @@ internal static class IrCrossParagraphSegmenter
         int lc = 0, rc = 0;   // flat token cursors
         int ubL = 0, ubR = 0; // cursors into unpairedBounds per side
 
-        void EmitOneSided(int lTo, int rTo)
+        // An empty paragraph's boundary stands at the same position as the one before it, so boundaries are also
+        // held to the ordinal of the paired one they come before.
+        void EmitOneSided(int lTo, int rTo, int leftBefore = int.MaxValue, int rightBefore = int.MaxValue)
         {
             while (true)
             {
-                if (ubR < unpairedR.Count &&
+                if (ubR < unpairedR.Count && unpairedR[ubR] < rightBefore &&
                     offR[unpairedR[ubR] + 1] <= rc && offR[unpairedR[ubR] + 1] <= rTo)
                 {
                     merged.Add(new MergedItem(ItemKind.BoundaryIns, -1, unpairedR[ubR]));
@@ -711,7 +713,7 @@ internal static class IrCrossParagraphSegmenter
             }
             while (true)
             {
-                if (ubL < unpairedL.Count &&
+                if (ubL < unpairedL.Count && unpairedL[ubL] < leftBefore &&
                     offL[unpairedL[ubL] + 1] <= lc && offL[unpairedL[ubL] + 1] <= lTo)
                 {
                     merged.Add(new MergedItem(ItemKind.BoundaryDel, unpairedL[ubL], -1));
@@ -731,7 +733,8 @@ internal static class IrCrossParagraphSegmenter
 
         foreach (var a in chain)
         {
-            EmitOneSided(a.LeftPos, a.RightPos);
+            EmitOneSided(a.LeftPos, a.RightPos, a.IsBoundary ? a.BoundaryLeft : int.MaxValue,
+                a.IsBoundary ? a.BoundaryRight : int.MaxValue);
             if (a.IsBoundary)
             {
                 merged.Add(new MergedItem(ItemKind.BoundaryEqual, a.BoundaryLeft, a.BoundaryRight));
