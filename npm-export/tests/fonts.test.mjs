@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_EXPORT_RESOURCE_LIMITS } from "../dist/index.js";
+import { FONT_SUBSTITUTION_CONTRACT } from "docxodus/export-browser";
 import {
   createNodeFontResolver,
   discoverFontCatalog,
@@ -409,6 +410,59 @@ describe("verified Node font runtime", () => {
         && /ambiguous files for one family and face/.test(error.message)
         && error.cause === undefined,
     );
+  });
+
+  test("takes a family's first substitute that is present, and records the declared family", async () => {
+    const { directory } = await fontDirectory();
+    const bytes = await readFile(fixture);
+    await writeFile(join(directory, "face.woff2"), bytes);
+    const { faces: [face], ...catalog } = await discoverFontCatalog(
+      [directory], [attestation(digest(bytes))], DEFAULT_EXPORT_RESOURCE_LIMITS);
+    const resolve = (...families) => resolveCatalogRequests({
+      ...catalog,
+      faces: families.map((family, index) => ({ ...face, id: `f${index}`, family, familyKey: family.toLowerCase() })),
+    }, [request({ familyStack: ["Georgia"] }).requests[0]]).outcomes[0];
+
+    assert.deepEqual(
+      [["Caladea", "Gelasio"], ["Caladea"], ["Liberation Sans"]].map((families) => {
+        const { status, requestedFamily, resolvedFamily, metricCompatible } = resolve(...families);
+        return [status, requestedFamily, resolvedFamily, metricCompatible];
+      }),
+      [
+        ["substituted", "Georgia", "Gelasio", true],
+        ["substituted", "Georgia", "Caladea", false],
+        ["missing", "Georgia", undefined, undefined],
+      ],
+    );
+  });
+
+  test("prefers the document's own alternate family to an approximation, not to a face with the same widths", async () => {
+    const { directory } = await fontDirectory();
+    const bytes = await readFile(fixture);
+    await writeFile(join(directory, "face.woff2"), bytes);
+    const { faces: [face], ...catalog } = await discoverFontCatalog(
+      [directory], [attestation(digest(bytes))], DEFAULT_EXPORT_RESOURCE_LIMITS);
+    const resolve = (familyStack, ...families) => resolveCatalogRequests({
+      ...catalog,
+      faces: families.map((family, index) => ({ ...face, id: `f${index}`, family, familyKey: family.toLowerCase() })),
+    }, [request({ familyStack, familyKinds: familyStack.map(() => "named") }).requests[0]]).outcomes[0].resolvedFamily;
+
+    // Caladea only approximates Georgia. Gelasio has its widths, and Liberation Serif those of Times New Roman.
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea", "Times New Roman"), "Times New Roman");
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea", "Liberation Serif"), "Liberation Serif");
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea", "Gelasio", "Times New Roman"), "Gelasio");
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea"), "Caladea");
+    assert.equal(resolve(["Alder Plain", "Segoe UI"], "Carlito"), "Carlito");
+  });
+
+  test("lists each substitute once per family and never scales one without its line box", () => {
+    const pairs = FONT_SUBSTITUTION_CONTRACT.map(({ family, substitute }) => `${family}>${substitute}`);
+    assert.equal(new Set(pairs).size, pairs.length);
+    for (const { family, substitute, metricCompatible, lineMetrics, widthScale } of FONT_SUBSTITUTION_CONTRACT) {
+      if (widthScale === undefined) continue;
+      assert.ok(lineMetrics, `${family} > ${substitute} scales the substitute's own line height`);
+      assert.equal(metricCompatible, false, `${family} > ${substitute} has the family's widths already`);
+    }
   });
 
   test("applies the shared substitution contract and reports a missing family canonically", async () => {

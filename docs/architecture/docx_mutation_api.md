@@ -2124,6 +2124,12 @@ individual and bulk resolution:
 | `RejectRevision(id)` | The inverse: remove insertions, restore deletions (`w:delText` → `w:t`, marks stripped), keep a move at its source, restore a format change's stored old properties (preserving the children the `CT_*Base` inner schema excludes — mark revisions on a paragraph-mark `rPr`, header/footer references on `sectPr`, `rPr`/`sectPr` on `pPr`). |
 | `AcceptAllRevisions()` / `RejectAllRevisions()` | Resolve the complete live registry through the same selective resolver as one atomic undo step. The registry is rebuilt after every entry so resolving a property shell can expose older archived revisions safely. Any unsupported, malformed, or ambiguous entry rolls back the whole operation, except one that is ambiguous only to address (`duplicate_revision_id`, `incoherent_move_metadata`), which refuses selective resolution alone. |
 
+A paragraph's own format change (`w:pPrChange`, or the `w:rPrChange` of its mark) is an entry of its own and does not
+split the deletion or insertion it stands in: a deleted mark, a format change of the next paragraph and that paragraph's
+deleted text are two entries, and the deletion keeps its id when the format change is resolved. Accepting a deleted mark
+keeps the pending format change of the paragraph that goes on the joined paragraph, where both have the same current
+properties; `docs/ooxml_corner_cases.md`, "Accepting a deleted paragraph mark: pending format changes", has the rules.
+
 Mechanics live in `Docxodus/Internal/RevisionRegistry.cs` and `RevisionOps.cs`; the
 per-element semantics mirror `RevisionProcessor`'s transforms, applied to one atomic group in
 place. An unknown, already-resolved, or since-removed id fails with `RevisionNotFound`; unsafe

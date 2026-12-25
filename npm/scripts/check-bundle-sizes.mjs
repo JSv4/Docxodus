@@ -291,7 +291,18 @@ const budgetsKiB = {
   // Measured 180.479/180.478/159.387 KiB for embed/IIFE/editor.
   // A citation kept in place beside a replaced selection (#1958) adds 53/64/65 gzip bytes over that: 180.530/180.540/
   // 159.448 KiB. Round these three up to the next 0.1 KiB.
-  'embed.bundle.js': 180.6,
+  // Tall merged cells cut inside nested tables, and blocks without a position reported instead of refused, bring
+  // embed/iife/editor/pagination to 185114/185140/163546/58895 gzip bytes. Round the four exhausted gates up to
+  // the next 0.1 KiB.
+  // Drawing page borders adds 787/765/780/785 gzip bytes to embed/IIFE/editor/pagination,
+  // now 185921/185917/164302/59666. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  // Placing floating tables and the text around them adds 1555/1619/1600/1543 gzip bytes to embed/IIFE/editor/pagination,
+  // now 187476/187536/165902/61209. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  // Putting text on its tab stops from the browser's own text widths (tab-stops.ts) adds 3074/3034/3057/3019 gzip bytes to embed/IIFE/editor/pagination,
+  // now 190550/190570/168959/64228. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  // Laying text out around floating pictures, shapes and text boxes adds 4369/4413/4376/4249 gzip bytes to embed/IIFE/editor/pagination,
+  // now 194919/194983/173335/68477. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 190.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -339,7 +350,12 @@ const budgetsKiB = {
   // Caret and drag handle fixes (#1940, above).
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
-  'embed.iife.js': 180.6,
+  // Tall merged cells cut inside nested tables: see the embed budget.
+  // Page borders (above).
+  // Floating tables (above).
+  // Tab stops (above).
+  // Text around floating objects (above).
+  'embed.iife.js': 190.5,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -375,7 +391,12 @@ const budgetsKiB = {
   // Caret and drag handle fixes (#1940, above).
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
-  'editor.bundle.js': 159.5,
+  // Tall merged cells cut inside nested tables: see the embed budget.
+  // Page borders (above).
+  // Floating tables (above).
+  // Tab stops (above).
+  // Text around floating objects (above).
+  'editor.bundle.js': 169.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
@@ -391,7 +412,12 @@ const budgetsKiB = {
   // exhausted (by 2 bytes); round it to the next 0.1 KiB.
   // Scroll offsets after re-pagination (#1863): see the editor budget.
   // Opening in page view (#1868, above).
-  'pagination.bundle.js': 57.4,
+  // Tall merged cells cut inside nested tables: see the embed budget.
+  // Page borders (above).
+  // Floating tables (above).
+  // Tab stops (above).
+  // Text around floating objects (above).
+  'pagination.bundle.js': 67.0,
   'session.bundle.js': 9,
   'docxodus.worker.js': 6,
   'worker-proxy.bundle.js': 4,

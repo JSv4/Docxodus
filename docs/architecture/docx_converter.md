@@ -299,6 +299,39 @@ runs for running stories and final pages. Zero-distance `notBeside`, `none` and 
 their existing behavior. Running-story measurement includes physical page parity, independently
 of displayed page-number restarts.
 
+### Text around floating pictures, shapes and text boxes
+
+For a `wp:anchor` with a wrap element in the body's text, in a section with one column, paginated output keeps the
+object out of the text flow (the shared `data-docx-drawing-anchor` markup) and states the area it keeps free of text:
+
+- `data-docx-anchor-exclusion`: where text may stand (`bothSides`, `left`, `right`, `largest` or `topAndBottom`);
+- `data-docx-anchor-clearance`: the distances from text, in points: top, right, bottom, left;
+- `data-docx-anchor-contour`: the outline of a tight or through wrap, as fractions of the object's box.
+
+The paginator's `prepareFlow` then does the layout (`npm/src/wrapped-drawings.ts`), each time it measures blocks or makes
+a page. It first fixes every object's place on the page. The areas cut the column into horizontal bands, each with the
+open parts, which beside an object's box must be at least an inch wide. The blocks are set from the top down:
+
+- One open part in a band is made with a pair of floats before the block, at the column's two edges. The browser breaks
+  the lines and moves tables that do not fit.
+- Several open parts need `layoutFrameParagraph`, which paragraph frames use too. It lays the paragraph out once as if the
+  parts were lines below each other, reads where each line starts, and moves the lines to their places. Text it cannot set
+  this way (right-to-left runs, inline objects, line breaks, lines of different heights) keeps the widest part of each band.
+  Parts narrower than an inch, which only an outline leaves, are set this way too, as the browser breaks a word that does
+  not fit beside a float. A paragraph that stands around a paragraph frame is laid out around the frame and the objects.
+
+In the export, a plain paragraph with one convex outline beside it keeps its floats, and `contourRows` sets its words around
+the outline when they are painted, as measured in Word (`followsOutline`), if they fill the same number of lines.
+
+Without `fragmentParagraphs`, as in the editor, a paragraph stays one element of running text and uses only the widest
+part of each band. `reflowBesideDrawings` then redoes the floats beside a paragraph and the blocks after it on every
+input, so typed text stays clear of the page's objects. The objects themselves move when the page is drawn again.
+
+An object can move text of an earlier block. When one reaches above its own block, admission charges the block for the
+height it adds there, as it does for paragraph frames. Objects in headers, footers, notes, cells, text boxes and
+multi-column sections, and all objects in continuous HTML, are still handled by `ApplyAnchorTextWrap`. The rules and
+measurements are in `docs/ooxml_corner_cases.md`, "Text goes around a floating object".
+
 ### Linked DrawingML text boxes
 
 A `wps:txbx` start and matching `wps:linkedTxbx` continuations form a story within their
@@ -508,6 +541,13 @@ its leader is as wide as the segment and is clipped (`overflow-x: clip`) where t
 The prefix keeps its minimum word width, and the segment can wrap onto another flex line if
 the following text leaves less room than that. This prevents an underestimated tail from
 collapsing the clipped title to zero width; fitting page-number lines retain their geometry.
+
+The widths above are estimates. In paginated output each left-to-right paragraph with a tab also states its left indent,
+the automatic stops' interval and its own stops on `data-docx-tab-stops` (twips; `c`, `r` and `d` mark centered, right and
+decimal stops). `npm/src/tab-stops.ts` measures the laid-out text and leaves a paragraph alone when every tab's text is on
+its stop. Otherwise it puts the tabs back in the line and sets their widths one line at a time, since a tab's width can
+change where the next line starts. It runs before pages are divided, on stories and notes when they are measured, on
+header and footer paragraphs again once page numbers are known, and in the editor's page view as a paragraph is typed in.
 
 Bidirectional paragraphs, breaks, active comment/annotation ranges (including a bookmark
 that opens a rendered annotation) and tab runs with visibility, revision or exceptional geometry retain

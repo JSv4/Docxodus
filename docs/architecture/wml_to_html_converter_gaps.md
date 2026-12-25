@@ -401,8 +401,9 @@ an explicit stacking context when standalone export removes its performance-rela
 
 Drawing ink and text clearance are separate. Paragraph-relative top/bottom wrapping reserves the
 furthest bottom of overlapping drawings, including their vertical offset and bottom distance; no-wrap
-drawings keep only their anchor paragraph's normal line. Column-edge square, tight and through
-wrapping reuse the picture float/contour path. Continuous HTML positions these shapes relative to
+drawings keep only their anchor paragraph's normal line. On pages, text in the body goes around every
+wrapping drawing (`docx_converter.md`, "Text around floating pictures, shapes and text boxes"). Elsewhere
+column-edge square, tight and through wrapping reuse the picture float/contour path. Continuous HTML positions these shapes relative to
 their paragraphs. Page/margin bases that continuous HTML cannot resolve, and interior wrapping that
 a single float cannot represent, are marked `Other` when unsupported-content metadata is enabled.
 A floating group handled by the text-box path reports its unrendered members too. Simple inline VML

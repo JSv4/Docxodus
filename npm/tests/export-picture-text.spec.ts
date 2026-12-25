@@ -39,10 +39,10 @@ for (const tight of [false, true]) {
     const reopened = await offline.evaluate(() => {
       const content = document.querySelector<HTMLElement>('.page-content')!;
       const pageBox = content.closest('.page-box')!.getBoundingClientRect();
-      const image = content.querySelector('img')!;
+      const image = content.closest('.page-box')!.querySelector('img')!;
       const box = image.getBoundingClientRect(); const band = content.getBoundingClientRect();
       const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('p[data-source-anchor-id]'));
-      return { imageCount: content.querySelectorAll('img').length,
+      return { imageCount: content.closest('.page-box')!.querySelectorAll('img').length,
         image: { x: (box.left - band.left) * 0.75, y: (box.top - band.top) * 0.75,
           width: box.width * 0.75, height: box.height * 0.75 },
         rows: Array.from(paragraphs[0].querySelectorAll('svg > text')).map(line =>

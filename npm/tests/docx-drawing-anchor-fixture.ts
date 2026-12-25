@@ -27,6 +27,8 @@ export interface DrawingAnchorFixtureOptions {
    * height must track.
    */
   lineTwips?: number;
+  /** Let the text run under the box instead of around it. */
+  overlaysText?: boolean;
 }
 
 const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -72,7 +74,7 @@ export function generateDrawingAnchorDocx(options: DrawingAnchorFixtureOptions):
         ${positionXml('H', options.horizontal)}
         ${positionXml('V', options.vertical)}
         <wp:extent cx="${extent.cx}" cy="${extent.cy}"/>
-        <wp:wrapSquare wrapText="bothSides"/>
+        ${options.overlaysText ? '<wp:wrapNone/>' : '<wp:wrapSquare wrapText="bothSides"/>'}
         <wp:docPr id="1" name="Generated anchor"/>
         <wp:cNvGraphicFramePr/>
         <a:graphic><a:graphicData uri="${wps}"><wps:wsp>

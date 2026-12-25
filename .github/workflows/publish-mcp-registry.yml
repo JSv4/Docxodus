@@ -1,0 +1,58 @@
+name: Publish to the MCP registry
+
+# Lists one Docxodus.McpServer version in the official MCP registry
+# (https://registry.modelcontextprotocol.io), which other MCP directories read from.
+# publish.yml calls this after the NuGet push. Run it by hand to list a version that is
+# already on NuGet, or to retry: a version the registry already has is left alone.
+#
+# No secret is involved. The registry accepts this repository's GitHub OIDC token for names
+# under io.github.JSv4/, and checks that the package README on NuGet claims the name.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Docxodus.McpServer version on NuGet (e.g., 17.3.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ inputs.version }}
+      MCP_PUBLISHER_VERSION: v1.8.42
+      MCP_PUBLISHER_SHA256: f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Stamp the manifest
+        run: ./scripts/stamp-mcp-manifest.py "$VERSION" server.json
+
+      - name: Install mcp-publisher
+        run: |
+          curl --fail --silent --show-error --location --output mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$MCP_PUBLISHER_SHA256  mcp-publisher.tar.gz" | sha256sum --check
+          tar xzf mcp-publisher.tar.gz mcp-publisher
+
+      # NuGet accepts a push before it serves the package, and the registry reads the README
+      # from NuGet, so the publisher retries until the version is there.
+      - name: Publish
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing --retry-timeout 45m server.json

@@ -3909,6 +3909,60 @@ Causes and fixes, all in `Docxodus/WmlToHtmlConverter.cs`:
 
 - Tests: `Docxodus.Tests/RightTabLeaderLineTests.cs`, `npm/tests/right-tab-leader-lines.spec.ts`.
 
+## Which stop a tab reaches depends on the real width of the text before it
+
+A tab goes to the first stop past the end of the text before it, and centered, right and decimal stops place the text
+after it by its width. The converter estimates text widths, so a text could end on the other side of a
+stop, and aligned text landed beside its stop. On pages, `npm/src/tab-stops.ts` now measures the browser's own text and
+sets every tab from that. Places in points from the margin, Liberation Serif 12pt, LibreOffice 24.2; Word was not measured:
+
+| Case | LibreOffice | Docxodus before | Docxodus after |
+|---|---|---|---|
+| `Commencement date`, then two automatic stops (every 36pt) | 108.1, 144.1 | 144.0, 180.0 | 108.0, 144.0 |
+| Center stop at 234 and right stop at 468: middle of the first text, end of the second | 234.1, 468.1 | 218.8, 439.5 | 234.0, 468.0 |
+| Stop at 200 after a sentence that wrapped to a second line | 200.1 | 60.7 | 200.0 |
+| Own left stop at 380 in a right indent that starts at 360 | 380.1 | 0, on the next line | 379.9 |
+| Decimal stop at 300: where `12` ends in `12%` | 300.1 | 261.6 | 300.0 |
+| Table cell whose only stop is decimal, at 70, and no tab: where `120` ends in `120.25` | 70.1 | 18.0 | 70.0 |
+
+The rules, for paragraphs that run from left to right:
+
+- After the paragraph's own stops come the automatic ones (`w:defaultTabStop`), counted from the margin. A left indent is a stop too.
+- An own stop in the right indent is used, and the rest of that line goes on to the end of the column. An automatic stop
+  there is not: the tab starts the next line, as does a tab after which no stop is left.
+- A decimal stop aligns a text at its first point, or else where its first number ends. A text without a number ends at
+  the stop. Digits that would pass the end of the line move the text left.
+- Centered text stays inside the column. LibreOffice lets a very long one run off the paper.
+- A tab whose following word does not fit stays on its line and the word wraps. LibreOffice takes the tab along, which
+  leaves an empty line when the word is alone.
+- A positional tab (`w:ptab`) goes to the start, middle or end of the column (`w:relativeTo="margin"`) or of the paragraph
+  between its indents (`"indent"`), whatever the stops are (ECMA-376 Part 1, 17.3.3.23). LibreOffice 24.2 treats one in the
+  body as an ordinary tab.
+
+Paragraphs for the differences from LibreOffice above, on a page whose text column is 468pt wide:
+
+```xml
+<!-- A stop past the right indent: both use it. Docxodus then wraps at the margin, and LibreOffice runs past it. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="7600"/></w:tabs><w:ind w:right="2160"/></w:pPr>
+  <w:r><w:t>Term</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>sixty months from signing</w:t></w:r></w:p>
+<!-- A centered text wider than its place: LibreOffice runs past the margin, Docxodus keeps it in the column. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="8600"/></w:tabs></w:pPr>
+  <w:r><w:tab/></w:r><w:r><w:t>Schedule of equipment</w:t></w:r></w:p>
+<!-- A word that does not fit after its tab: LibreOffice wraps the tab too and leaves an empty line, Docxodus wraps only the word. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="9000"/></w:tabs></w:pPr>
+  <w:r><w:t>Notice</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Acknowledgement</w:t></w:r></w:p>
+<!-- A positional tab: LibreOffice goes to the next stop, Docxodus to the right margin. -->
+<w:p><w:r><w:t>Lease</w:t></w:r><w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r><w:r><w:t>Draft</w:t></w:r></w:p>
+```
+
+Not covered: right-to-left paragraphs, the continuous (unpaged) view, which keeps the estimate, and a decimal comma, which
+Word reads from the system's regional settings.
+
+- Code: `npm/src/tab-stops.ts`, and `TabStops` in `Docxodus/WmlToHtmlConverter.cs`, which states each paragraph's stops on
+  `data-docx-tab-stops`.
+- Tests: `npm/tests/tab-stops.spec.ts`, `export-tab-stops.spec.ts`, `editor-tab-stops.spec.ts`,
+  `Docxodus.Tests/StatedTabStopTests.cs`.
+
 ## `w:defaultTabStop` of 0 or a few twips: automatic stops past the pen, and none at 0 (issue #1269)
 
 Automatic tab stops are the interval multiples that follow the paragraph's last custom stop.
@@ -5139,7 +5193,7 @@ Docxodus is the HTML converter's output laid out by Chromium:
 The converter used to give a table a 7.5pt top margin of its own whenever the block before it was a
 paragraph without after-spacing, or anything other than a paragraph, to "separate" them (#108). Word
 has no such rule, so the margin is gone. A floating table's `w:tblpPr/@w:topFromText` still becomes its
-top margin.
+top margin, except in the paginated view, which knows the table's place (see "Floating tables").
 
 Three differences remain, none part of this fix:
 
@@ -5572,6 +5626,72 @@ that the merge takes back to its baseline, the Enter-then-Backspace case, which 
 Code: `DocxSession.MergeParagraphs`, `RefuseTrackedMerge`, `TrackMergedProperties`.
 Tests: `DocxSessionTrackedEditGapTests` (`TrackedMerge_*`, `TrackedSplitThenMerge_*`,
 `TrackedEnterAfterAHeadingThenBackspace_*`).
+
+## Accepting a deleted paragraph mark: pending format changes
+
+Two things stand beside a deleted paragraph mark that a reviewer decides separately: a format change of the paragraph
+the mark ends, and one of the paragraph it joins. Word 2016 writes the second kind itself. In
+`TestFiles/RP/RP040-Deleted-Paras-at-End.docx` everything after the first paragraph was deleted with tracking on. The
+mark in front of the deleted paragraphs is deleted, the document's last mark is not, and each deleted paragraph has a
+`w:pPrChange`, here one that changes nothing:
+
+```xml
+<w:p>
+  <w:pPr><w:rPr><w:del w:id="0" w:author="Eric White" w:date="2017-03-29T10:04:00Z"/></w:rPr></w:pPr>
+  <w:r><w:t>Video provides a powerful way to help you prove your point.</w:t></w:r>
+</w:p>
+<!-- one more paragraph like the next, with its mark deleted too -->
+<w:p>
+  <w:pPr><w:pPrChange w:id="4" w:author="Eric White" w:date="2017-03-29T10:04:00Z"><w:pPr/></w:pPrChange></w:pPr>
+  <w:del w:id="5" w:author="Eric White" w:date="2017-03-29T10:04:00Z"><w:r><w:delText>You can also type …</w:delText></w:r></w:del>
+</w:p>
+```
+
+`DocxDiff` writes the same shape where a rewritten ending has other formatting.
+
+**What is one change.** The `w:pPrChange` is stored between the mark and the text, but it is a property of the paragraph
+and not a place in the text. `DocxSession.ListRevisions` therefore lists the mark and the text as one deletion (or
+insertion) with the format change as an entry of its own; before, RP040 had five entries and now has three. LibreOffice
+24.2 also has one deletion and the format change beside it. The same holds for the `w:rPrChange` of the paragraph's mark.
+Every other revision between two pieces (a run's format change, a numbering or section revision) still ends the entry, so
+the ids of those shapes are what they were.
+
+**What accepting the deletion keeps.** Accepting only the deleted mark of P1 joins P1 into P2, and the joined paragraph
+has P2's properties. P1's pending change used to go with P1, so nobody could reject it any more:
+
+```xml
+<w:p>
+  <w:pPr><w:jc w:val="right"/><w:rPr><w:del w:id="1" w:author="A" w:date="…"/></w:rPr>
+    <w:pPrChange w:id="2" w:author="A" w:date="…"><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr>
+  <w:r><w:t>head</w:t></w:r>
+</w:p>
+<w:p><w:pPr><w:jc w:val="right"/></w:pPr>
+  <w:del w:id="3" w:author="A" w:date="…"><w:r><w:delText>tail</w:delText></w:r></w:del></w:p>
+```
+
+| Accept only the deletion, then reject what is left | Word | LibreOffice 24.2 | Docxodus before | Docxodus now |
+|---|---|---|---|---|
+| P1 `right` (was `center`), P2 `right` | unmeasured | `center` | `right`, nothing left to reject | `center` |
+| P1 `right` (was `center`), P2 `left` | unmeasured | `center` (it keeps P1's properties) | `left`, nothing left to reject | the same |
+
+The change moves to the joined paragraph, with its id, under these rules. They apply to `w:pPrChange` and to the mark's
+`w:rPrChange`, each on its own:
+
+- **P1 and P2 have the same current properties.** (The marks of a numbering revision are not properties.) If they differ,
+  P1's formatting, old and new, goes with its mark as before. The joined paragraph has P2's properties, which nobody
+  reached from P1's old ones, so moving the change there would put a change in its author's name that they did not make.
+- **Some of P1's text is left.** If accepting the deletion removes the whole paragraph, nothing is left for its change to
+  be about, and P2 did not change.
+- **P2 has no change of its own, or none of its text is left.** A paragraph can hold one change of each kind. If P2's
+  text stays, P2's own change stays. If only P1's text is left, P1's change takes its place: P2's old formatting belonged
+  to the paragraph that was deleted.
+
+Rejecting an *inserted* mark joins two paragraphs in the same way, but moves nothing. The original document never had that
+mark, so its formatting has no earlier state to go back to, and moving the change would make rejecting everything differ
+from the original. Nor does accepting the deletion of a mark that is still a pending insertion.
+
+- Code: `RevisionOps.BuildGroups`, `RevisionOps.KeepFormatChanges`.
+- Tests: `DocxSessionRevisionTests` DS651 to DS658; `OneSidedTail_InEveryKindOfStory_*` for the shape a comparison writes.
 
 ## Splitting a paragraph inside a field's result (issue #1313)
 
@@ -6690,6 +6810,35 @@ final paragraphs remain unchanged. Tests retain every physical Word page, includ
 and compare PDF crop boxes and exact per-page word inventories. Microsoft's
 [blank-page guidance](https://support.microsoft.com/en-us/word/delete-a-page-in-word) describes
 the required end paragraph and its ability to cause a blank last page.
+
+### A merged cell taller than the page, inside another table
+
+Word breaks a table between the rows that a vertically merged cell spans, also when the table sits in
+a cell of another table. In the document below the inner table's first column is one merged cell
+beside eighty rows.
+
+```xml
+<w:tc><w:p/>                                      <!-- the outer table's only cell -->
+  <w:tbl>
+    <w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>RowanSpan</w:p></w:tc>
+          <w:tc><w:p>Rowan01</w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+          <w:tc><w:p>Rowan02</w:p></w:tc></w:tr>   <!-- … to Rowan80 -->
+  </w:tbl><w:p/></w:tc>
+```
+
+| Document | LibreOffice 24.2 | Docxodus before | Docxodus after |
+|---|---|---|---|
+| eighty rows beside one merged cell, nested | 2 pages, Rowan01 to Rowan50 on the first | "Page 2 body content is clipped" | 2 pages, every row once |
+| one column, first cell merged over two empty rows, then a last row | the empty rows take no height | "source anchor tr:… has no measurable fragment" | exports; the empty rows take no height |
+
+No Word output was captured for these two documents. One rule (`recoverOversizedMergedGroups`) now
+serves a table in the page body and a table in a cell: a group taller than the page is cut between its
+rows, and its first rows start right under the content before it instead of on a new page. As before,
+a group with a repeated header row or an exact-height
+row stays whole. A block that still fits no page is exported and named in the render report (see
+"Readiness and diagnostics" in `docs/architecture/standalone_paginated_export.md`). Tests:
+`pagination-oversized-merge.spec.ts`, `export-incomplete-content.spec.ts`.
 
 ## External relationship targets `System.Uri` cannot parse (issue #1388)
 
@@ -8060,6 +8209,81 @@ This is a partial resolution. Mixed runs within the affected paragraph, implicit
 other rendering paths, `wpJustification` condensation limits and default ligatures remain outside
 this change. No new Word capture or broader font-shaping parity is claimed.
 
+## Text goes around a floating object on every side that leaves room, also in earlier paragraphs
+
+A picture, shape or text box in `wp:anchor` with a wrap element keeps text off an area: its box (`wp:wrapSquare`), its
+outline (`wp:wrapTight`, `wp:wrapThrough`) or the whole width of the column (`wp:wrapTopAndBottom`), each grown by its
+distances from text, an outline by those at its sides only. The area is on the page, not in the paragraph that holds the anchor. Text of any paragraph, before
+or after it, goes around it, and on both sides when both have room.
+
+```xml
+<w:p><w:r><w:t>A long first paragraph …</w:t></w:r></w:p>
+<w:p>
+  <w:r><w:drawing><wp:anchor distT="63500" distB="63500" distL="114300" distR="114300" simplePos="0" relativeHeight="1"
+      behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>
+    <wp:positionH relativeFrom="margin"><wp:align>left</wp:align></wp:positionH>
+    <wp:positionV relativeFrom="page"><wp:posOffset>1524000</wp:posOffset></wp:positionV>
+    <wp:extent cx="1524000" cy="762000"/><wp:wrapSquare wrapText="bothSides"/>
+    <!-- docPr and an ordinary picture graphic follow -->
+  </wp:anchor></w:drawing></w:r>
+  <w:r><w:t>Last</w:t></w:r>
+</w:p>
+```
+
+Docxodus drew such an object as a CSS float in its own paragraph. A float narrows only the lines after it, always rests on
+a column edge, and leaves one side for text. Where the text of the first lines stands, in points from the paper's left
+side, for a 120 x 60pt object with 9pt of clearance at its sides and 5pt above and below, on Letter paper with one inch
+margins and lines of exactly 20pt (LibreOffice 24.2):
+
+| Case | LibreOffice | Docxodus before | Docxodus after |
+|---|---|---|---|
+| Picture in the middle of the column | 72-216 and 375-519 | 192-512, under the picture | 72-216 and 375-519 |
+| The same as a shape | 72-216 and 375-519 | all text below the shape | 72-216 and 375-519 |
+| The same as a text box | 72-216 and 375-519 | 72-538, behind the box | 72-216 and 375-519 |
+| Picture placed from the page, anchored after the text it lies on (above) | 201-521 | 72-538, under the picture | 201-521 |
+| Picture mostly in the left margin, which reaches 7pt into the text with its clearance | from 88 | from 160 | from 79 |
+| Top and bottom wrapping, 25pt down its paragraph | one line above it, then below it | one line beside it, then below it | one line above it, then below it |
+| Picture at the left edge, paragraph with a 36pt left and 18pt hanging indent | 219, then 237 | 201, then 219 | 219, then 237 |
+
+In desktop Word 2024 a picture placed 1,500,000 EMU from the column stands at 190.1pt with text on both sides (#1736,
+below). Docxodus put it at 81pt with text on one side, and now does as Word does.
+
+The rules:
+
+- Objects placed from the page or its margins get their place first. One placed from its paragraph or line gets its place
+  before it moves that paragraph's own text.
+- Where an object takes the place of the column's left edge, indents count from the object.
+- Space beside the box of a square object that is less than an inch wide stays empty. Published guides to Word give that
+  minimum; it was not measured in Word. LibreOffice fills narrower space.
+- Beside an outline there is no such minimum: a line starts in the gap if its next word fits. An outline counts along the
+  height of the text itself, not of the whole line, and the distance at the side is added to its widest point there. Both
+  are measured in Word: for a 108pt diamond at the column's left edge, Word sets one word left of it on two of its seven
+  lines and starts the first line at 145.8pt. The export sets plain paragraphs beside one outline this way
+  (`contourRows`); other text takes the outline along the whole line.
+- `w:wrapText="left"`, `"right"` and `"largest"` keep the text on that side.
+- Tab stops count from the column's edge, not from the object: for the picture above with a left stop at 216pt, the line
+  starts at 201pt and the text after its tab at 288pt, as in LibreOffice.
+- A table that does not fit beside an object starts below it.
+- An object placed from its text stays on the paper, and may reach into the page's margins. A picture larger than the
+  paper is drawn at the size that fits.
+- An object that would leave a page without room for one line, such as a full-page picture, lies on the text.
+
+Differences from LibreOffice: it leaves one line empty at the right of an object where the object's area ends inside that
+line; it adds the clearance when it aligns an object to a page edge; it moves overlapping objects apart although
+`allowOverlap="1"` permits the overlap; and it puts a narrow table below an object it would fit beside.
+
+A line with a tab goes below an object that has room for text on both sides. LibreOffice sets it in both parts.
+
+In the editor's page view, text stands only on the wider side of an object, so that it can flow while it is typed.
+
+Not covered, and drawn as before: objects in headers, footers, notes, table cells, text boxes and sections with more than
+one column, and the continuous (unpaged) view. `allowOverlap="0"` is not read.
+
+- Code: `npm/src/wrapped-drawings.ts`, `prepareFlow` and `layoutFrameParagraph` in `npm/src/pagination.ts`, and
+  `AddTextExclusionMetadata` in `Docxodus/WmlToHtmlConverter.cs`, which states each object's area.
+- Tests: `npm/tests/pagination-wrapped-drawings.spec.ts`, `export-wrapped-drawings.spec.ts`,
+  `Docxodus.Tests/RenderingFidelityImageWrapTests.cs`.
+
 ## Floating pictures inside a paragraph spanning pages (#1558)
 
 A body paragraph containing a small floating picture can be taller than the page.
@@ -8086,21 +8310,15 @@ chosen number of lines:
 | Nonwrapping anchor after 40 or 41 lines | Picture on page 2 | Same source-fragment ownership |
 | Nonwrapping anchor after all 82 lines | Picture on page 3 | Same source-fragment ownership |
 | Leading square/tight picture, zero horizontal offset | Picture at left margin; text on three pages | Same; 40/40/2 labeled lines |
-| Leading square/tight picture after a separate 38-line prefix | Picture stays on page 1 and overhangs the body bottom | Existing body-fit policy moves its first fragment to page 2 |
+| Leading square/tight picture after a separate 38-line prefix | Picture stays on page 1 and overhangs the body bottom | Same (at first the picture's part of the paragraph moved to page 2) |
 | Word | No new capture available | No Word parity claim |
 
 `PaginationEngine.fragmentDrawingBoxes` admits fixed-base nonwrapping anchors at any
 source position in body paragraphs. Range cloning retains each drawing with its source;
 moving every anchor to the paragraph head would put later pictures on the wrong page.
-Leading converter-owned edge pictures reuse float-exclusion measurement and the existing
-image safety checks. Cells, notes and textboxes retain their narrower admission rules.
-
-Late wrapping pictures remain excluded. In a separate ordinary-prose calibration,
-LibreOffice places a late square picture at the destination paragraph fragment's top,
-while a direct CSS float stays below the preceding text. Moving only the cloned float
-would invalidate source line measurements and wrapping. That requires destination-fragment
-reflow, beyond this fix. The partial-page difference above also remains an explicit policy
-limitation; neither it nor minimum-height-row clipping is resolved by this change.
+Cells, notes and textboxes retain their narrower admission rules. Wrapping pictures, late ones
+included, are now placed on the page before its text is laid out (previous section). Minimum-height-row
+clipping is not resolved by this change.
 
 ## A picture placed from its paragraph's top sits below the top of its page fragment (#1736)
 
@@ -8132,7 +8350,7 @@ and a 2 × 1.4 in picture. x is the picture's left edge on the page, top its top
 | `posOffset` 3,800,000 from the column (above) | 3 pages; x 371.2, top 96 (the paragraph's top) on page 1 | export fails: page 2 body content clipped | 3 pages, the same page breaks; x 370.5, top 96 on page 1 |
 | `wp:align right` (control) | 3 pages; x 379.3, top 96 on page 1 | 3 pages, the same page breaks; x 379.5, top 96 | unchanged |
 | the same offset from the margin | as from the column | export fails | as from the column |
-| `posOffset` 1,500,000, text on both sides | x 190.1, text left and right of it | export fails | 3 pages; x 81, top 96, text on its right only |
+| `posOffset` 1,500,000, text on both sides | x 190.1, text left and right of it | export fails | 3 pages; x 81, top 96, text on its right only (since then x 190, text on both sides) |
 | the first placement, anchored before "Item 100" | top 72 on page 3, the top of that page's part of the paragraph | export fails | top 72 on page 3; page 1 ends one line short (below) |
 | the first placement 254,000 lower (`positionV` offset 20 pt) | top 116 on page 1; the line above it unwrapped | export fails | 3 pages, the same page breaks; top 116, the line above it unwrapped |
 | 1,270,000 lower (100 pt) | top 196 | export fails | top 196 |
@@ -8153,8 +8371,11 @@ the float's top margin.
 vertical offset of zero or more, whatever its horizontal placement. A positive offset is added to
 the float's top margin; for a rectangular wrap, `shape-outside: inset(<offset> 0 0 0) margin-box`
 keeps that margin from excluding the text above the picture (a contour is drawn from the border box
-already). The horizontal approximation is unchanged: a picture with text on both sides in Word still
+already). The horizontal approximation is unchanged here: a picture with text on both sides in Word still
 has text on one side only.
+
+**Since then** pictures in the body's text no longer use this float on pages: see "Text goes around a floating object on
+every side that leaves room" above. The float remains in table cells, notes, running stories and continuous HTML.
 
 **Not changed.** A picture placed above its paragraph's top (a negative offset), or vertically relative
 to the page, margin or a line, is not marked, so a paragraph longer than a page holding one still fails
@@ -9241,6 +9462,22 @@ advances. When Word condenses a line, only that
 line's ordinary spaces narrow, by the overflow the browser measures for it; HTML still lays out and
 paints the paragraph. Public PDF regressions pin each placement with its left-aligned and mode-14
 controls.
+
+Word chooses these lines per paragraph, from the paragraph's own words and band. Nothing about the
+rest of the document, or about how a word is marked, takes a paragraph out of the rule. The same text
+and column, with a few more of the things a contract holds:
+
+| Justified paragraph, mode 15 | The rule's line 1 | LibreOffice 24.2 | Docxodus before | After |
+| --- | --- | --- | --- | --- |
+| A picture or shape anywhere in the document | `pier as` | `pier as` | `pier` | `pier as` |
+| Curly quotation marks, a dash or an ellipsis in it | `pier as` | `pier as` | `pier` | `pier as` |
+| A tracked change, a comment, a note reference, capitals or letter spacing in it | `pier as` | `pier as` | `pier` | `pier as` |
+| The number and its tab typed as text, 0.5in hanging indent | `northern` | `northern` | `our` | `northern` |
+| In a section of two columns, or in a footnote | as in the body | as in the body | not condensed | as in the body |
+
+A line can also end inside a word, after a hyphen or a dash. The pieces of such a word are separate
+words without a gap between them, so a break there costs what its line's gaps cost. The browser's own
+line breaker says where those places are: it breaks after a slash too, where Word does not.
 
 ## Line grids: at-least lines, running stories and tracked changes (#1551)
 
@@ -10655,3 +10892,176 @@ Text before a tab that a break ends a line of is now laid out in normal flow, as
 (`ConvertLinkTabs`), and the aligned-segment path (`ConvertAlignedTabRuns`) leaves a run holding a break to these paths.
 In the editor, the box put the last character of the paragraph on its first line, so ArrowDown from that line took it for
 the paragraph's last and went on to the next paragraph.
+
+## A substitute font's lines: the declared font's height, not its own
+
+Word sets single-spaced lines at the font's own line box: ascender, descender and line gap from its `hhea` table. When
+the font is missing and a free one stands in, the letters may be as wide as the original's and the lines still not as
+high. The difference repeats on every line and moves the page breaks.
+
+```xml
+<w:p>
+  <w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr>
+  <w:r><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/><w:sz w:val="22"/></w:rPr><w:t>…</w:t></w:r>
+</w:p>
+```
+
+11pt text without the declared fonts installed, in points per line. Docxodus had Carlito, Caladea and the Liberation
+fonts; LibreOffice took whatever fontconfig gave it.
+
+| Declared font | The font's own line | LibreOffice 24.2 | Docxodus before | Docxodus |
+|---|---|---|---|---|
+| Cambria | 12.90 | 12.65 (Caladea) | 12.65 (Caladea) | 12.90 (Caladea) |
+| Aptos | 13.43 | 13.3 (Inter) | the generic font's | 13.43 (Liberation Sans) |
+| Segoe UI | 14.63 | 13.3 (Inter) | the generic font's | 14.63 (Carlito) |
+| Georgia | 12.50 | 12.8 (DejaVu Serif) | the generic font's | 12.50 (Caladea) |
+| Calibri, Arial | 13.43, 12.65 | the same | the same | the same: Carlito and Liberation Sans share the original's line box |
+
+The substitution table states the declared font's line box where the substitute's differs, and the export writes it into
+the substitute's `@font-face` rule. Letter widths cannot be copied that way. For most pairs that do not share them, the
+table scales the substitute so that lines of English text are as wide on average. A few similar designs are used as they
+are: Calibri Light in Carlito, Century Gothic in URW Gothic, Book Antiqua in P052, Aptos Mono in Liberation Mono and
+Verdana in DejaVu Sans. Single lines still differ, so some paragraphs break elsewhere, and the report says so with
+`font_metric_mismatch`.
+
+A missing font can have an alternate in the font table (`w:altName`, ECMA-376 Part 1, 17.8.3.1). Faces with the missing
+font's own widths come first, then the alternate and faces with its widths, then the approximations. A face reached
+through the alternate gets the alternate's line height and width.
+
+Code: `FONT_SUBSTITUTION_CONTRACT` in `npm/src/font-contract.ts`, `substituteAdjustment` in `npm/src/font-runtime.ts`.
+Tests: `npm-export/tests/font-directory.test.mjs` ("text in a substitute keeps…"), `npm-export/tests/fonts.test.mjs`.
+
+## Page gutter and facing pages: the gutter joins the margin at the binding, and even pages swap theirs
+
+```xml
+<!-- document.xml -->
+<w:pgMar w:top="1440" w:right="1080" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="720"/>
+<!-- settings.xml -->
+<w:mirrorMargins/>
+```
+
+Both were ignored: the text of a bound document started at the plain left margin and its lines were too long by the gutter.
+The rules now (ECMA-376 17.6.11, 17.15.1.50 and 17.15.1.57):
+
+- The gutter is added to the left margin, with `w:rtlGutter` in the section to the right one, and with `w:gutterAtTop` in
+  the settings to the top one, whatever the section says. A document with `w:mirrorMargins`, `w:printTwoOnOne`,
+  `w:bookFoldPrinting` or `w:bookFoldRevPrinting` is bound at the side in any case. A gutter that leaves no room for text is
+  not counted.
+- With `w:mirrorMargins`, `w:left` is the inside margin and `w:right` the outside one. They trade places on even pages, the
+  gutter with them. The page's own number decides which pages are even, as it does for even headers.
+
+Letter paper, 72pt margins but 54pt at the right, a 36pt gutter. Left edge of the text, right edge of a right-aligned
+paragraph, and top of the first line, in points:
+
+| Document | LibreOffice 24.2 | Docxodus before | Docxodus after |
+|---|---|---|---|
+| gutter | 108 / 558 / 74 | 72 / 558 / 74 | 108 / 558 / 74 |
+| `w:rtlGutter` | 72 / 522 / 74 | 72 / 558 / 74 | 72 / 522 / 74 |
+| `w:gutterAtTop` | 72 / 558 / 110 | 72 / 558 / 74 | 72 / 558 / 110 |
+| `w:gutterAtTop`, top of the header | 74 | 38 | 74 |
+| `w:mirrorMargins`, odd page | 108 / 558 / 74 | 72 / 558 / 74 | 108 / 558 / 74 |
+| `w:mirrorMargins`, even page | 54 / 504 / 74 | 72 / 558 / 74 | 54 / 504 / 74 |
+
+Word was not measured. LibreOffice goes by the physical page where numbering starts at 2, and moves the text of a
+`w:mirrorMargins` document down for `w:gutterAtTop` on odd pages only; Docxodus follows the rules above in both cases.
+Folded and two-on-one printing itself is not laid out.
+
+Code: `PageDimensions.FromSectionProperties` in `Docxodus/WmlToHtmlConverter.cs`, `mirrored` in `npm/src/pagination.ts`.
+Tests: `PageGutterTests`, `npm/tests/mirror-margins.spec.ts`, `npm/tests/export-page-gutter.spec.ts`.
+
+## Page borders: a distance from the paper is to a line's outer edge, and one from the text to its inner edge
+
+```xml
+<w:sectPr>…
+  <w:pgBorders w:offsetFrom="text">
+    <w:top w:val="single" w:sz="8" w:space="4" w:color="FF0000"/>
+    …
+  </w:pgBorders>
+</w:sectPr>
+```
+
+`w:pgBorders` (ECMA-376 17.6.10) used to be left out. Every page of the section now gets the lines, by these rules:
+
+- `w:offsetFrom` is `text` when omitted. `w:space` then lies between the text margin and the line. With `page` it lies
+  between the paper's edge and the line. Neither counts the line's own width.
+- Placed from the text, the borders go around the header and footer of the page, which may be closer to the paper than the
+  margins are. `w:bordersDoNotSurroundHeader` and `w:bordersDoNotSurroundFooter` in the settings part (17.15.1.15 and
+  17.15.1.14) leave them outside.
+- `w:display` keeps the borders to the section's first page or to all others, and `w:zOrder="back"` puts them behind the text.
+- A side without a line leaves its neighbours to end at the text margin.
+- A double border is two lines of the stated size, one size apart, the second inside the first.
+
+Letter paper, one-inch margins, header and footer half an inch from the paper, 12pt Liberation Serif. The middle of the
+top and left lines and the ends of the top line, in points from the paper's top left:
+
+| Fixture | LibreOffice 24.2 | Docxodus |
+|---|---|---|
+| 24pt from the page, 1pt line | 24.5 / 24.5, 24 to 588 | the same |
+| 24pt from the page, 6pt line | 27 / 27, 24 to 588 | the same |
+| 4pt from the text, 1pt line | 67.5 / 67.5, 67 to 545 | the same |
+| 4pt from the text, header and footer | 31.5 / 67.5, 67 to 545 | the same |
+| the same, with the "do not surround" settings | 31.5 / 67.5 (ignored) | 67.5 / 67.5 |
+| 24pt from the page, 1.5pt double | 24.8 and 27.8, 24 to 588 and 27 to 585 | the same |
+| only a top border, 24pt from the page | 24.5, 72 to 540 | the same |
+| `w:display="firstPage"`, two pages | both pages (ignored) | the first page |
+
+Word was not measured. The two rows where LibreOffice ignores a setting follow the standard's text for it.
+
+**Not covered.** Art borders (`w:val="apples"` and the like) need pictures the document does not carry. `w:shadow` and
+`w:frame` are ignored, and wave, emboss and engrave lines are drawn plain. Continuous HTML has no pages to frame.
+
+Code: `PageBorderAttributes` in `Docxodus/WmlToHtmlConverter.cs`, `npm/src/page-borders.ts`. Tests: `PageBorderTests`,
+`npm/tests/page-borders.spec.ts`, `npm/tests/export-page-borders.spec.ts`.
+
+## Floating tables: the table stands at its place and the text goes around it
+
+```xml
+<w:tbl><w:tblPr>
+  <w:tblpPr w:horzAnchor="margin" w:vertAnchor="page" w:tblpX="401" w:tblpY="3001" w:bottomFromText="180"/>
+  …
+</w:tblPr>…</w:tbl>
+<w:p>…</w:p>   <!-- the paragraph the table belongs to -->
+```
+
+`w:tblpPr` (ECMA-376 17.4.57) places a table by an offset or an alignment from the text, the margins or the page. The
+converter used to lay such a table out where the file has it, at the column's left edge. Rules, and where each comes from:
+
+- An omitted `w:vertAnchor` means the margin, and an omitted `w:horzAnchor` the text column. A stored offset is one twip
+  more than the real one. Word ignores `w:tblpPr` when it is empty, when the table is in a text box, note or comment,
+  and when all it says is "at the text's left edge" (`w:tblpX` and `w:tblpY` 0, `w:horzAnchor` text, `w:vertAnchor` not
+  text). (MS-OI29500 2.1.162.)
+- The horizontal offset places the table's edge in compatibility mode 15 and its first cell's text before that. An
+  alignment places the whole table, also when it is wider than the frame. `w:jc` and `w:tblInd` do not count.
+- With `w:vertAnchor="text"` the offset starts where the content before the table ends, its space after included.
+- Text that fits above the table, less `w:topFromText`, stands above it, line by line. The rest goes on below it, after
+  `w:bottomFromText`. A table placed above text that comes before it in the file pushes that text below itself.
+- The table goes to the page its paragraph starts on, and splits at the end of the body.
+
+Two-row tables as wide as the text, 12pt Liberation Serif, Letter paper with one-inch margins. Text baseline tops, in
+points from the paper's top, or left edges for the horizontal rows:
+
+| Fixture | Measured | LibreOffice 24.2 | Docxodus before | Docxodus after |
+|---|---|---:|---:|---:|
+| `w:tblpX="400"` from the margin, mode 15 | first cell's text, left | 97.2 | 77.6 | 97.6 |
+| the same, mode 14 | first cell's text, left | 91.8 | 77.6 | 92.2 |
+| `w:tblpXSpec="right"`, 450pt table | first cell's text, left | 95.5 | 77.6 | 95.6 |
+| `w:tblpXSpec="center"`, 540pt table | first cell's text, left | 41.5 | 77.6 | 41.6 |
+| 20pt below the text | next paragraph's first line / first row / second line | 86.3 / 106.8 / 135.4 | 115.3 / 86.8 / 128.8 | 86.1 / 107.1 / 135.6 |
+| 150pt down the page, twelve lines before it | first row / the sixth line | 151.0 / 179.6 | 238.3 / 141.6 | 151.3 / 179.8 |
+| bottom of the margins | next paragraph's first line / first row | 86.3 / 691.9 | 115.3 / 86.8 | 86.1 / 692.1 |
+
+Word was not measured for this table. LibreOffice is no guide for a table placed in the bottom margin: it hung on one
+such file and spread the rows of others over three pages. The export prints a table that lies wholly in the top or bottom
+margin there, and it takes no room from the text. One that cites a note stays in the text instead, where the note's room
+is counted. One that starts in the body and ends in the bottom margin splits at the body's end. If it is aligned to the
+paper's foot (`w:vertAnchor="page"`, `w:tblpYSpec="bottom"`), or no row of it ends above the body's end, it stands whole at
+its place while it fits the paper, and the page's text ends above it.
+
+**Not covered.** Text never stands beside a floating table, as it does in Word where at least an inch is free there; it
+goes on below. `w:tblOverlap="never"` is not read: in the body tables never overlap, but two given the same place in a
+margin overprint. A table in a cell, in several columns, with `w:tblpYSpec="inline"`, or after a note cited on its page
+stays in the order of the file, as do the vertical place of a table in a header or footer, and all tables in continuous HTML and the page view.
+
+Code: `FloatingTablePosition` and `StampFloatingTablePosition` in `Docxodus/WmlToHtmlConverter.cs`,
+`alignFloatingTables` and `placeFloatingTable` in `npm/src/pagination.ts`. Tests: `FloatingTablePositionTests`,
+`npm/tests/floating-tables.spec.ts`, `npm/tests/export-floating-tables.spec.ts`.

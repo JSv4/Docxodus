@@ -24,7 +24,6 @@ for(const grouped of [false,true]) for(const wrap of ['none','topAndBottom'] as 
 
 for(const [name,source] of [
   ['unsupported floating pentagon',()=>floatingShapeDocx({geometry:'pentagon'})],
-  ['interior wrapping',()=>floatingShapeDocx({wrap:'square',x:100})],
   ['VML without an extent',()=>vmlShapeDocx(false)],
 ] as const) test(`${name} reaches the unsupported-content policy`,async({browser})=>{
   test.setTimeout(120_000);

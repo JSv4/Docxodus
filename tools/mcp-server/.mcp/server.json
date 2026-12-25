@@ -1,8 +1,10 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.JSv4/docxodus",
+  "title": "Docxodus",
   "description": "Open, read, edit, compare and redline Word .docx files locally, with native tracked changes.",
   "version": "0.0.0",
+  "websiteUrl": "https://jsv4.github.io/Docxodus/",
   "repository": {
     "url": "https://github.com/JSv4/Docxodus",
     "source": "github",
@@ -11,9 +13,10 @@
   "packages": [
     {
       "registryType": "nuget",
-      "registryBaseUrl": "https://api.nuget.org",
+      "registryBaseUrl": "https://api.nuget.org/v3/index.json",
       "identifier": "Docxodus.McpServer",
       "version": "0.0.0",
+      "runtimeHint": "dnx",
       "transport": {
         "type": "stdio"
       },

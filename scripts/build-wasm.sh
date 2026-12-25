@@ -251,7 +251,11 @@ du -sh "$WASM_DIST"
 # CI measured 6,175,966 bytes for bookmarks (#1957) and 6,175,159 for lists and fields (#1974).
 # Allow 32 KiB for their combined growth with the editor and field instruction changes. The
 # local combined build measured 6,170,432 bytes on a different runtime. No new assembly roots.
-WIRE_BUDGET_BYTES=$((6060 * 1024))
+# The comparison, table and page layout changes of #2007 to #2021 (tab stops, floating tables, page borders, objects
+# with text around them) leave 6,196,357 to 6,198,913 bytes on CI. Identical files vary by 7 KB with the runner: #2012
+# measured 6,199,863 to 6,203,276 on its branch and 6,206,944 on main, 1,504 over 6060 KiB. 12 KiB more covers that
+# spread; assembly roots, dependencies and the AOT profile are unchanged.
+WIRE_BUDGET_BYTES=$((6072 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

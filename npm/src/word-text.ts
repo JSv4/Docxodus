@@ -10,6 +10,7 @@
 
 import { FONT_REQUEST_ATTRIBUTE } from './font-contract.js';
 import { gridTextOffset } from './line-metrics.js';
+import { outlineOf, type Outline } from './wrapped-drawings.js';
 
 const PREPARED = 'data-docx-word-text-prepared';
 // A positive value carries fitted-line natural height; zero certifies unchanged line choices.
@@ -17,10 +18,16 @@ const FITTED_RUN = 'data-docx-word-fit';
 const FITTED_LINE = 'data-docx-word-line';
 const NOTE_FIT = 'data-docx-note-fit';
 // HTML-painted justified text: the paragraph, and each line whose ordinary spaces Word condenses.
+/** Marks a paragraph with condensed lines, and says how wide it was then. */
 const CONDENSED = 'data-docx-condensed-lines';
 const CONDENSED_LINE = 'data-docx-condensed-line';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PARAGRAPHS = 'p, h1, h2, h3, h4, h5, h6';
+const WRAPPED_DRAWING = '[data-docx-anchor-exclusion]';
+// Latin text with the punctuation Word types for it: dashes, curly quotation marks, bullets, ellipses.
+const LATIN_TEXT = /^[\u0020-\u024f\u2010\u2012-\u2015\u2018-\u201e\u2020-\u2022\u2026\u2030\u2032\u2033\u2039\u203a\u20ac\u2122]*$/u;
+// A no-break space is part of its word, and a soft hyphen shows only at a line's end.
+const UNPLACED_TEXT = /[\u007f-\u00a0\u00ad]/u;
 
 /** A manual width belongs to the contiguous group, including differently styled runs. */
 export function prepareFitText(root: HTMLElement, checkpoint?: () => void): number {
@@ -128,6 +135,8 @@ function pictureSibling(element: Element, view: Window & typeof globalThis): boo
   if (!(element instanceof view.HTMLElement) || element.localName !== 'span' || element.children.length !== 1)
     return false;
   const wrapper = element.firstElementChild!;
+  // The paginator lays the text out around these and moves them to the page.
+  if (wrapper.matches(WRAPPED_DRAWING)) return true;
   if (wrapper.localName !== 'span' || wrapper.children.length !== 1 || wrapper.firstElementChild?.localName !== 'img')
     return false;
   if ((wrapper as HTMLElement).dataset.docxEdgePicture !== 'true') return false;
@@ -163,6 +172,8 @@ function plainRun(paragraph: HTMLElement, rightToLeft = false, allowExact = fals
           pictureStyle.getPropertyValue(property) !== runStyle.getPropertyValue(property))) return null;
         continue;
       }
+      // A prepared paragraph keeps the empty run its wrapped drawing left for the page.
+      if (paragraph.hasAttribute(PREPARED) && !empty.childNodes.length) continue;
       if (paragraph.dataset.columnBreakBefore !== 'true') return null;
       if (!(empty instanceof view.HTMLElement) || empty.localName !== 'span' || empty.childNodes.length ||
         Array.from(empty.attributes).some(a => !['class', 'style', 'lang', 'dir'].includes(a.name))) return null;
@@ -182,7 +193,7 @@ function plainRun(paragraph: HTMLElement, rightToLeft = false, allowExact = fals
   } else if (run.children.length || run.childNodes.length !== 1 || run.firstChild?.nodeType !== 3) return null;
   const text = run.textContent ?? '';
   // Other scripts need their own fallback-font metrics, shaping and bidi model.
-  if (!text.trim() || /^\s/.test(text) || (!rightToLeft && !/^[\u0020-\u024f]*$/u.test(text))) return null;
+  if (!text.trim() || /^\s/.test(text) || (!rightToLeft && !LATIN_TEXT.test(text))) return null;
   if (Array.from(run.attributes).some(a => !['class', 'style', 'lang', 'dir', FONT_REQUEST_ATTRIBUTE,
     'data-docx-fit-text-width', 'data-docx-fit-text-id', 'data-docx-fit-text-count',
     ...(allowExact ? ['data-docx-exact-run'] : []),
@@ -206,9 +217,8 @@ function plainRun(paragraph: HTMLElement, rightToLeft = false, allowExact = fals
   return run;
 }
 
-/** Word excludes the contour across the native text band, with horizontal clearance. */
-function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLElement, lineCount: number, checkpoint?: () => void):
-  Map<number, Array<{ text: string; x: number }>> | null {
+/** The outline of a floating picture that wraps in its own paragraph's flow. */
+function pictureOutline(image: HTMLImageElement, paragraph: HTMLElement): Outline | null {
   const view = paragraph.ownerDocument.defaultView!;
   const wrapper = image.parentElement!;
   if (wrapper.dataset.docxWrapText !== 'bothSides' ||
@@ -217,33 +227,58 @@ function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLE
   if (wrapStyle.marginTop !== '0px' || wrapStyle.marginBottom !== '0px') return null;
   const polygon = /^polygon\((.*)\) border-box$/.exec(wrapStyle.shapeOutside);
   if (!polygon) return null;
+  const picture = image.getBoundingClientRect();
   const points = polygon[1].split(',').map(point => {
     const match = /^\s*([\d.+-]+)%\s+([\d.+-]+)%\s*$/.exec(point);
-    return match ? { x: Number(match[1]) / 100, y: Number(match[2]) / 100 } : null;
+    return match ? { x: picture.left + Number(match[1]) / 100 * picture.width, y: picture.top + Number(match[2]) / 100 * picture.height }
+      : { x: NaN, y: NaN };
   });
-  if (points.length < 3 || points.some(p => !p || !Number.isFinite(p.x + p.y))) return null;
-  const vertices = points as Array<{ x: number; y: number }>;
+  return { points, left: Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-left')) * 4 / 3,
+    right: Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-right')) * 4 / 3 };
+}
+
+/** The one outline on the paragraph's page that reaches down beside it. */
+function placedOutline(paragraph: HTMLElement): Outline | null {
+  const box = paragraph.getBoundingClientRect();
+  const outlines = Array.from(paragraph.closest('.page-box')?.querySelectorAll<HTMLElement>(`${WRAPPED_DRAWING}[data-docx-anchor-contour]`) ?? [])
+    .map(drawing => outlineOf(drawing, drawing.getBoundingClientRect()))
+    .filter(outline => outline?.points.some(point => point.y > box.top) && outline.points.some(point => point.y < box.bottom));
+  return outlines.length === 1 ? outlines[0] : null;
+}
+
+/** Whether the paragraph's words can be painted around the outline in the lines it has. */
+export function followsOutline(paragraph: HTMLElement, outline: Outline, checkpoint?: () => void): boolean {
+  const run = paragraph.hasAttribute(PREPARED) ? plainRun(paragraph) : null;
+  if (!run) return false;
+  const view = paragraph.ownerDocument.defaultView!, box = paragraph.getBoundingClientRect();
+  const lines = Math.round(box.height / Number.parseFloat(view.getComputedStyle(run).lineHeight));
+  return !Number.parseFloat(view.getComputedStyle(paragraph).textIndent) && contourRows(outline, paragraph, run, lines, checkpoint) !== null;
+}
+
+/** Word excludes the contour across the native text band, with horizontal clearance. */
+function contourRows({ points: vertices, left, right }: Outline, paragraph: HTMLElement, run: HTMLElement, lineCount: number, checkpoint?: () => void):
+  Map<number, Array<{ text: string; x: number }>> | null {
+  const view = paragraph.ownerDocument.defaultView!;
+  if (vertices.length < 3 || vertices.some(p => !Number.isFinite(p.x + p.y))) return null;
   // One convex contour has a single excluded interval at each height. More
   // complex contours keep the established CSS flow until they have a line model.
   let orientation = 0;
   for (let i = 0; i < vertices.length; i++) {
     const a = vertices[i], b = vertices[(i + 1) % vertices.length], c = vertices[(i + 2) % vertices.length];
     const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    if (Math.abs(cross) < 1e-8) continue;
+    if (Math.abs(cross) < 1e-4) continue;
     if (orientation && Math.sign(cross) !== orientation) return null;
     orientation = Math.sign(cross);
   }
   if (!orientation) return null;
-  const left = Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-left')) * 4 / 3;
-  const right = Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-right')) * 4 / 3;
   if (!Number.isFinite(left + right) || left < 0 || right < 0) return null;
-  const box = paragraph.getBoundingClientRect(); const picture = image.getBoundingClientRect();
-  if (box.top >= picture.bottom || box.bottom <= picture.top) return null;
+  const box = paragraph.getBoundingClientRect();
+  if (vertices.every(p => p.y <= box.top) || vertices.every(p => p.y >= box.bottom)) return null;
   const style = view.getComputedStyle(run);
   if (!['start', 'left'].includes(view.getComputedStyle(paragraph).textAlign)) return null;
   const pitch = Number.parseFloat(style.lineHeight);
   const nativeHeight = Number.parseFloat(style.getPropertyValue('--docx-word-native-height'));
-  if (!(nativeHeight > 0) || !(pitch > 0) || !(picture.width > 0) || !(picture.height > 0)) return null;
+  if (!(nativeHeight > 0) || !(pitch > 0)) return null;
   const context = fontContext(paragraph.ownerDocument, style);
   if (!context) return null;
   const measureScale = Number.parseFloat(style.fontSize) / 10000;
@@ -256,8 +291,8 @@ function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLE
   let next = 0;
   for (let line = 0; line < lineCount && next < words.length; line++) {
     checkpoint?.();
-    const top = (box.top + line * pitch + gridTextOffset(style) - picture.top) / picture.height;
-    const bottom = top + nativeHeight / picture.height;
+    const top = box.top + line * pitch + gridTextOffset(style);
+    const bottom = top + nativeHeight;
     const crossings: number[] = [];
     for (let i = 0; i < vertices.length; i++) {
       const a = vertices[i], b = vertices[(i + 1) % vertices.length];
@@ -267,8 +302,8 @@ function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLE
           crossings.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
     }
     const slots = crossings.length ? [
-      [box.left, Math.min(box.right, picture.left + Math.min(...crossings) * picture.width - left)],
-      [Math.max(box.left, picture.left + Math.max(...crossings) * picture.width + right), box.right],
+      [box.left, Math.min(box.right, Math.min(...crossings) - left)],
+      [Math.max(box.left, Math.max(...crossings) + right), box.right],
     ] : [[box.left, box.right]];
     const row: Array<{ text: string; x: number }> = [];
     for (const [start, end] of slots) {
@@ -300,6 +335,7 @@ function fontContext(document: Document, style: CSSStyleDeclaration): CanvasRend
     return null;
   context.font = `${style.fontStyle} ${style.fontWeight} 10000px ${style.fontFamily}`;
   context.fontKerning = style.fontKerning as CanvasFontKerning;
+  context.fontVariantCaps = style.fontVariantCaps as CanvasFontVariantCaps;
   context.textRendering = style.fontVariantLigatures === 'none' ? 'optimizeSpeed' : 'auto';
   return context.font.includes('10000px') ? context : null;
 }
@@ -334,7 +370,7 @@ function wordMeasure(run: HTMLElement, exactHeight = 0): { (text: string): numbe
 }
 
 function paragraphWidth(paragraph: HTMLElement, style: CSSStyleDeclaration): number {
-  const measured = paragraph.getBoundingClientRect().width;
+  const measured = paragraph.getClientRects()[0]?.width ?? 0; // A paragraph over two columns is no wider than one.
   const declared = /^([\d.]+)(px|pt)$/.exec(paragraph.style.width);
   const resolved = declared ? Number(declared[1]) * (declared[2] === 'pt' ? 4 / 3 : 1) : Number.parseFloat(style.width);
   // Client rectangles and computed widths can lose subpixel precision. Prefer
@@ -342,6 +378,7 @@ function paragraphWidth(paragraph: HTMLElement, style: CSSStyleDeclaration): num
   return Math.abs(resolved - measured) < 1 / 64 ? resolved : measured;
 }
 
+/** A word, or the part of one up to a place where a line may break inside it, as after a hyphen (then `gap` is 0). */
 type MeasuredWord = { text: string; width: number; spaces: number; gap: number };
 type LineChoice = { start: number; end: number; available: number; natural: number; spaces: number };
 
@@ -395,7 +432,7 @@ function chooseLines(words: MeasuredWord[], width: number, indent: number, moder
 
 /** Resolve plain line contents before pagination, using the shared advance model. */
 function fitWordLines(paragraph: HTMLElement, run: HTMLElement, modernJustification: boolean,
-  checkpoint?: () => void, exact = false): 'fitted' | 'unchanged' | null {
+  checkpoint?: () => void, exact = false, besideOthers = false): 'fitted' | 'unchanged' | null {
   const view = run.ownerDocument.defaultView!;
   const style = view.getComputedStyle(paragraph);
   const runStyle = view.getComputedStyle(run);
@@ -403,9 +440,7 @@ function fitWordLines(paragraph: HTMLElement, run: HTMLElement, modernJustificat
   modernJustification &&= !wordPerfect;
   const scale = characterScale(runStyle);
   const text = run.textContent!;
-  // Hyphens/slashes and nonordinary spaces have additional break opportunities.
-  // Pictures and columns retain their separately measured flow.
-  if (runStyle.whiteSpace !== 'pre-wrap' || /[^\u0020-\u007e\u00c0-\u024f]|[-/]/u.test(text) ||
+  if (runStyle.whiteSpace !== 'pre-wrap' || UNPLACED_TEXT.test(text) ||
       !/^-?[\d.]+px$/.test(style.textIndent) || style.wordBreak !== 'normal' ||
       (!['normal', '0px'].includes(runStyle.wordSpacing) &&
        !run.style.getPropertyValue('--docx-word-space-compression'))) return null;
@@ -413,12 +448,12 @@ function fitWordLines(paragraph: HTMLElement, run: HTMLElement, modernJustificat
   const width = paragraphWidth(paragraph, style);
   const indent = Number.parseFloat(style.textIndent) || 0;
   if (!measure || !(width > 0) || !(width - indent > 0)) return null;
+  const range = run.ownerDocument.createRange();
+  // Only a justified paragraph shows whether a picture or a column's edge narrows its lines.
+  if (besideOthers && (style.textAlign !== 'justify' || !fillsBand([run.firstChild as Text], range, width, indent))) return null;
   const space = measure(' ');
-  const words = Array.from(text.matchAll(/\S+ */gu), (match, index) => {
-    if ((index & 63) === 0) checkpoint?.();
-    const word = match[0].trimEnd(), spaces = match[0].length - word.length;
-    return { text: match[0], width: measure(word), spaces, gap: spaces * space };
-  });
+  const words: PlacedWord[] = [];
+  appendWords(words, text, 0, measure, innerBreaks([paragraph], range, checkpoint).get(paragraph), checkpoint);
   if (!words.length || words.some(w => w.width > width) || words[0].width > width - indent) return null;
   const choices = chooseLines(words, width, indent, modernJustification, wordPerfect, checkpoint);
   if (!choices) return null;
@@ -432,7 +467,6 @@ function fitWordLines(paragraph: HTMLElement, run: HTMLElement, modernJustificat
     let offset = 0, top = NaN;
     for (const word of words) {
       checkpoint?.();
-      const range = run.ownerDocument.createRange();
       range.setStart(run.firstChild, offset);
       range.setEnd(run.firstChild, offset + word.text.trimEnd().length);
       if (range.getClientRects().length !== 1) break;
@@ -444,8 +478,9 @@ function fitWordLines(paragraph: HTMLElement, run: HTMLElement, modernJustificat
       measured[measured.length - 1] += word.text;
       offset += word.text.length;
     }
+    // The painter places whole words, so a line that ends inside one needs a line box of its own.
     if (offset === text.length && rows.length === measured.length &&
-        rows.every((row, index) => row.text === measured[index])) {
+        rows.every((row, index) => row.text === measured[index] && (index === rows.length - 1 || row.text.endsWith(' ')))) {
       run.setAttribute(FITTED_RUN, '0');
       if (modernJustification || wordPerfect) run.style.setProperty('--docx-word-space-compression', `${-space / 4}px`);
       return 'unchanged';
@@ -477,7 +512,6 @@ function fitWordLines(paragraph: HTMLElement, run: HTMLElement, modernJustificat
   run.replaceChildren(fragment);
   for (let index = 0; index < lines.length; index++) {
     checkpoint?.();
-    const range = run.ownerDocument.createRange();
     range.setStart(lines[index].firstChild!, 0);
     range.setEnd(lines[index].firstChild!, rows[index].text.trimEnd().length);
     const excess = range.getBoundingClientRect().width - rows[index].available;
@@ -530,66 +564,158 @@ function textRects(paragraph: HTMLElement, range: Range): (begin: number, end: n
   };
 }
 
-type CondensedWord = MeasuredWord & { begin: number; end: number };
+type PlacedWord = MeasuredWord & { begin: number; end: number };
 
-/** Word's lines for an HTML-painted justified paragraph when at least one of them is condensed. */
-function planCondensedLines(paragraph: HTMLElement, modernJustification: boolean,
-  measureFor: (run: HTMLElement) => ((text: string) => number) | null, range: Range, checkpoint?: () => void):
-  { paragraph: HTMLElement; words: CondensedWord[]; rows: LineChoice[] } | null {
-  const document = paragraph.ownerDocument, view = document.defaultView!;
-  const style = view.getComputedStyle(paragraph);
-  const wordPerfect = wordPerfectJustified(paragraph, style);
-  modernJustification &&= !wordPerfect;
-  if (paragraph.hasAttribute(CONDENSED) || style.textAlign !== 'justify' || !(modernJustification || wordPerfect)
-    || style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' || style.wordBreak !== 'normal'
-    || ['top', 'right', 'bottom', 'left'].some(side => style.getPropertyValue(`padding-${side}`) !== '0px'
-      || style.getPropertyValue(`border-${side}-width`) !== '0px')) return null;
-  const texts = inlineTexts(paragraph);
-  if (!texts.length) return null;
-  // Only ordinary inline runs flow here; a list marker may lead the first line.
-  for (const element of Array.from(paragraph.querySelectorAll<HTMLElement>('*'))) {
-    checkpoint?.();
-    const marker = element.closest<HTMLElement>('[data-list-marker]');
-    if (marker) {
-      if (marker.compareDocumentPosition(texts[0]) & view.Node.DOCUMENT_POSITION_PRECEDING) return null;
+/**
+ * Add one text's words to a paragraph's, cut where a line can break inside them. A word can go on from
+ * the text before it. False when the paragraph starts with a space.
+ */
+function appendWords(words: PlacedWord[], text: string, offset: number, measure: (text: string) => number,
+  breaks: Set<number> | undefined, checkpoint?: () => void): boolean {
+  for (const match of text.matchAll(/ +|[^ ]+/gu)) {
+    if ((words.length & 63) === 0) checkpoint?.();
+    let begin = offset + match.index!;
+    const end = begin + match[0].length;
+    if (match[0][0] === ' ') {
+      const last = words.at(-1);
+      if (!last) return false;
+      last.text += match[0]; last.spaces += match[0].length; last.gap += measure(match[0]);
       continue;
     }
-    const s = view.getComputedStyle(element);
-    if (!['span', 'a'].includes(element.localName) || element.matches('[data-field], [data-comment-id]')
-      || s.display !== 'inline' || s.cssFloat !== 'none' || !['static', 'relative'].includes(s.position)
-      || [s.left, s.right].some(side => !['auto', '0px'].includes(side)) || s.verticalAlign !== 'baseline'
-      || ['transform', 'translate', 'rotate', 'scale'].some(property => s.getPropertyValue(property) !== 'none')
-      || s.textTransform !== 'none' || s.fontVariantCaps !== 'normal' || !['normal', '100%'].includes(s.fontStretch)
-      || !['normal', '0px'].includes(s.letterSpacing) || !['normal', '0px'].includes(s.wordSpacing)
-      || characterScale(s) !== 1) return null;
-  }
-  // Each word's text spans one or more runs; its gap is the advance of the spaces after it.
-  const words: CondensedWord[] = [];
-  let offset = 0;
-  for (const text of texts) {
-    const parent = text.parentElement!;
-    // Hyphens/slashes and nonordinary spaces have additional break opportunities.
-    if (view.getComputedStyle(parent).whiteSpace !== 'pre-wrap' || /[^\u0020-\u007e\u00c0-\u024f]|[-/]/u.test(text.data))
-      return null;
-    const measure = measureFor(parent);
-    if (!measure) return null;
-    for (const match of text.data.matchAll(/ +|[^ ]+/gu)) {
-      if ((words.length & 63) === 0) checkpoint?.();
-      const piece = match[0], last = words.at(-1), begin = offset + match.index!;
-      if (piece[0] === ' ') {
-        if (!last) return null;
-        last.text += piece; last.spaces += piece.length; last.gap += measure(piece);
-      } else if (last && !last.spaces) {
-        last.text += piece; last.width += measure(piece); last.end = begin + piece.length;
-      } else words.push({ text: piece, width: measure(piece), spaces: 0, gap: 0, begin, end: begin + piece.length });
+    while (begin < end) {
+      let to = begin + 1;
+      while (to < end && !breaks?.has(to)) to++;
+      const piece = text.slice(begin - offset, to - offset), last = words.at(-1);
+      if (last && !last.spaces && !breaks?.has(begin)) {
+        last.text += piece; last.width += measure(piece); last.end = to;
+      } else words.push({ text: piece, width: measure(piece), spaces: 0, gap: 0, begin, end: to });
+      begin = to;
     }
+  }
+  return true;
+}
+
+// Text measured one word at a time. Other scripts, wide and private-use characters, controls and soft
+// hyphens need a line model of their own.
+const UNMEASURED = /[^\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Common}\p{Script=Inherited}]|[\p{Cc}\p{Bidi_Control}\u00ad\u2028\u2029\u2e80-\u{10ffff}]/u;
+// Characters beside which a line may break without a space. Letters, digits, quotation marks and closing
+// punctuation never break from each other.
+const BREAKABLE = /[^\p{L}\p{M}\p{N} \u00a0\u202f.,:;'"()\u2018\u2019\u201c\u201d]|(?<=[.,:;)])\(/gu;
+
+/**
+ * Where a line can break inside a word (after a hyphen, around a dash), as offsets into each paragraph's
+ * text. The browser decides: in a paragraph without any room, each piece that may stand alone does.
+ */
+function innerBreaks(paragraphs: HTMLElement[], range: Range, checkpoint?: () => void): Map<HTMLElement, Set<number>> {
+  const probes = paragraphs.flatMap(paragraph => {
+    checkpoint?.();
+    const text = inlineTexts(paragraph).map(node => node.data).join('');
+    const offsets = new Set(Array.from(text.matchAll(BREAKABLE), match => [match.index!, match.index! + match[0].length]).flat()
+      .filter(at => at > 0 && at < text.length && text[at - 1] !== ' ' && text[at] !== ' '));
+    return offsets.size ? [{ paragraph, offsets, authored: paragraph.getAttribute('style') }] : [];
+  });
+  for (const { paragraph } of probes) for (const [property, value] of [['width', '0'], ['text-indent', '0'], ['overflow-wrap', 'normal']])
+    paragraph.style.setProperty(property, value, 'important');
+  const breaks = new Map(probes.map(({ paragraph, offsets }) => {
+    checkpoint?.();
+    const rect = textRects(paragraph, range);
+    return [paragraph, new Set(Array.from(offsets).filter(at => rect(at, at + 1).left < rect(at - 1, at).right - 1 / 8))];
+  }));
+  for (const { paragraph, authored } of probes)
+    if (authored === null) paragraph.removeAttribute('style'); else paragraph.setAttribute('style', authored);
+  return breaks;
+}
+
+/** Whether every justified line but the last fills the band. A float or a frame beside a line narrows it. */
+function fillsBand(texts: Text[], range: Range, width: number, indent: number): boolean {
+  const lines: DOMRect[] = [];
+  for (const text of texts) {
+    range.selectNodeContents(text);
+    for (const rect of Array.from(range.getClientRects())) {
+      const line = lines.at(-1);
+      if (line && rect.left >= line.right - 1 / 8 && rect.bottom > line.top) line.width = rect.right - line.left;
+      else lines.push(DOMRect.fromRect(rect));
+    }
+  }
+  // The spaces a line ends with hang past the band.
+  return lines.slice(0, -1).every((line, index) => line.width >= (index ? width : width - indent) - 1);
+}
+
+/** What the margins, borders and padding of the inline elements that start (or end) with this text add to its line. */
+function inlineEdge(text: Text, paragraph: HTMLElement, side: 'left' | 'right'): number {
+  const sibling = side === 'left' ? 'previousSibling' : 'nextSibling';
+  let width = 0;
+  for (let node: Node = text; node.parentElement !== paragraph && !node[sibling]; node = node.parentElement!) {
+    const s = paragraph.ownerDocument.defaultView!.getComputedStyle(node.parentElement!);
+    for (const edge of [`margin-${side}`, `border-${side}-width`, `padding-${side}`]) width += Number.parseFloat(s.getPropertyValue(edge)) || 0;
+  }
+  return width;
+}
+
+/** Ordinary inline content: it adds nothing to a line but its text and its own edges. */
+function isInlineText(element: HTMLElement, s: CSSStyleDeclaration): boolean {
+  return ['span', 'a', 'ins', 'del', 'sup', 'sub', 'b', 'i', 'u', 's'].includes(element.localName) && !element.matches('[data-field]')
+    && s.display === 'inline' && s.cssFloat === 'none' && ['static', 'relative'].includes(s.position)
+    && [s.left, s.right].every(side => ['auto', '0px'].includes(side))
+    && ['transform', 'translate', 'rotate', 'scale'].every(property => s.getPropertyValue(property) === 'none')
+    && ['none', 'uppercase'].includes(s.textTransform) && ['normal', '100%'].includes(s.fontStretch)
+    && ['normal', '0px'].includes(s.wordSpacing) && characterScale(s) === 1;
+}
+
+/**
+ * The text a justified paragraph's lines are chosen from, or null when something else shares its lines.
+ * What stands before the last list marker, tab or inline box (`lead`) only narrows the first line.
+ */
+function justifiedText(paragraph: HTMLElement, modernJustification: boolean, checkpoint?: () => void):
+  { paragraph: HTMLElement; lead: HTMLElement | undefined; texts: Text[]; offset: number; wordPerfect: boolean } | null {
+  const view = paragraph.ownerDocument.defaultView!, style = view.getComputedStyle(paragraph);
+  const wordPerfect = wordPerfectJustified(paragraph, style);
+  if (!paragraph.getClientRects().length || paragraph.hasAttribute(CONDENSED)
+    || style.textAlign !== 'justify' || !(modernJustification || wordPerfect) || style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' || style.wordBreak !== 'normal'
+    || ['top', 'right', 'bottom', 'left'].some(side => style.getPropertyValue(`padding-${side}`) !== '0px'
+      || style.getPropertyValue(`border-${side}-width`) !== '0px')) return null;
+  let lead: HTMLElement | undefined;
+  for (const element of Array.from(paragraph.querySelectorAll<HTMLElement>('*'))) {
+    checkpoint?.();
+    if (lead?.contains(element)) continue;
+    const s = view.getComputedStyle(element);
+    if (element.dataset.listMarker !== 'true' && isInlineText(element, s)) continue;
+    if (element.dataset.listMarker !== 'true' && !s.display.startsWith('inline-') || s.cssFloat !== 'none'
+      || !['static', 'relative'].includes(s.position)) return null;
+    lead = element;
+  }
+  const all = inlineTexts(paragraph);
+  const texts = all.filter(text => !lead || lead.compareDocumentPosition(text) === view.Node.DOCUMENT_POSITION_FOLLOWING);
+  const before = all.slice(0, all.length - texts.length).map(text => text.data).join('');
+  // Justification stretches a space before the tab too, so the width up to the text is not known.
+  if (!texts.length || before.includes(' ')
+    || texts.some(text => UNMEASURED.test(text.data)
+      || text.data.includes(' ') && view.getComputedStyle(text.parentElement!).whiteSpace !== 'pre-wrap')) return null;
+  return { paragraph, lead, texts, offset: before.length, wordPerfect };
+}
+
+/** Word's lines for an HTML-painted justified paragraph when at least one of them is condensed. */
+function planCondensedLines({ paragraph, lead, texts, offset, wordPerfect }: NonNullable<ReturnType<typeof justifiedText>>,
+  breaks: Set<number> | undefined, besideOthers: boolean,
+  measureFor: (run: HTMLElement) => ((text: string) => number) | null, range: Range, checkpoint?: () => void):
+  { paragraph: HTMLElement; words: PlacedWord[]; rows: LineChoice[] } | null {
+  const words: PlacedWord[] = [];
+  for (const text of texts) {
+    const measure = measureFor(text.parentElement!);
+    const next = words.length;
+    if (!measure || !appendWords(words, text.data, offset, measure, breaks, checkpoint)) return null;
+    (words[next]?.begin === offset ? words[next] : words[next - 1]).width += inlineEdge(text, paragraph, 'left');
+    words.at(-1)![text.data.endsWith(' ') ? 'gap' : 'width'] += inlineEdge(text, paragraph, 'right');
     offset += text.data.length;
   }
-  const box = paragraph.getBoundingClientRect(), width = paragraphWidth(paragraph, style);
-  // Indents, a list marker and its tab narrow only the first line.
-  const indent = textRects(paragraph, range)(words[0].begin, words[0].end).left - box.left;
-  if (!(width > 0) || words.some(word => word.width > width) || words[0].width > width - indent) return null;
-  const rows = chooseLines(words, width, indent, modernJustification, wordPerfect, checkpoint);
+  if (!words.length) return null;
+  const width = paragraphWidth(paragraph, paragraph.ownerDocument.defaultView!.getComputedStyle(paragraph));
+  const first = textRects(paragraph, range)(words[0].begin, words[0].end), marker = lead?.getBoundingClientRect();
+  if (marker && (first.left < marker.right - 1 / 8 || first.top >= marker.bottom)) return null;
+  const indent = first.left - paragraph.getClientRects()[0].left;
+  if (!(width > 0) || words.some(word => word.width > width) || words[0].width > width - indent
+    || besideOthers && !fillsBand(texts, range, width, indent)) return null;
+  const rows = chooseLines(words, width, indent, !wordPerfect, wordPerfect, checkpoint);
   return rows?.some(row => row.spaces && row.natural > row.available) ? { paragraph, words, rows } : null;
 }
 
@@ -599,25 +725,31 @@ function planCondensedLines(paragraph: HTMLElement, modernJustification: boolean
  * choice. A line Word condenses narrows only its own ordinary spaces, and the browser still
  * justifies it, so glyphs, inline elements and source text stay as they are. Each phase reads or
  * writes every paragraph at once, so a long document is laid out a fixed number of times.
+ * `besideOthers` says that floats or frames may stand beside some of the paragraphs.
  */
-function condenseLines(paragraphs: HTMLElement[], modernJustification: boolean, checkpoint?: () => void): void {
-  // Runs in the same font share one measurer and its word advances.
-  if (!paragraphs.length) return;
+function condenseLines(paragraphs: HTMLElement[], modernJustification: boolean, besideOthers: boolean, checkpoint?: () => void): void {
+  const candidates = paragraphs.flatMap(paragraph => justifiedText(paragraph, modernJustification, checkpoint) ?? []);
+  if (!candidates.length) return;
   const range = paragraphs[0].ownerDocument.createRange();
+  // Runs in the same font share one measurer and its word advances.
   const measurers = new Map<string, ((text: string) => number) | null>();
   const measureFor = (run: HTMLElement) => {
     const s = run.ownerDocument.defaultView!.getComputedStyle(run);
-    const key = [s.fontStyle, s.fontWeight, s.fontSize, s.fontFamily, s.fontKerning, s.fontVariantLigatures, s.fontFeatureSettings].join('|');
+    const key = [s.fontStyle, s.fontWeight, s.fontSize, s.fontFamily, s.fontKerning, s.fontVariantLigatures, s.fontFeatureSettings,
+      s.fontVariantCaps, s.textTransform, s.letterSpacing].join('|');
     if (!measurers.has(key)) {
       const measure = wordMeasure(run), widths = new Map<string, number>();
-      measurers.set(key, measure && (text => widths.get(text) ?? widths.set(text, measure(text)).get(text)!));
+      const tracking = Number.parseFloat(s.letterSpacing) || 0, capitals = s.textTransform === 'uppercase';
+      const advance = (text: string) => measure!(capitals ? text.toUpperCase() : text) + tracking * text.length;
+      measurers.set(key, measure && (text => widths.get(text) ?? widths.set(text, advance(text)).get(text)!));
     }
     return measurers.get(key)!;
   };
-  const plans = paragraphs.flatMap(paragraph => {
+  const breaks = innerBreaks(candidates.map(candidate => candidate.paragraph), range, checkpoint);
+  const plans = candidates.flatMap(candidate => {
     checkpoint?.();
-    const plan = planCondensedLines(paragraph, modernJustification, measureFor, range, checkpoint);
-    return plan ? [{ ...plan, authored: paragraph.getAttribute('style') }] : [];
+    const plan = planCondensedLines(candidate, breaks.get(candidate.paragraph), besideOthers, measureFor, range, checkpoint);
+    return plan ? [{ ...plan, authored: plan.paragraph.getAttribute('style') }] : [];
   });
   // The browser breaks on its own advances: measure every chosen line unwrapped, so each one
   // that overflows the band in this layout is condensed by exactly its own overflow.
@@ -663,32 +795,37 @@ function condenseLines(paragraphs: HTMLElement[], modernJustification: boolean, 
   const matched = plans.map(({ paragraph, words, rows }) => {
     checkpoint?.();
     const rect = textRects(paragraph, range);
-    let line = 0, right = -Infinity;
+    let line = 0, last: DOMRect | undefined;
     const actual = words.map(word => {
       const bounds = rect(word.begin, word.end);
-      if (bounds.left < right - 1 / 8) line++;
-      right = bounds.right;
+      // The next line starts further left, or higher in the next column.
+      if (last && (bounds.left < last.right - 1 / 8 || bounds.bottom <= last.top)) line++;
+      last = bounds;
       return line;
     });
-    return rows.every((row, index) => actual[row.start] === index && actual[row.end] === index);
+    return rows.every((row, index) => actual[row.start] === index && actual[row.end] === index)
+      && paragraph.getBoundingClientRect().width;
   });
   plans.forEach(({ paragraph }, plan) => {
-    if (matched[plan]) { paragraph.setAttribute(CONDENSED, 'true'); return; }
-    for (const condensedLine of Array.from(paragraph.querySelectorAll<HTMLElement>(`[${CONDENSED_LINE}]`))) {
-      const parent = condensedLine.parentElement!;
-      condensedLine.replaceWith(...Array.from(condensedLine.childNodes));
-      parent.normalize();
-    }
+    if (matched[plan]) paragraph.setAttribute(CONDENSED, String(matched[plan])); else releaseLines(paragraph);
   });
+}
+
+/** Give a condensed paragraph its natural spaces back. */
+function releaseLines(paragraph: HTMLElement): void {
+  paragraph.removeAttribute(CONDENSED);
+  for (const line of Array.from(paragraph.querySelectorAll<HTMLElement>(`[${CONDENSED_LINE}]`))) {
+    const parent = line.parentElement!;
+    line.replaceWith(...Array.from(line.childNodes));
+    parent.normalize();
+  }
 }
 
 /** Space-aware positioning for an ordinary, unfragmented left-to-right line box. */
 function positionWords(paragraph: HTMLElement, run: HTMLElement,
   rows: Map<number, Array<{ text: string; x: number }>>, checkpoint?: () => void): void {
   if (!run.hasAttribute(FITTED_RUN)) return;
-  // NBSP, soft hyphens and other break controls need their own model. Retain
-  // the DOM positions for them, including the source's nonbreaking semantics.
-  if (/[^\u0020-\u007e\u00c0-\u024f]/u.test(run.textContent!)) return;
+  if (UNPLACED_TEXT.test(run.textContent!)) return;
   const view = run.ownerDocument.defaultView!;
   const style = view.getComputedStyle(run);
   if (style.whiteSpace !== 'pre-wrap') return;
@@ -751,7 +888,7 @@ export function createFootnoteTextPreparer(registry: HTMLElement | null, checkpo
     if (anchor) sources.set(anchor, !sources.has(anchor) && !!plainRun(paragraph)
       && paragraph.ownerDocument.defaultView!.getComputedStyle(paragraph).display === 'block');
   }
-  return root => {
+  const fitScaled = (root: HTMLElement): boolean => {
     if (!eligible) return true;
     for (const paragraph of paragraphsIn(root)) {
       checkpoint?.();
@@ -794,12 +931,28 @@ export function createFootnoteTextPreparer(registry: HTMLElement | null, checkpo
     }
     return true;
   };
+  // Every measured and final copy of a note comes through here, so all have the same lines.
+  return root => {
+    if (!fitScaled(root)) return false;
+    const paragraphs = paragraphsIn(root).filter(paragraph => paragraph.closest('[data-footnote-id]') && !paragraph.closest('table'));
+    // A note can go on in another section, whose columns are not as wide as those its lines were chosen for.
+    for (const paragraph of paragraphs.filter(p => p.hasAttribute(CONDENSED)
+      && p.getBoundingClientRect().width !== Number(p.getAttribute(CONDENSED)))) releaseLines(paragraph);
+    condenseLines(paragraphs, compatibilityMode(root) >= 15, true, checkpoint);
+    return true;
+  };
+}
+
+function compatibilityMode(root: HTMLElement): number {
+  return Number(root.closest('[data-docx-compatibility-mode]')?.getAttribute('data-docx-compatibility-mode') ??
+    root.ownerDocument.body.getAttribute('data-docx-compatibility-mode') ?? 14);
 }
 
 function prepareText(root: HTMLElement, checkpoint: (() => void) | undefined, owners: 'body' | 'tables' | 'running' | 'notes' | 'all'): number {
-  const mode = Number(root.closest('[data-docx-compatibility-mode]')?.getAttribute('data-docx-compatibility-mode') ??
-    root.ownerDocument.body.getAttribute('data-docx-compatibility-mode') ?? 14);
-  if (owners !== 'notes' && !plainFlow(root)) return 0;
+  const mode = compatibilityMode(root);
+  // Beside graphics and frames only the choice of justified lines is safe: it checks each paragraph's width.
+  const plain = owners === 'notes' || plainFlow(root);
+  if (!plain && owners === 'running') return 0;
   const view = root.ownerDocument.defaultView;
   if (!view) return 0;
   const fixedTables = new Map<HTMLTableElement, boolean>();
@@ -820,7 +973,7 @@ function prepareText(root: HTMLElement, checkpoint: (() => void) | undefined, ow
   let prepared = 0;
   const condensable: HTMLElement[] = [];
   let picture: boolean | undefined;
-  const pictures = () => picture ??= root.querySelector('img') !== null;
+  const pictures = () => picture ??= root.querySelector(`img,${WRAPPED_DRAWING}`) !== null;
   for (const paragraph of paragraphsIn(root)) {
     checkpoint?.();
     if (paragraph.hasAttribute(PREPARED)) continue;
@@ -845,8 +998,8 @@ function prepareText(root: HTMLElement, checkpoint: (() => void) | undefined, ow
     };
     // Other inline content keeps its HTML layout and paint, with Word's justified line choices.
     const condense = () => style.textAlign === 'justify' && owners !== 'running' && owners !== 'notes'
-      && !pictures() && !inColumns() && condensable.push(paragraph);
-    const run = plainRun(paragraph, false, exact);
+      && condensable.push(paragraph);
+    const run = plain ? plainRun(paragraph, false, exact) : null;
     if (!run) { condense(); continue; }
     const runStyle = view.getComputedStyle(run);
     const scale = characterScale(runStyle);
@@ -873,19 +1026,18 @@ function prepareText(root: HTMLElement, checkpoint: (() => void) | undefined, ow
     // existing flow until both their layout and paint can apply the same scale.
     if (scale !== 1 && (exact || column || pictures() ||
       paragraph.closest('[data-hf-type], #pagination-hf-registry'))) continue;
-    if (exact && (style.textAlign !== 'justify' || !['auto', 'start', 'left'].includes(style.textAlignLast) ||
-      column || pictures())) continue;
+    if (exact && (style.textAlign !== 'justify' || !['auto', 'start', 'left'].includes(style.textAlignLast))) continue;
+    const besideOthers = column || pictures();
     // Exact lines keep their HTML baseline/ink handling and full declared pitch.
     if (exact) {
-      if (fitWordLines(paragraph, run, true, checkpoint, true) === 'fitted') prepared++;
+      if (fitWordLines(paragraph, run, true, checkpoint, true, besideOthers) === 'fitted') prepared++;
       continue;
     }
     const previousStyle = run.getAttribute('style');
     run.style.fontKerning = kerning;
     run.style.lineHeight = `${height}px`;
     run.style.setProperty('--docx-word-native-height', `${nativeHeight}px`);
-    const fitted = !column && !pictures()
-      ? fitWordLines(paragraph, run, mode >= 15 && style.textAlign === 'justify', checkpoint) : null;
+    const fitted = fitWordLines(paragraph, run, mode >= 15 && style.textAlign === 'justify', checkpoint, false, besideOthers);
     if (scale !== 1 && fitted === null) {
       if (previousStyle === null) run.removeAttribute('style'); else run.setAttribute('style', previousStyle);
       continue;
@@ -901,7 +1053,7 @@ function prepareText(root: HTMLElement, checkpoint: (() => void) | undefined, ow
     paragraph.setAttribute(PREPARED, 'true');
     prepared++;
   }
-  condenseLines(condensable, mode >= 15, checkpoint);
+  condenseLines(condensable, mode >= 15, !plain || pictures(), checkpoint);
   return prepared;
 }
 
@@ -920,6 +1072,7 @@ export function paintWordText(root: HTMLElement, checkpoint?: () => void): numbe
   if (!view) return 0;
   const paragraphs = Array.from(root.querySelectorAll<HTMLElement>(`[${PREPARED}]`));
   const allPictures = Array.from(root.querySelectorAll('img'));
+  const wrapsDrawings = root.querySelector(WRAPPED_DRAWING) !== null;
   const storyPictures = new Map<Element, HTMLImageElement[]>();
   const columnOf = (paragraph: HTMLElement): HTMLElement | null => {
     for (let parent = paragraph.parentElement; parent && parent !== root; parent = parent.parentElement)
@@ -970,7 +1123,7 @@ export function paintWordText(root: HTMLElement, checkpoint?: () => void): numbe
     const story = paragraph.closest('.page-header, .page-footer, .page-footnotes');
     if (story && !storyPictures.has(story)) storyPictures.set(story, Array.from(story.querySelectorAll('img')));
     const pictures = story ? storyPictures.get(story)! : allPictures;
-    const hasPictures = pictures.length > 0;
+    const hasPictures = pictures.length > 0 || wrapsDrawings && !story;
     const column = columnOf(paragraph);
     if (column && fragmentedColumns.has(column)) {
       paragraph.removeAttribute(PREPARED);
@@ -1006,7 +1159,9 @@ export function paintWordText(root: HTMLElement, checkpoint?: () => void): numbe
     }
     if (!rows.size || splitWord) continue;
     if (!hasPictures && !column) positionWords(paragraph, run, rows, checkpoint);
-    if (pictures.length === 1) rows = contourRows(pictures[0], paragraph, run, rows.size, checkpoint) ?? rows;
+    const outline = paragraph.dataset.docxFollowsOutline ? placedOutline(paragraph)
+      : pictures.length === 1 ? pictureOutline(pictures[0], paragraph) : null;
+    if (outline) rows = contourRows(outline, paragraph, run, rows.size, checkpoint) ?? rows;
     // Cells flow independently: rounding inside one cell must not move a
     // neighboring cell or the body paragraph following the table.
     const flow = paragraph.closest('td, th') ??

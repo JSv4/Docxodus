@@ -22,7 +22,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const FONT_CONTRACT_FILE = resolve(__dirname, 'fonts.conf');
 
 export type FontContractEntry = FontSubstitutionEntry;
-export const FONT_CONTRACT = FONT_SUBSTITUTION_CONTRACT;
 
 /**
  * Test-environment install hints. These intentionally stay out of the browser-portable
@@ -36,6 +35,10 @@ export const FONT_CONTRACT_PACKAGES: Readonly<Record<string, string>> = Object.f
   Arial: 'fonts-liberation2',
   'Courier New': 'fonts-liberation2',
 });
+
+/** The families the corpus uses and `fonts.conf` pins; the shipped table also covers others. */
+export const FONT_CONTRACT: readonly Readonly<FontContractEntry>[] =
+  FONT_SUBSTITUTION_CONTRACT.filter(entry => entry.family in FONT_CONTRACT_PACKAGES);
 
 export interface ResolvedFont {
   family: string;

@@ -1,6 +1,7 @@
 ﻿#nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Xml.Linq;
@@ -736,6 +737,247 @@ public class DocxSessionRevisionTests
 
         Assert.Empty(s.ListRevisions());
         Assert.Equal(VisibleText(oracle.DocumentByteArray), VisibleText(s.Save()));
+    }
+
+    // ─── Paragraph format changes beside a revised paragraph mark ─────────
+
+    private const string Stamp = "w:author=\"Alice\" w:date=\"2026-01-02T03:04:05Z\"";
+
+    /// <summary>
+    /// "head" and "tail", with the first paragraph's mark revised as <paramref name="kind"/>. Each paragraph has the style
+    /// <c>Is</c> and a pending change from the style <c>Was</c> (w:id 2 and 4), on its mark's run properties when
+    /// <paramref name="onMark"/>; its text is live or <paramref name="kind"/>.
+    /// </summary>
+    private static byte[] JoinDoc(string kind, bool onMark,
+        (string? Was, string? Is, bool Revised) first, (string? Was, string? Is, bool Revised) second)
+    {
+        string Paragraph(string text, int id, string mark, (string? Was, string? Is, bool Revised) p)
+        {
+            var (container, style) = onMark ? ("w:rPr", "w:rStyle") : ("w:pPr", "w:pStyle");
+            string Style(string? name) => string.IsNullOrEmpty(name) ? "" : $"<{style} w:val=\"{name}\"/>";
+            string change = p.Was is null ? "" :
+                $"<{container}Change w:id=\"{id}\" {Stamp}><{container}>{Style(p.Was)}</{container}></{container}Change>";
+            string markProperties = onMark ? mark + Style(p.Is) + change : mark;
+            string properties = (onMark ? "" : Style(p.Is)) + (markProperties == "" ? "" : $"<w:rPr>{markProperties}</w:rPr>") +
+                (onMark ? "" : change);
+            string element = kind == "del" && p.Revised ? "w:delText" : "w:t";
+            string run = $"<w:r><{element}>{text}</{element}></w:r>";
+            return "<w:p>" + (properties == "" ? "" : $"<w:pPr>{properties}</w:pPr>") +
+                (p.Revised ? $"<w:{kind} w:id=\"{id + 1}\" {Stamp}>{run}</w:{kind}>" : run) + "</w:p>";
+        }
+        return Ir.IrTestDocuments.FromBodyXml(
+            Paragraph("head", 2, $"<w:{kind} w:id=\"1\" {Stamp}/>", first) + Paragraph("tail", 4, "", second)).DocumentByteArray;
+    }
+
+    /// <summary>Each paragraph's text, style (or alignment) and mark style.</summary>
+    private static string[] Styled(byte[] bytes) => MainDocumentRoot(bytes).Descendants(W.p).Select(p =>
+        $"{string.Concat(p.Descendants(W.t).Select(t => t.Value))}:{string.Concat(p.Elements(W.pPr).Elements().Attributes(W.val).Select(a => a.Value))}" +
+        $":{(string?)p.Element(W.pPr)?.Element(W.rPr)?.Element(W.rStyle)?.Attribute(W.val)}").ToArray();
+
+    /// <summary>The style each paragraph had and has, whether its text goes with the first mark, and the pending change
+    /// (by w:id) the joined paragraph keeps.</summary>
+    public static IEnumerable<object?[]> JoinedParagraphs() =>
+        from onMark in new[] { false, true }
+        from row in new object?[][]
+        {
+            // The second paragraph never changed, so the first's pending change goes with its text.
+            new object?[] { "Old", "New", false, null, "New", true, "2" },
+            new object?[] { "Old", "New", false, null, "New", false, "2" },
+            new object?[] { "Old", null, false, null, null, true, "2" },
+            // Both have one. The one whose text is left stays, the second's when both texts are.
+            new object?[] { "Old", "New", false, "Other", "New", true, "2" },
+            new object?[] { "Old", "New", false, "Other", "New", false, "4" },
+            new object?[] { null, "New", false, "Other", "New", true, "4" },
+            new object?[] { null, "New", false, "", "New", true, "4" },
+            // The joined paragraph has the second's style, which the first's change says nothing about.
+            new object?[] { "Old", "New", false, null, "Other", true, null },
+            new object?[] { "Old", "New", false, "Old", "Other", true, "4" },
+            // Nothing of the first paragraph is left for its change to be about.
+            new object?[] { "Old", "New", true, null, "New", false, null },
+        }
+        select row.Prepend(onMark).ToArray();
+
+    [Theory]
+    [MemberData(nameof(JoinedParagraphs))]
+    public void DS651_AcceptingADeletedMark_KeepsThePendingFormatChangeOfTheTextThatIsLeft(bool onMark,
+        string? firstWas, string? firstIs, bool firstGoes, string? secondWas, string? secondIs, bool secondGoes, string? kept)
+    {
+        var bytes = JoinDoc("del", onMark, (firstWas, firstIs, firstGoes), (secondWas, secondIs, secondGoes));
+        string text = (firstGoes ? "" : "head") + (secondGoes ? "" : "tail");
+        string Joined(string? style) => onMark ? $"{text}::{style}" : $"{text}:{style}:";
+        foreach (bool acceptFormat in new[] { true, false })
+        {
+            using var s = new DocxSession(bytes);
+            var before = s.ListRevisions();
+            Assert.True(s.AcceptRevision(before.Single(r => r.Type == "delete").Id).Success);
+
+            Assert.Equal(before.Where(r => r.ConstituentIds.Contains(kept)).Select(r => r.Id), s.ListRevisions().Select(r => r.Id));
+            Assert.Equal(new[] { Joined(secondIs) }, Styled(s.Save()));
+            PackageValidation.AssertValid(s.Save(), FileFormatVersions.Office2019);
+
+            foreach (var format in s.ListRevisions())
+                Assert.True((acceptFormat ? s.AcceptRevision(format.Id) : s.RejectRevision(format.Id)).Success);
+            var expected = acceptFormat || kept is null ? secondIs : kept == "2" ? firstWas : secondWas;
+            Assert.Equal(new[] { Joined(expected) }, Styled(s.Save()));
+            Assert.False(HasRevisionMarkup(s.Save()));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(JoinedParagraphs))]
+    public void DS652_ResolvingEverythingBesideARevisedMark_GivesOneDocument_InBulkAndOneByOne(bool onMark,
+        string? firstWas, string? firstIs, bool firstGoes, string? secondWas, string? secondIs, bool secondGoes, string? kept)
+    {
+        _ = kept;
+        string Paragraph(string text, string? style) => onMark ? $"{text}::{style}" : $"{text}:{style}:";
+        foreach (var kind in new[] { "del", "ins" })
+        {
+            var bytes = JoinDoc(kind, onMark, (firstWas, firstIs, firstGoes), (secondWas, secondIs, secondGoes));
+            foreach (bool accept in new[] { true, false })
+            {
+                var (first, second) = accept ? (firstIs, secondIs) : (firstWas ?? firstIs, secondWas ?? secondIs);
+                var expected = accept == (kind == "del")
+                    ? new[] { Paragraph((firstGoes ? "" : "head") + (secondGoes ? "" : "tail"), second) }
+                    : new[] { Paragraph("head", first), Paragraph("tail", second) };
+                using var bulk = new DocxSession(bytes);
+                Assert.True((accept ? bulk.AcceptAllRevisions() : bulk.RejectAllRevisions()).Success);
+                foreach (var resolved in new[] { bulk.Save(), ResolveOneByOne(bytes, accept) })
+                {
+                    Assert.Equal(expected, Styled(resolved));
+                    Assert.DoesNotContain(MainDocumentRoot(resolved).Descendants(W.pPr), pPr => !pPr.HasElements);
+                }
+            }
+        }
+    }
+
+    private static byte[] ResolveOneByOne(byte[] bytes, bool accept)
+    {
+        using var s = new DocxSession(bytes);
+        while (s.ListRevisions() is { Count: > 0 } pending)
+            Assert.True((accept ? s.AcceptRevision(pending[0].Id) : s.RejectRevision(pending[0].Id)).Success);
+        return s.Save();
+    }
+
+    [Fact]
+    public void DS657_AcceptingADeletedMarkThatWasInserted_LeavesTheNextParagraphsFormattingAlone()
+    {
+        // The original has no such mark, so rejecting what is left has to give the original's one paragraph.
+        using var s = new DocxSession(Ir.IrTestDocuments.FromBodyXml(
+            $"<w:p><w:pPr><w:pStyle w:val=\"New\"/><w:rPr><w:ins w:id=\"1\" {Stamp}/><w:del w:id=\"2\" {Stamp}/></w:rPr>" +
+            $"<w:pPrChange w:id=\"3\" {Stamp}><w:pPr><w:pStyle w:val=\"Old\"/></w:pPr></w:pPrChange></w:pPr>" +
+            $"<w:ins w:id=\"4\" {Stamp}><w:r><w:t>head</w:t></w:r></w:ins></w:p>" +
+            "<w:p><w:pPr><w:pStyle w:val=\"New\"/></w:pPr><w:r><w:t>tail</w:t></w:r></w:p>").DocumentByteArray);
+
+        Assert.True(s.AcceptRevision(s.ListRevisions().Single(r => r.Type == "delete").Id).Success);
+        Assert.True(s.RejectAllRevisions().Success);
+        Assert.Equal(new[] { "tail:New:" }, Styled(s.Save()));
+    }
+
+    [Fact]
+    public void DS658_AcceptingADeletedMark_ComparesTheNumberingOfTwoItems_NotItsRevisionMarks()
+    {
+        string Item(string text, int id, string mark, string change) =>
+            $"<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/><w:ins w:id=\"{id}\" {Stamp}/></w:numPr>{mark}{change}</w:pPr>" +
+            $"<w:r><w:t>{text}</w:t></w:r></w:p>";
+        using var s = new DocxSession(Ir.IrTestDocuments.FromBodyXml(
+            Item("head", 1, $"<w:rPr><w:del w:id=\"2\" {Stamp}/></w:rPr>", $"<w:pPrChange w:id=\"3\" {Stamp}><w:pPr/></w:pPrChange>") +
+            Item("tail", 4, "", "")).DocumentByteArray);
+
+        Assert.True(s.AcceptRevision(s.ListRevisions().Single(r => r.Type == "delete").Id).Success);
+        Assert.Equal(new[] { "3" }, s.ListRevisions().Single(r => r.Type == "format").ConstituentIds);
+    }
+
+    [Theory]
+    [InlineData("del", false)]
+    [InlineData("del", true)]
+    [InlineData("ins", false)]
+    [InlineData("ins", true)]
+    public void DS653_AFormatChangeBetweenARevisedMarkAndItsText_DoesNotSplitTheirEntry(string kind, bool onMark)
+    {
+        using var plain = new DocxSession(JoinDoc(kind, onMark, (null, "New", false), (null, "New", true)));
+        var expected = Assert.Single(plain.ListRevisions());
+        Assert.Equal("¶tail", expected.Text);
+
+        foreach (bool accept in new[] { true, false })
+        {
+            using var s = new DocxSession(JoinDoc(kind, onMark, (null, "New", false), ("Old", "New", true)));
+            var entries = s.ListRevisions();
+            Assert.Equal(new[] { expected.Type, "format" }, entries.Select(r => r.Type));
+            // The same id as without the format change, whether that is pending or resolved.
+            Assert.Equal(expected.Id, entries[0].Id);
+            Assert.True((accept ? s.AcceptRevision(entries[1].Id) : s.RejectRevision(entries[1].Id)).Success);
+            Assert.Equal(expected.Id, Assert.Single(s.ListRevisions()).Id);
+        }
+    }
+
+    [Fact]
+    public void DS654_ADeletionToTheEndOfTheDocument_AsWordWritesIt_IsOneEntryBesideItsFormatChanges()
+    {
+        // Word 2016: the mark before the deleted paragraphs is deleted, the document's last mark is not, and each
+        // paragraph after the first has a w:pPrChange.
+        using var s = new DocxSession(File.ReadAllBytes(Path.Combine("..", "..", "..", "..", "TestFiles", "RP", "RP040-Deleted-Paras-at-End.docx")));
+
+        var entries = s.ListRevisions();
+        Assert.Equal(new[] { "delete", "format", "format" }, entries.Select(r => r.Type));
+        Assert.Equal("¶When you click Online Video, you can paste in the embed code for the video you want to add.¶" +
+            "You can also type a keyword to search online for the video that best fits your document.", entries[0].Text);
+
+        Assert.True(s.AcceptRevision(entries[0].Id).Success);
+        Assert.Equal(new[] { "Video provides a powerful way to help you prove your point." }, ParagraphTexts(s.Save()));
+        Assert.Equal(entries[2].Id, Assert.Single(s.ListRevisions()).Id);
+    }
+
+    [Theory]
+    // Recorded before the entry above was joined: anything else between two revisions still ends the first one's entry.
+    // Text that stays.
+    [InlineData(JoinedMark + "<w:p><w:pPr><w:pPrChange w:id=\"2\" " + Stamp + "><w:pPr/></w:pPrChange></w:pPr>" +
+        "<w:r><w:t>kept</w:t></w:r>" + DeletedTail + "</w:p>",
+        "rev2-3971f1ecdfacdb493597", "rev2-273b4da1d943f028d4e3", "rev2-11d8532b914a92248b99")]
+    // A numbering revision, and a section's.
+    [InlineData(JoinedMark + "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/><w:ins w:id=\"2\" " + Stamp +
+        "/></w:numPr></w:pPr>" + DeletedTail + "</w:p>",
+        "rev2-3971f1ecdfacdb493597", "rev2-15bb1d2f52a4233426fc", "rev2-11d8532b914a92248b99")]
+    [InlineData(JoinedMark + "<w:p><w:pPr><w:sectPr><w:sectPrChange w:id=\"2\" " + Stamp + "><w:sectPr/></w:sectPrChange></w:sectPr></w:pPr>" +
+        DeletedTail + "</w:p>",
+        "rev2-3971f1ecdfacdb493597", "rev2-5d25a2ef562dc2220ea5", "rev2-11d8532b914a92248b99")]
+    // The format change of a paragraph in a deleted text box, and of a run.
+    [InlineData("<w:p><w:del w:id=\"1\" " + Stamp + "><w:r><w:pict><v:textbox xmlns:v=\"urn:schemas-microsoft-com:vml\"><w:txbxContent>" +
+        "<w:p><w:pPr><w:pPrChange w:id=\"2\" " + Stamp + "><w:pPr/></w:pPrChange></w:pPr></w:p></w:txbxContent></v:textbox></w:pict></w:r></w:del>" +
+        DeletedTail + "</w:p>",
+        "rev2-987993118bde391d8414", "rev2-273b4da1d943f028d4e3", "rev2-11d8532b914a92248b99")]
+    [InlineData("<w:p><w:del w:id=\"1\" " + Stamp + "><w:r><w:rPr><w:b/><w:rPrChange w:id=\"2\" " + Stamp +
+        "><w:rPr/></w:rPrChange></w:rPr><w:delText>one</w:delText></w:r></w:del>" + DeletedTail + "</w:p>",
+        "rev2-987993118bde391d8414", "rev2-a33a399275fef5ae2c7f", "rev2-11d8532b914a92248b99")]
+    public void DS655_OtherRevisionsBetweenTwoDeletions_KeepTheEntriesAndIdsTheyHad(string body, params string[] ids)
+    {
+        using var s = new DocxSession(Ir.IrTestDocuments.FromBodyXml(body).DocumentByteArray);
+        Assert.Equal(ids, s.ListRevisions().Select(r => r.Id));
+    }
+
+    private const string JoinedMark =
+        "<w:p><w:pPr><w:rPr><w:del w:id=\"1\" " + Stamp + "/></w:rPr></w:pPr><w:r><w:t>head</w:t></w:r></w:p>";
+
+    private const string DeletedTail = "<w:del w:id=\"3\" " + Stamp + "><w:r><w:delText>tail</w:delText></w:r></w:del>";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DS656_AComparedEndingWithNewFormatting_ListsEachChangeOnce_AndResolvesOneByOne(bool longer)
+    {
+        static WmlDocument Aligned(params (string Text, string Alignment)[] paragraphs) => Ir.IrTestDocuments.FromBodyXml(string.Concat(
+            paragraphs.Select(p => $"<w:p><w:pPr><w:jc w:val=\"{p.Alignment}\"/></w:pPr><w:r><w:t>{p.Text}</w:t></w:r></w:p>")));
+        var one = Aligned(("shared head", "left"), ("alpha bravo", "center"));
+        var two = Aligned(("shared head", "left"), ("delta echo", "right"), ("golf hotel", "right"));
+        var (left, right) = longer ? (one, two) : (two, one);
+        var redline = DocxCompare.Compare(left, right).DocumentByteArray;
+
+        using (var s = new DocxSession(redline))
+            Assert.Equal(longer
+                    ? new[] { "delete alpha bravo", "format golf hotel", "insert delta echo¶golf hotel" }
+                    : new[] { "delete delta echo¶golf hotel", "format ", "insert alpha bravo" },
+                s.ListRevisions().Select(r => $"{r.Type} {r.Text}").Order(StringComparer.Ordinal));
+        Assert.Equal(Styled(right.DocumentByteArray), Styled(ResolveOneByOne(redline, accept: true)));
+        Assert.Equal(Styled(left.DocumentByteArray), Styled(ResolveOneByOne(redline, accept: false)));
     }
 
     // ─── Undo / errors / session-authored markup ──────────────────────────
