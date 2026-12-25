@@ -18,7 +18,8 @@ async function pages(page: Page, body: string, { scale = 1, header = '', columns
   await page.setContent(`<!doctype html><style>#staging,#output{font:10pt/12pt 'Liberation Mono'}p{margin:0;white-space:pre-wrap}td{padding:0}table{border-collapse:collapse}</style>
     <div id="staging"><div id="pagination-hf-registry" style="display:none"><div data-section="0" data-hf-type="header-default">${header}</div></div>
     <section data-section-index="0" data-page-width="420" data-page-height="240" data-content-width="360" data-content-height="180"
-      data-margin-top="30" data-margin-bottom="30" data-margin-left="30" data-margin-right="30" data-header-height="6" data-footer-height="6" data-cols="${columns}" data-col-gap="40">${body}</section></div><div id="output"></div>`);
+      data-margin-top="30" data-margin-bottom="30" data-margin-left="30" data-margin-right="30" data-header-height="6" data-footer-height="6" data-cols="${columns}" data-col-gap="40"${
+      columns > 1 ? ` style="column-count: ${columns}; column-gap: 40pt;"` : ''}>${body}</section></div><div id="output"></div>`);
   await page.addScriptTag({ path: bundle });
   return page.evaluate(scale => {
     new (window as any).DocxodusPagination.PaginationEngine(document.getElementById('staging'), document.getElementById('output'),

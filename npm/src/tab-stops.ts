@@ -282,13 +282,15 @@ export const tabbedParagraph = (node: Element): HTMLElement | null => node.close
 /** Resolves the tabs of a whole document before it is cut into pages. A section in columns gets a column's width for that. */
 export function resolveDocumentTabs(root: HTMLElement, checkpoint?: () => void): void {
   const sections = Array.from(root.querySelectorAll<HTMLElement>('[data-section-index][data-cols]')).filter(({ dataset }) => Number(dataset.cols) > 1);
-  const widths = sections.map(({ style }) => style.width);
+  const styles = sections.map(({ style }) => [style.width, style.columnCount]);
   for (const { style, dataset } of sections) {
     const count = Number(dataset.cols), gap = Number.parseFloat(dataset.colGap ?? '');
     style.width = `${(Number(dataset.contentWidth) - (Number.isFinite(gap) ? gap : 36) * (count - 1)) / count}pt`;
+    // The section's own columns would divide that width again.
+    style.columnCount = 'auto';
   }
   resolveTabStops(unresolvedTabs(root), checkpoint);
-  sections.forEach(({ style }, index) => { style.width = widths[index]; });
+  sections.forEach(({ style }, index) => { [style.width, style.columnCount] = styles[index]; });
 }
 
 /** Makes a change that splits and moves texts, and leaves the selection's ends at the characters they were at. */
