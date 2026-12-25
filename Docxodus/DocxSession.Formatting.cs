@@ -236,7 +236,7 @@ public sealed partial class DocxSession
 
     /// <summary>Return the existing w:pPr child of <paramref name="name"/> (attributes intact),
     /// or slot a new empty one in at its correct CT_PPr position.</summary>
-    private static XElement GetOrCreatePPrChild(XElement pPr, XName name)
+    internal static XElement GetOrCreatePPrChild(XElement pPr, XName name)
     {
         var child = pPr.Element(name);
         if (child is null)

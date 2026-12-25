@@ -28,19 +28,7 @@ OUTPUT="$(cd "$OUTPUT" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-VERSION="$VERSION" python3 - "$PROJECT/.mcp/server.json" "$WORK/server.json" <<'PY'
-import json, os, sys
-source, target = sys.argv[1:3]
-version = os.environ["VERSION"]
-with open(source, encoding="utf-8") as f:
-    manifest = json.load(f)
-manifest["version"] = version
-for package in manifest["packages"]:
-    package["version"] = version
-with open(target, "w", encoding="utf-8", newline="\n") as f:
-    json.dump(manifest, f, indent=2)
-    f.write("\n")
-PY
+"$REPO_ROOT/scripts/stamp-mcp-manifest.py" "$VERSION" "$WORK/server.json"
 
 dotnet pack "$PROJECT/mcpserver.csproj" -c Release -o "$OUTPUT" \
   -p:PackageVersion="$VERSION" -p:McpServerManifest="$WORK/server.json"

@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Each release lists `Docxodus.McpServer` in the official MCP registry as `io.github.JSv4/docxodus`, where MCP clients and other directories find servers. The manifest named NuGet by an address the registry refuses, so no earlier version could be listed with it. The server also has a `Dockerfile`, for directories that build a server before listing it and for clients without the .NET 10 SDK.
 - A comparison setting for whose formatting a redline uses where it cannot track a difference: the document defaults, the theme and shared table styles. `UntrackedFormattingSource` (`untrackedFormattingSource` in TypeScript and over MCP, `untracked_formatting_source` in Python, `redline --revised-formatting`) is `Original` by default, as before: rejecting every change gives back the original's look, but when a document's fonts come from its theme, or the themes or a table style's borders differ, accepting also keeps the original's look. With `Revised` the redline and its accepted view look like the revised document, and rejecting restores the original's text and tracked formatting without those three. Microsoft Word's compare takes the revised document's defaults too. `Consolidate` does not use the setting.
 
 ### Changed
@@ -15,6 +16,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `DocxSession.AcceptRevision` on a deleted paragraph mark no longer drops a pending formatting change of that paragraph. The paragraph joins the next one, and its `w:pPrChange` and its mark's `w:rPrChange` went with it, undecided. They now stay on the joined paragraph, with the same ids, when both paragraphs have the same current formatting.
+  - When the formatting differs, the joined paragraph has the next paragraph's and the change goes with the deleted mark, as before. When both paragraphs have a pending change, the next paragraph's stays, unless their formatting is the same and only the first paragraph's text is left.
+- `DocxSession.ListRevisions` lists a deletion or insertion that runs over a paragraph mark once when the next paragraph also has a formatting change. The mark, the formatting change and the text were three entries; now the deletion is one and the formatting change another. Word writes this when text is deleted to the end of a document.
+  - The joined entry has a new id, which it keeps when the formatting change is resolved. The ids of all other entries are unchanged.
+- Rejecting a formatting change of a paragraph's mark no longer leaves an empty `w:pPr` when nothing else is in it.
 - Three kinds of large document no longer take far longer to convert or compare than their size explains. The output is the same as before.
   - Fields nested in each other's codes: 200 levels convert in under a second instead of over 7, and 2,000 fields that are never closed in 2.4 seconds instead of over two minutes.
   - Comparing a document whose paragraphs were nearly all rewritten: with 3,000 paragraphs, 7 seconds instead of 45. A long run of blank paragraphs removed from a document is also compared faster.

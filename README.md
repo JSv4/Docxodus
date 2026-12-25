@@ -213,6 +213,11 @@ client fetches and runs it with `dnx`:
 `dotnet tool install -g Docxodus.McpServer` installs it as the `docxodus-mcp` command instead, and
 from a clone it runs with `dotnet run --project tools/mcp-server`.
 
+Pair it with the [OpenContracts](https://github.com/Open-Source-Legal/OpenContracts) MCP server and
+an agent can look up how a clause was settled in past agreements, then write that language into a
+draft as a tracked change with a comment citing the source:
+[both servers in one configuration](tools/mcp-server/README.md#with-opencontracts-precedent-in-tracked-changes-out).
+
 [`llms.txt`](docs/llms.txt) is a plain-text index of the same ground for a model to read: each
 common task — compare, render, convert to markdown or PDF, edit, accept and reject changes — with
 the call that does it on every surface. It is also served at

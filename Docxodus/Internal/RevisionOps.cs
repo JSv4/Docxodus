@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
+using Docxodus.Ir;
 
 namespace Docxodus.Internal;
 
@@ -1286,8 +1287,12 @@ internal static class RevisionOps
                 }
                 else
                 {
-                    cur = NewGroup(u, partIndex);
-                    groups.Add(cur);
+                    var change = NewGroup(u, partIndex);
+                    groups.Add(change);
+                    // A paragraph's own format change is stored between the mark before the paragraph and its
+                    // text, but nothing in the text is between them: the mark's group goes on (Contiguous).
+                    if (cur?.Units[^1].Kind != UnitKind.ParaMark || !IsParagraphFormatChange(u.Element))
+                        cur = change;
                 }
                 continue;
             }
@@ -2161,6 +2166,10 @@ internal static class RevisionOps
             && runA.Parent == runB.Parent && OnlyIgnorableBetween(runA, runB);
     }
 
+    /// <summary>A paragraph's <c>w:pPrChange</c>, or the <c>w:rPrChange</c> of its mark.</summary>
+    private static bool IsParagraphFormatChange(XElement change) =>
+        change.Name == W.pPrChange || change.Name == W.rPrChange && change.Parent?.Parent?.Name == W.pPr;
+
     private static bool Contiguous(RevisionUnit prev, RevisionUnit cur)
     {
         if (IsInlineContentUnit(prev) && IsInlineContentUnit(cur))
@@ -2552,7 +2561,7 @@ internal static class RevisionOps
             }
             else
             {
-                var removedP = MergeParagraphWithNext(u.Paragraph);
+                var removedP = MergeParagraphWithNext(u.Paragraph, keepFormatChanges: accept);
                 if (removedP is not null)
                 {
                     removedBlocks.Add(removedP);
@@ -2871,8 +2880,9 @@ internal static class RevisionOps
     /// <summary>Coalesce a paragraph whose mark is going away into the following paragraph
     /// (which keeps its own properties — the surviving-pilcrow rule RevisionProcessor and
     /// Word both follow). Returns the removed paragraph, or null when there is no
-    /// following paragraph to merge into.</summary>
-    private static XElement? MergeParagraphWithNext(XElement p)
+    /// following paragraph to merge into. <paramref name="keepFormatChanges"/> is for a deleted mark: an
+    /// inserted one that is rejected was never there, so nothing about its formatting is left to decide.</summary>
+    private static XElement? MergeParagraphWithNext(XElement p, bool keepFormatChanges)
     {
         XElement? next = null;
         var boundaryNodes = new List<XElement>();
@@ -2887,6 +2897,7 @@ internal static class RevisionOps
             boundaryNodes.Add(e);
         }
         if (next is null) return null;
+        if (keepFormatChanges) KeepFormatChanges(p, next);
 
         var prefix = p.Nodes()
             .Where(node => node is not XElement element || element.Name != W.pPr)
@@ -2898,6 +2909,49 @@ internal static class RevisionOps
         else next.AddFirst(prefix);
         p.Remove();
         return p;
+    }
+
+    /// <summary>
+    /// Move the pending format changes of <paramref name="p"/> (its <c>w:pPrChange</c> and its mark's
+    /// <c>w:rPrChange</c>) to <paramref name="next"/>, the paragraph it is about to join, so they can still be
+    /// decided. The joined paragraph has <paramref name="next"/>'s properties, so a change moves only when
+    /// <paramref name="p"/> has the same ones: otherwise it would record a change nobody made. A change of
+    /// <paramref name="next"/>'s own stays, unless only <paramref name="p"/>'s text is left. A mark that is also
+    /// inserted has no formatting to go back to. See
+    /// <c>docs/ooxml_corner_cases.md</c>, "Accepting a deleted paragraph mark: pending format changes".
+    /// </summary>
+    private static void KeepFormatChanges(XElement p, XElement next)
+    {
+        if (p.Element(W.pPr) is not { } pPr || p.Elements().All(IsIgnorableBetween)
+            || pPr.Elements(W.rPr).Elements().Any(mark => mark.Name == W.ins || mark.Name == W.moveTo)) return;
+        bool nextHasText = !next.Elements().All(IsIgnorableBetween);
+        Keep(pPr.Element(W.rPr), next.Element(W.pPr)?.Element(W.rPr),
+            () => DocxSession.GetOrCreatePPrChild(NextPPr(), W.rPr), W.rPrChange, RevWrapperNames);
+        Keep(pPr, next.Element(W.pPr), NextPPr, W.pPrChange, W.rPr, W.sectPr);
+
+        XElement NextPPr()
+        {
+            if (next.Element(W.pPr) is null) next.AddFirst(new XElement(W.pPr));
+            return next.Element(W.pPr)!;
+        }
+
+        void Keep(XElement? from, XElement? to, Func<XElement> createTo, XName changeName, params XName[] excluded)
+        {
+            if (from?.Element(changeName) is not { } change || nextHasText && to?.Element(changeName) is not null
+                || !IrHasher.SameMarkup(Current(from), Current(to)))
+                return;
+            to ??= createTo();
+            to.Elements(changeName).Remove();
+            change.Remove();
+            to.Add(change);
+
+            XElement Current(XElement? properties)
+            {
+                var current = DocxSession.PropertySnapshot(properties, from.Name, changeName, excluded);
+                current.Elements(W.numPr).Elements().Where(e => e.Name == W.ins || e.Name == W.numberingChange).Remove();
+                return current;
+            }
+        }
     }
 
     private static void CleanParagraphHusks(XElement p)
@@ -3051,12 +3105,7 @@ internal static class RevisionOps
         // A change whose stored old property set was empty leaves an empty husk —
         // remove it (Word writes no empty rPr/pPr), mirroring AcceptProps. tblPr/tblGrid
         // are excluded: see RemovableEmptyPropertyContainers.
-        if (IsEmptyRemovablePropertyContainer(parent))
-        {
-            if (!EmptyPropertyContainerKeys(partUri, parent).Any(key =>
-                    protectedEmptyContainerKeys?.Contains(key) == true))
-                parent.Remove();
-        }
+        RemoveEmptyPropertyAncestors(parent, partUri, protectedEmptyContainerKeys);
     }
 
     private static List<XElement> DetachAll(IEnumerable<XElement> elements)
