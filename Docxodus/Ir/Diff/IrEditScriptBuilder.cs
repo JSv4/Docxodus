@@ -1989,6 +1989,7 @@ internal static class IrEditScriptBuilder
             tokenDiff, null, null, null,
             nest ? IrNodeList.From(textboxDiffs!) : null,
             RequiresWholeParagraphReplace: fieldCodeChanges is null && (StructuralCarrierDiffers(lp, rp) ||
+                KeptTextCrossesFieldEdge(lp, rp, leftTokens, rightTokens, tokenDiff) ||
                 HasUnsliceableFieldCarrier(lp, rp) || FieldHoldingLinksDiffer(lp, rp) ||
                 SplitsSourceCarrier(lp, leftTokens, tokenDiff, leftSide: true) ||
                 SplitsSourceCarrier(rp, rightTokens, tokenDiff, leftSide: false)),
@@ -2095,6 +2096,39 @@ internal static class IrEditScriptBuilder
             TextOrEdge(f.End - 1) && TextOrEdge(f.End), f.Field)).ToList();
     }
 
+    /// <summary>
+    /// Whether text both paragraphs keep stands on different sides of a field's edge in them, such as a word that
+    /// was in the field's result and now follows the field. Kept text is unmarked, so a redline drawn in place has
+    /// one place for that edge and one of its views is wrong.
+    /// </summary>
+    private static bool KeptTextCrossesFieldEdge(IrParagraph lp, IrParagraph rp,
+        IReadOnlyList<IrDiffToken> leftTokens, IReadOnlyList<IrDiffToken> rightTokens, IrTokenDiff diff)
+    {
+        if (lp.FieldEnvelopeDigest == default || lp.FieldEnvelopeDigest != rp.FieldEnvelopeDigest ||
+            FieldSpans(lp.Inlines) is not { } left || FieldSpans(rp.Inlines) is not { } right || left.Count != right.Count)
+            return false;
+        // Where each token starts, in the content units a field's span is counted in.
+        static int[] Starts(IReadOnlyList<IrDiffToken> tokens)
+        {
+            var starts = new int[tokens.Count + 1];
+            for (int i = 0; i < tokens.Count; i++)
+                starts[i + 1] = starts[i] + Math.Max(1, tokens[i].EndChar - tokens[i].StartChar);
+            return starts;
+        }
+        static (int Token, int Into) Within(int[] starts, int offset, int first, int end)
+        {
+            if (offset <= starts[first]) return (0, 0);
+            if (offset >= starts[end]) return (end - first, 0);
+            int token = Array.BinarySearch(starts, first, end - first, offset);
+            if (token < 0) token = ~token - 1;
+            return (token - first, offset - starts[token]);
+        }
+        var (leftStarts, rightStarts) = (Starts(leftTokens), Starts(rightTokens));
+        return diff.Ops.Where(op => op.LeftLength > 0 && op.RightLength > 0).Any(op => left.Zip(right).Any(field =>
+            Within(leftStarts, field.First.Start, op.LeftStart, op.LeftEnd) != Within(rightStarts, field.Second.Start, op.RightStart, op.RightEnd) ||
+            Within(leftStarts, field.First.End, op.LeftStart, op.LeftEnd) != Within(rightStarts, field.Second.End, op.RightStart, op.RightEnd)));
+    }
+
     private static bool SplitsSourceCarrier(IrParagraph paragraph, IReadOnlyList<IrDiffToken> tokens,
         IrTokenDiff diff, bool leftSide)
         => SplitsSourceCarrier(paragraph, tokens, diff.Ops.Select(op => leftSide
@@ -2148,7 +2182,10 @@ internal static class IrEditScriptBuilder
     internal static bool StructuralCarrierDiffers(IrBlock left, IrBlock right)
     {
         if (left is IrParagraph lp && right is IrParagraph rp)
-            return lp.FieldEnvelopeDigest != rp.FieldEnvelopeDigest || ParagraphCarriersDiffer(lp, rp);
+            return lp.FieldEnvelopeDigest != rp.FieldEnvelopeDigest || ParagraphCarriersDiffer(lp, rp) ||
+                lp.ContentHash == rp.ContentHash && lp.FieldEnvelopeDigest != default &&
+                FieldSpans(lp.Inlines)?.Select(f => (f.Start, f.End)).SequenceEqual(
+                    FieldSpans(rp.Inlines)?.Select(f => (f.Start, f.End)) ?? Enumerable.Empty<(int, int)>()) == false;
         if (left is IrTable lt && right is IrTable rt)
         {
             if (lt.ControlDigest != rt.ControlDigest) return true;
