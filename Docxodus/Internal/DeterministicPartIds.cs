@@ -52,7 +52,7 @@ internal static class DeterministicPartIds
     }
 
     /// <summary>The lowest free <paramref name="stem"/> [+ ordinal] on <paramref name="owner"/>.</summary>
-    private static string FreeRelationshipId(OpenXmlPartContainer owner, string stem)
+    internal static string FreeRelationshipId(OpenXmlPartContainer owner, string stem)
     {
         var used = UsedRelationshipIds(owner);
         if (!used.Contains(stem))

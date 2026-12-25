@@ -1443,6 +1443,7 @@ namespace Docxodus
 
         private static void RollInDirectFormatting(XElement tbl)
         {
+            var spaced = Internal.TableCellSpacing.Of(tbl) > 0;
             var tblBorders = tbl.Elements(PtOpenXml.pt + "tblPr").Elements(W.tblBorders).FirstOrDefault();
             if (tblBorders != null)
             {
@@ -1476,8 +1477,9 @@ namespace Docxodus
                     else
                         cell.Add(newTcPr);
 
+                    // Neighbours with space between them share no border.
                     XElement? rightCell = cell.ElementsAfterSelf().FirstOrDefault();
-                    if (rightCell != null)
+                    if (rightCell != null && !spaced)
                     {
                         RationalizeLeftAndRightCellBorders(cell, rightCell);
                     }
@@ -1521,84 +1523,33 @@ namespace Docxodus
             }
         }
 
+        // The sides of the outer cells take the table's outer borders. With space between the cells those borders are a
+        // frame around the table, and the outer cells take its inside borders, as every other side of a cell does.
         private static void ApplyTblBordersToTable(XElement tbl, XElement tblBorders)
         {
-            var top = tblBorders.Element(W.top);
-            if (top != null)
+            var spaced = Internal.TableCellSpacing.Of(tbl) > 0;
+            var rows = tbl.Elements(W.tr).ToList();
+            foreach (var cell in rows.Take(1).Elements(W.tc))
+                Apply(cell, W.top, W.insideH);
+            foreach (var cell in rows.TakeLast(1).Elements(W.tc))
+                Apply(cell, W.bottom, W.insideH);
+            foreach (var row in rows)
             {
-                var firstRow = tbl.Elements(W.tr).FirstOrDefault();
-                if (firstRow != null)
-                {
-                    foreach (var cell in firstRow.Elements(W.tc))
-                    {
-                        var cellTcBorders = cell.Elements(PtOpenXml.pt + "tcPr").Elements(W.tcBorders).FirstOrDefault();
-                        if (cellTcBorders != null)
-                        {
-                            var cellTop = cellTcBorders.Element(W.top);
-                            if (cellTop == null)
-                                cellTcBorders.Add(top);
-                            else
-                                cellTop.ReplaceAttributes(top.Attributes());
-                        }
-                    }
-                }
+                Apply(row.Elements(W.tc).FirstOrDefault(), W.left, W.insideV);
+                Apply(row.Elements(W.tc).LastOrDefault(), W.right, W.insideV);
             }
-            var bottom = tblBorders.Element(W.bottom);
-            if (bottom != null)
+
+            void Apply(XElement? cell, XName side, XName inside)
             {
-                var lastRow = tbl.Elements(W.tr).LastOrDefault();
-                if (lastRow != null)
-                {
-                    foreach (var cell in lastRow.Elements(W.tc))
-                    {
-                        var cellTcBorders = cell.Elements(PtOpenXml.pt + "tcPr").Elements(W.tcBorders).FirstOrDefault();
-                        if (cellTcBorders != null)
-                        {
-                            var cellBottom = cellTcBorders.Element(W.bottom);
-                            if (cellBottom == null)
-                                cellTcBorders.Add(bottom);
-                            else
-                                cellBottom.ReplaceAttributes(bottom.Attributes());
-                        }
-                    }
-                }
-            }
-            foreach (var row in tbl.Elements(W.tr))
-            {
-                var left = tblBorders.Element(W.left);
-                if (left != null)
-                {
-                    var firstCell = row.Elements(W.tc).FirstOrDefault();
-                    if (firstCell != null)
-                    {
-                        var cellTcBorders = firstCell.Elements(PtOpenXml.pt + "tcPr").Elements(W.tcBorders).FirstOrDefault();
-                        if (cellTcBorders != null)
-                        {
-                            var firstCellLeft = cellTcBorders.Element(W.left);
-                            if (firstCellLeft == null)
-                                cellTcBorders.Add(left);
-                            else
-                                firstCellLeft.ReplaceAttributes(left.Attributes());
-                        }
-                    }
-                }
-                var right = tblBorders.Element(W.right);
-                if (right != null)
-                {
-                    var lastCell = row.Elements(W.tc).LastOrDefault();
-                    if (lastCell != null)
-                    {
-                        var cellTcBorders = lastCell.Elements(PtOpenXml.pt + "tcPr").Elements(W.tcBorders).FirstOrDefault();
-                        if (cellTcBorders != null)
-                        {
-                            var lastCellRight = cellTcBorders.Element(W.right);
-                            if (lastCellRight == null)
-                                cellTcBorders.Add(right);
-                            else
-                                lastCellRight.ReplaceAttributes(right.Attributes());
-                        }
-                    }
-                }
+                var border = tblBorders.Element(spaced ? inside : side);
+                var cellBorders = cell?.Elements(PtOpenXml.pt + "tcPr").Elements(W.tcBorders).FirstOrDefault();
+                if (border == null || cellBorders == null)
+                    return;
+                var existing = cellBorders.Element(side);
+                if (existing == null)
+                    cellBorders.Add(new XElement(side, border.Attributes()));
+                else
+                    existing.ReplaceAttributes(border.Attributes());
             }
         }
 

@@ -667,6 +667,12 @@ all three forms, and the default is 0:
   "outputPath": "changes.docx", "minimumAnchorWordCount": 2 }
 ```
 
+A redline cannot track a change to the document defaults, the theme or a table style's borders. By default
+it keeps the original's, so rejecting is exact and such a change may not show after accepting. In the
+two-way and fan-out forms `"untrackedFormattingSource": "revised"` takes them from the revised document
+instead: the redline and its accepted view look like the revised document, and rejecting restores the
+original's text and tracked formatting but not those.
+
 It is sessionless because it operates on stored documents, not the open session's state, and it
 is not a `docxodus_mutations` step for the same reason a proof is not: a batch is a sequence of
 session mutations, and this mutates no session.
