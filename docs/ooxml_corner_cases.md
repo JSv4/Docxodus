@@ -1614,6 +1614,7 @@ Two properties of a revised run read as if they still applied, and do not when W
 | Renderer | Colour of the words | Lines the paragraph takes |
 |---|---|---|
 | Word (All Markup) | the author's | those of the words |
+| LibreOffice 24.2 (changes shown) | the author's | those of the words |
 | Docxodus before | blue | those of the words and a trailing space, which can wrap |
 | Docxodus | the author's | those of the words |
 
