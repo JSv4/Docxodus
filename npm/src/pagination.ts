@@ -1034,6 +1034,8 @@ export class PaginationEngine {
   private runningStyleDefaults: RunningStyleContext = new Map();
   private preparedRunningStories = new Map<string, PreparedRunningStories>();
   private storyFrameExclusions = new WeakMap<HTMLElement, FrameExclusion[]>();
+  /** The frames a paragraph's lines stand around, from the paragraph's top. */
+  private frameAreas = new WeakMap<HTMLElement, FrameExclusion[]>();
   /** Where the body of a physical page starts, so that text can be measured beside objects placed from the page. */
   private bodyTops = new Map<number, number>();
   private runningStylePageCount = 1;
@@ -6292,6 +6294,16 @@ export class PaginationEngine {
     return top;
   }
 
+  /** Lay out a paragraph's lines around these areas and the paragraph frames they already stand around. */
+  private layoutFramedParagraph(paragraph: HTMLElement, rectangles: FrameExclusion[], scale: number): void {
+    const lines = Array.from(paragraph.querySelectorAll('[data-docx-frame-line],[data-docx-frame-slot]')).reverse();
+    const kept = lines.length ? Array.from(paragraph.cloneNode(true).childNodes) : null;
+    for (const line of lines) line.replaceWith(...Array.from(line.childNodes));
+    const top = paragraph.getBoundingClientRect().top, frames = lines.length ? this.frameAreas.get(paragraph) ?? [] : [];
+    const areas = [...frames.map(rect => ({ ...rect, top: rect.top + top, bottom: rect.bottom + top })), ...rectangles];
+    if (!this.layoutFrameParagraph(paragraph, areas, scale) && kept) paragraph.replaceChildren(...kept);
+  }
+
   /** Lay out each source line in the intervals left by the union of frame rectangles. */
   private layoutFrameParagraph(paragraph: HTMLElement, rectangles: FrameExclusion[], scale: number, source = paragraph): boolean {
     const style = this.view.getComputedStyle(paragraph);
@@ -6519,7 +6531,7 @@ export class PaginationEngine {
           return { left, top: y, right: left + ptToPx(place.width), bottom: y + ptToPx(place.height) };
         },
         // An editable page keeps every paragraph one element of running text.
-        setLines: this.fragmentParagraphs ? (paragraph, blocked) => this.layoutFrameParagraph(paragraph, blocked, scale) : undefined,
+        setLines: this.fragmentParagraphs ? (paragraph, blocked) => this.layoutFramedParagraph(paragraph, blocked, scale) : undefined,
         followsOutline: this.followsOutline,
         checkpoint: () => this.checkpoint(),
       }) || reachesUp;
@@ -6629,8 +6641,11 @@ export class PaginationEngine {
         const bounds = paragraph.getBoundingClientRect();
         if (rectangles.some(rect => rect.bottom > bounds.top && rect.top < bounds.bottom)
           // The existing float already represents a union joined to the left edge exactly.
-          && (backflow || rectangles.some(rect => rect.left > bounds.left))
-          && !this.layoutFrameParagraph(paragraph, backflow ? accumulated : rectangles, scale, paragraphSources.get(paragraph))) supported = false;
+          && (backflow || rectangles.some(rect => rect.left > bounds.left))) {
+          const areas = backflow ? accumulated : rectangles;
+          this.frameAreas.set(paragraph, areas.map(rect => ({ ...rect, top: rect.top - bounds.top, bottom: rect.bottom - bounds.top })));
+          if (!this.layoutFrameParagraph(paragraph, areas, scale, paragraphSources.get(paragraph))) supported = false;
+        }
       }
       for (const obstacle of obstacles) {
         const bounds = obstacle.getBoundingClientRect(), top = this.unclearedBlockTop(obstacle);

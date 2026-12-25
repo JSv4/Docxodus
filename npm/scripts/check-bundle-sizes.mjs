@@ -292,9 +292,9 @@ const budgetsKiB = {
   // A citation kept in place beside a replaced selection (#1958) adds 53/64/65 gzip bytes over that: 180.530/180.540/
   // 159.448 KiB. Round these three up to the next 0.1 KiB.
   // Text laid out around floating pictures, shapes and text boxes, on both sides and in earlier paragraphs, and kept clear
-  // of them while it is typed, adds 3986/3970/4038/3819 gzip bytes to embed/IIFE/editor/pagination over main bdbc40d7:
-  // 184.423/184.417/163.392/61.007 KiB. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 184.5,
+  // of them while it is typed, adds 4203/4188/4247/4060 gzip bytes to embed/IIFE/editor/pagination over main bdbc40d7:
+  // 184.635/184.630/163.596/61.242 KiB. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 184.7,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -343,7 +343,7 @@ const budgetsKiB = {
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
   // Text around floating objects (above).
-  'embed.iife.js': 184.5,
+  'embed.iife.js': 184.7,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -380,7 +380,7 @@ const budgetsKiB = {
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
   // Text around floating objects: see the embed budget.
-  'editor.bundle.js': 163.5,
+  'editor.bundle.js': 163.7,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
@@ -397,7 +397,7 @@ const budgetsKiB = {
   // Scroll offsets after re-pagination (#1863): see the editor budget.
   // Opening in page view (#1868, above).
   // Text around floating objects: see the embed budget.
-  'pagination.bundle.js': 61.1,
+  'pagination.bundle.js': 61.3,
   'session.bundle.js': 9,
   'docxodus.worker.js': 6,
   'worker-proxy.bundle.js': 4,

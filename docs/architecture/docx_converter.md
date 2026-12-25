@@ -317,6 +317,8 @@ open parts, which beside an object's box must be at least an inch wide. The bloc
 - Several open parts need `layoutFrameParagraph`, which paragraph frames use too. It lays the paragraph out once as if the
   parts were lines below each other, reads where each line starts, and moves the lines to their places. Text it cannot set
   this way (right-to-left runs, inline objects, line breaks, lines of different heights) keeps the widest part of each band.
+  Parts narrower than an inch, which only an outline leaves, are set this way too, as the browser breaks a word that does
+  not fit beside a float. A paragraph that stands around a paragraph frame is laid out around the frame and the objects.
 
 In the export, a plain paragraph with one convex outline beside it keeps its floats, and `contourRows` sets its words around
 the outline when they are painted, as measured in Word (`followsOutline`), if they fill the same number of lines.

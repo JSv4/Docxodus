@@ -33,7 +33,8 @@ export interface DrawingFlow {
   /** Fix the object's place on the page and return its box. */
   place(drawing: HTMLElement): Area;
   /**
-   * Set a paragraph's lines in every part of the column that the blocked areas, in viewport pixels, leave open.
+   * Set a paragraph's lines in every part of the column that the blocked areas, in viewport pixels, and the paragraph
+   * frames beside it leave open.
    * Without it, as for text that is edited, a paragraph stays running text in the widest part.
    */
   setLines?(paragraph: HTMLElement, blocked: Area[]): void;
@@ -71,7 +72,7 @@ function clearedAreas(drawing: HTMLElement, box: Area, { width, height, checkpoi
   let side = drawing.dataset.docxAnchorExclusion;
   if (side === 'largest') side = outer.left >= width - outer.right ? 'left' : 'right';
   const all = side === 'topAndBottom', outline = outlineOf(drawing, box);
-  const widen = (area: Area): Cleared => ({ ...area, object: drawing, outline: outline && side === 'bothSides' ? outline : undefined,
+  const widen = (area: Area): Cleared => ({ ...area, object: drawing, outline: outline ?? undefined,
     left: all || side === 'right' ? -FAR : area.left, right: all || side === 'left' ? FAR : area.right });
   if (!outline) return [widen(outer)];
   // An outline's points can lie far outside the object, so take only the slices on the page.
@@ -101,10 +102,16 @@ function openRows(areas: Cleared[], width: number): Row[] {
   });
 }
 
-/** How far the text's room is from the column's two edges in this band. Lines get the widest open part. */
+const narrow = ([left, right]: Row['slots'][number]) => right - left < NARROWEST_SIDE;
+
+/**
+ * How far the text's room is from the column's two edges in this band. Lines get the widest open part. The browser would
+ * break a word that does not fit a narrow one.
+ */
 function insets(row: Row, width: number, indent = 0): [left: number, right: number] {
-  if (!row.slots.length) return [width, 0];
-  const [left, right] = row.slots.reduce((best, slot) => slot[1] - slot[0] > best[1] - best[0] ? slot : best);
+  const slots = row.slots.filter(slot => !narrow(slot));
+  if (!slots.length) return [width, 0];
+  const [left, right] = slots.reduce((best, slot) => slot[1] - slot[0] > best[1] - best[0] ? slot : best);
   return [left > 0 ? left + indent : 0, width - right];
 }
 
@@ -190,7 +197,7 @@ function layBlocks(story: HTMLElement, blocks: HTMLElement[], rows: Row[], flow:
     };
     const own = beside(block);
     if (!own.length) continue;
-    const indent = indentBeside(block, corner, scale, Math.max(...own.map(row => row.slots.length ? insets(row, flow.width)[0] : 0)));
+    const indent = indentBeside(block, corner, scale, Math.max(...own.map(row => row.slots.every(narrow) ? 0 : insets(row, flow.width)[0])));
     const floats = addFloats(block, rows, flow.width, indent, toStory);
     // Floats leave one open part a line. Where an object has room on both sides, set the lines in each.
     const setLines = flow.setLines, blocked = !setLines ? [] : rows.flatMap(({ top, bottom, slots }) => {
@@ -205,13 +212,14 @@ function layBlocks(story: HTMLElement, blocks: HTMLElement[], rows: Row[], flow:
     if (setLines) for (const paragraph of block.matches(PARAGRAPHS) ? [block] : Array.from(block.querySelectorAll<HTMLElement>(PARAGRAPHS))) {
       if (paragraph.closest(APART)) continue;
       const near = beside(paragraph), cleared = near.flatMap(row => row.cleared), outline = cleared[0]?.outline;
-      if (outline && !indent && cleared.every(area => area.object === cleared[0].object) && flow.followsOutline?.(paragraph, { ...outline,
+      const framed = paragraph.querySelector(LINES) !== null;
+      if (outline && !framed && cleared[0].object.dataset.docxAnchorExclusion === 'bothSides' && !indent && cleared.every(area => area.object === cleared[0].object) && flow.followsOutline?.(paragraph, { ...outline,
         points: outline.points.map(({ x, y }) => ({ x: corner.left + x * scale, y: corner.top + y * scale })) }))
         paragraph.dataset.docxFollowsOutline = 'true';
-      // A paragraph that already has its lines around a paragraph frame keeps them.
-      else if (near.some(row => row.slots.length > 1) && !paragraph.querySelector(LINES)) {
+      // Floats do not move lines that already stand around a paragraph frame.
+      else if (near.some(row => row.slots.length > 1 || row.slots.some(narrow)) || framed && near.length) {
         setLines(paragraph, blocked);
-        paragraph.dataset.docxDrawingLines = 'true';
+        if (!framed) paragraph.dataset.docxDrawingLines = 'true';
       }
     }
     const end = toStory(block.getBoundingClientRect().bottom);
