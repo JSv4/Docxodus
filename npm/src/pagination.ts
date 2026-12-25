@@ -1017,6 +1017,7 @@ export class PaginationEngine {
   private initiallyClippedText = new Map<string, { boxId: string; text: string; placement?: number[]; host?: { id: string; bounds: number[] } }>();
   private sourceTextPlacement = new Map<string, { identity: string; bounds: number[] }>();
   private lastClippedTextAnchors: string[] = [];
+  private lastUnplacedAnchors: string[] = [];
   private lastClippedTableContentAnchors: string[] = [];
   private linkedTextBoxOverflowAnchors: string[] = [];
   private state: "ready" | "running" | "complete" | "failed" = "ready";
@@ -1746,10 +1747,13 @@ export class PaginationEngine {
   /**
    * Materialize the last completed browser layout as portable page-relative point geometry.
    * The caller supplies both invalidation tokens; this engine never guesses a document version
-   * or renderer fingerprint.
+   * or renderer fingerprint. A source block the layout gave no position is an error, unless
+   * `allowUnplaced` is set: then {@link getUnplacedAnchors} names it and the caller must report it.
    */
-  materializePageMap(documentVersion: number, rendererFingerprint: string): PageMap {
+  materializePageMap(documentVersion: number, rendererFingerprint: string,
+    { allowUnplaced = false }: { allowUnplaced?: boolean } = {}): PageMap {
     this.lastClippedTableContentAnchors = [];
+    this.lastUnplacedAnchors = [];
     if (!Number.isSafeInteger(documentVersion) || documentVersion < 0) {
       throw new Error("documentVersion must be a non-negative safe integer");
     }
@@ -1815,7 +1819,10 @@ export class PaginationEngine {
           // A source-sized zero-font blank line has no painted substrate. A visible run or a
           // line with authored height still has geometry and must remain in the map.
           const collapsedBlankLine = rect.height === 0 && style.fontSize === "0px" && rendersOnlyItsLine(element);
-          if (collapsedBlankLine || clippedAwayByExactRow(element, rect) || blankLineClippedByTextBox(this.view, element, rect, sourceFrame.paper))
+          // A row whose every column continues a merge from above holds nothing and takes no height.
+          const continuedRow = rect.height === 0 && element instanceof this.view.HTMLTableRowElement
+            && Array.from(element.cells).every(cell => !cell.hasChildNodes());
+          if (collapsedBlankLine || continuedRow || clippedAwayByExactRow(element, rect) || blankLineClippedByTextBox(this.view, element, rect, sourceFrame.paper))
             unpaintedAnchorIds.add(anchorId);
           else if (this.isInitiallyClippedText(element, sourceFrame, page.element, partialTextBoxInk)
             || hiddenPastLinkedStoryEnd(element, rect) || this.hiddenByPaper(element, rect, sourceFrame)) {
@@ -1857,11 +1864,12 @@ export class PaginationEngine {
       this.collectClippedTableContent(sourceFrame.element, sourceFrame.paper, clippedTableTextAnchorIds);
     }
 
-    const missingAnchor = Array.from(requiredAnchorIds)
-      .find((id) => !measuredAnchorIds.has(id) && !unpaintedAnchorIds.has(id));
-    if (missingAnchor) {
-      throw new Error(`source anchor ${missingAnchor} has no measurable fragment in the paginated layout`);
+    const unplaced = Array.from(requiredAnchorIds)
+      .filter((id) => !measuredAnchorIds.has(id) && !unpaintedAnchorIds.has(id));
+    if (unplaced.length > 0 && !(allowUnplaced && fragments.length > 0)) {
+      throw new Error(`source anchor ${unplaced[0]} has no measurable fragment in the paginated layout`);
     }
+    this.lastUnplacedAnchors = unplaced;
     this.lastClippedTextAnchors = Array.from(clippedTextAnchorIds).filter(id => !measuredAnchorIds.has(id));
     this.lastClippedTableContentAnchors = Array.from(clippedTableTextAnchorIds);
 
@@ -1957,6 +1965,11 @@ export class PaginationEngine {
   /** Source paragraphs intentionally unpainted by their authored box or placement, after final mapping. */
   getSourceClippedTextAnchors(): readonly string[] {
     return [...this.lastClippedTextAnchors];
+  }
+
+  /** Source blocks the last PageMap, made with `allowUnplaced`, could not find on any page. */
+  getUnplacedAnchors(): readonly string[] {
+    return [...this.lastUnplacedAnchors];
   }
 
   /** Source text or visuals cut by the paper edge in an authored fixed-width table. */
@@ -3518,11 +3531,6 @@ export class PaginationEngine {
     }
 
     if (this.fragmentParagraphs) {
-      const recovered = this.recoverOversizedMergedGroups(wrapper, table, body, rows,
-        dims, sectionIndex, maximumFragmentHeight);
-      if (recovered) return this.trySplitSimpleOversizedTable({ ...block, element: recovered },
-        dims, sectionIndex, repeatHeaderRows);
-
       // Body cells and note cells have the same block structure. Continue their paragraphs and
       // nested tables through the shared fragmenter before treating a whole cell as indivisible.
       // A carried table is detached, so restore its styled measurement context for the layout gate.
@@ -3534,6 +3542,9 @@ export class PaginationEngine {
         this.stagingElement.appendChild(host);
       }
       try {
+        const recovered = this.recoverOversizedMergedGroups(candidate, maximumFragmentHeight);
+        if (recovered) return this.trySplitSimpleOversizedTable({ ...block, element: recovered },
+          dims, sectionIndex, repeatHeaderRows);
         const split = this.splitTableContent(candidate, head =>
           this.measureElement(head, dims, block.sectionIndex).heightPt <= maximumFragmentHeight, false, true);
         if (split) {
@@ -3687,63 +3698,68 @@ export class PaginationEngine {
    * its occupied grid slots as rows: source content stays once at its starting row and empty
    * presentation cells carry the remaining span. The ordinary row/cell fragmenter then owns
    * continuation. Fitting merges, repeated-header groups and authored exact-height rows stay intact.
+   * `wrapper` is laid out, so groups are measured in place. This cuts the groups of the first table
+   * that has any, a table in a cell included; callers start over with the copy it returns.
    */
-  private recoverOversizedMergedGroups(
-    wrapper: HTMLElement,
-    table: HTMLTableElement,
-    body: HTMLTableSectionElement,
-    rows: HTMLTableRowElement[],
-    dims: PageDimensions,
-    sectionIndex: number,
-    maximumHeight: number,
-  ): HTMLElement | null {
-    let recovered: HTMLElement | null = null;
-    let start = 0;
-    for (const end of this.tableRowGroupEnds(rows)) {
-      this.checkpoint();
-      const group = rows.slice(start, end);
-      const first = start;
-      start = end;
-      if (group.length < 2 || group.some(row => row.dataset.docxHeaderRow === "true"
-        || row.dataset.docxRowHeightRule === "exact" || row.querySelector(EXACT_ROW_CELL))) continue;
-      const sample = this.createSimpleTableFragment(wrapper, table, body, group, true);
-      if (this.measureElement(sample, dims, sectionIndex).heightPt <= maximumHeight) continue;
-      recovered ??= wrapper.cloneNode(true) as HTMLElement;
-      const target = this.blockTable(recovered)!.tBodies[0];
-      let slots: Array<{ cell: HTMLTableCellElement; column: number; from: number; to: number }> = [];
-      for (let index = 0; index < group.length; index++) {
-        this.checkpoint();
-        const row = group[index];
-        let column = 0;
-        for (const cell of Array.from(row.cells)) {
-          let occupying;
-          while ((occupying = slots.find(slot => slot.from < index && slot.to > index
-            && column >= slot.column && column < slot.column + slot.cell.colSpan))) {
-            column = occupying.column + occupying.cell.colSpan;
-          }
-          slots.push({ cell, column, from: index,
-            to: cell.rowSpan === 0 ? group.length : Math.min(group.length, index + cell.rowSpan) });
-          column += cell.colSpan;
-        }
-        const clone = row.cloneNode(false) as HTMLTableRowElement;
-        for (const slot of slots.filter(slot => slot.from <= index && slot.to > index)
-          .sort((a, b) => a.column - b.column)) {
-          const cell = slot.cell.cloneNode(slot.from === index) as HTMLTableCellElement;
-          cell.removeAttribute("rowspan");
-          if (slot.from !== index) {
-            this.makePresentationCopyInert(cell, false);
-            cell.style.setProperty("border-top", "0", "important");
-          }
-          if (slot.to > index + 1) cell.style.setProperty("border-bottom", "0", "important");
-          clone.appendChild(cell);
-        }
-        target.rows[first + index].replaceWith(clone);
-        // Only spans still occupying the next row matter; ordinary/expired cells must not
-        // accumulate into a history scanned again for every row of a long merged group.
-        slots = slots.filter(slot => slot.to > index + 1);
-      }
+  private recoverOversizedMergedGroups(wrapper: HTMLElement, maximumHeight: number): HTMLElement | null {
+    const tables = Array.from(wrapper.querySelectorAll("table"));
+    for (const [index, table] of tables.entries()) {
+      const rows = Array.from(table.rows);
+      const starts = [0, ...this.tableRowGroupEnds(rows)];
+      const groups = starts.slice(1).map((end, at) => rows.slice(starts[at], end)).filter(group => this.canUnmergeRows(group)
+        && pxToPt(group.at(-1)!.getBoundingClientRect().bottom - group[0].getBoundingClientRect().top) > maximumHeight);
+      if (groups.length === 0) continue;
+      const recovered = wrapper.cloneNode(true) as HTMLElement;
+      const targets = Array.from(recovered.querySelectorAll("table")[index].rows);
+      for (const group of groups) this.unmergeRows(group).forEach((row, offset) =>
+        targets[rows.indexOf(group[0]) + offset].replaceWith(row));
+      return recovered;
     }
-    return recovered;
+    return null;
+  }
+
+  /** Whether a merged group may be cut: repeated-header groups and authored exact-height rows stay intact. */
+  private canUnmergeRows(group: HTMLTableRowElement[]): boolean {
+    return group.length > 1 && !group.some(row => row.dataset.docxHeaderRow === "true"
+      || row.dataset.docxRowHeightRule === "exact" || row.querySelector(EXACT_ROW_CELL));
+  }
+
+  /** Copies of a merged group's rows, each merged cell as its starting cell and empty cells below it. */
+  private unmergeRows(group: HTMLTableRowElement[]): HTMLTableRowElement[] {
+    const unmerged: HTMLTableRowElement[] = [];
+    let slots: Array<{ cell: HTMLTableCellElement; column: number; from: number; to: number }> = [];
+    for (let index = 0; index < group.length; index++) {
+      this.checkpoint();
+      const row = group[index];
+      let column = 0;
+      for (const cell of Array.from(row.cells)) {
+        let occupying;
+        while ((occupying = slots.find(slot => slot.from < index && slot.to > index
+          && column >= slot.column && column < slot.column + slot.cell.colSpan))) {
+          column = occupying.column + occupying.cell.colSpan;
+        }
+        slots.push({ cell, column, from: index,
+          to: cell.rowSpan === 0 ? group.length : Math.min(group.length, index + cell.rowSpan) });
+        column += cell.colSpan;
+      }
+      const clone = row.cloneNode(false) as HTMLTableRowElement;
+      for (const slot of slots.filter(slot => slot.from <= index && slot.to > index)
+        .sort((a, b) => a.column - b.column)) {
+        const cell = slot.cell.cloneNode(slot.from === index) as HTMLTableCellElement;
+        cell.removeAttribute("rowspan");
+        if (slot.from !== index) {
+          this.makePresentationCopyInert(cell, false);
+          cell.style.setProperty("border-top", "0", "important");
+        }
+        if (slot.to > index + 1) cell.style.setProperty("border-bottom", "0", "important");
+        clone.appendChild(cell);
+      }
+      unmerged.push(clone);
+      // Only spans still occupying the next row matter; ordinary/expired cells must not
+      // accumulate into a history scanned again for every row of a long merged group.
+      slots = slots.filter(slot => slot.to > index + 1);
+    }
+    return unmerged;
   }
 
   /**
@@ -5092,6 +5108,10 @@ export class PaginationEngine {
         return effectiveMarginTopPt + measured.heightPt <= availableHeightPt
           && notesStart(this.extractFootnoteRefs(head), measured.heightPt);
       };
+      const recovered = this.fragmentParagraphs
+        && this.recoverOversizedMergedGroups(candidate, this.smallestEffectiveContentHeight(dims, block.sectionIndex));
+      if (recovered) return this.tryFragmentTable({ ...block, element: recovered },
+        dims, availableHeightPt, effectiveMarginTopPt, notesStart);
       split = this.fragmentParagraphs
         ? this.splitTableContent(candidate, fits, false)
         : this.splitTableAtRows(candidate, fits, false);
@@ -5605,6 +5625,17 @@ export class PaginationEngine {
     const rows = Array.from(body.rows);
     const ends = this.tableRowGroupEnds(rows);
     const headers = rows.slice(0, this.leadingHeaderRowCount(rows, ends));
+    // No whole group fits this page. If the page is fresh, a merged group will not fit the next one
+    // either (repeated headers can leave less than its height), so its merged cells are cut between
+    // their rows. The copy stands beside the table while it is measured.
+    const group = rows.slice(headers.length, ends.find(end => end > headers.length));
+    if (freshBody && this.canUnmergeRows(group)) {
+      const copy = element.cloneNode(true) as HTMLElement;
+      const target = this.blockTable(copy)!.tBodies[0];
+      this.unmergeRows(group).forEach((row, index) => target.rows[headers.length + index].replaceWith(row));
+      element.after(copy);
+      try { return this.splitTableContent(copy, fits, forceFirst, true); } finally { copy.remove(); }
+    }
     const row = rows[headers.length];
     // Keep vertical merges and declared row heights intact. These need their own layout rules;
     // ordinary rows can partition each cell in the same measured band. A centered or bottom cell

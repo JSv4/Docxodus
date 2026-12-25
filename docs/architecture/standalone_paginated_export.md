@@ -646,7 +646,15 @@ frame-level rule because its story is distributed over the frames after they are
 per-paragraph placement proof above cannot apply. Each admitted paragraph produces a
 `source_text_clipped` warning naming the paragraph that holds the text (not the cell or table around
 it); `unsupportedContent: "strict"` rejects it. Content the layout itself placed off the paper, an
-ordinary flow box, a table whose width the layout chose, and an element with no box still fail.
+ordinary flow box, a table whose width the layout chose, and an element with no box are missing.
+
+A missing block makes `materializePageMap` throw, unless its caller passes `allowUnplaced` and at
+least one block was found. The export passes it except under `unsupportedContent: "strict"`, and
+reports the blocks from `getUnplacedAnchors()` in one `source_content_unplaced` warning: how many
+there are, the first one's anchor, and up to twenty anchors in `detail`. The page map leaves them
+out. Each of these two warnings says that the output is incomplete, and the CLI prints both.
+A table row whose cells are all the rest of merged cells from above holds nothing and has no height,
+so it is not missing.
 
 ### Text clipped by exact-height rows (issue #1140)
 
@@ -995,9 +1003,12 @@ A finished page whose body band still clips content is corrected rather than ref
 overflows. The materializer withholds that overflow (plus one pixel) from the page's fitting budget
 through `PaginationOptions.bodyBudgetReductionsPt`, discards the document, and paginates again from
 pristine HTML, starting both stability attempts over so they see one layout. The clipped block then
-moves, or splits by lines, onto the next page. After three correction rounds that still clip, the
-export fails `pagination_failure` with the clipped page's details as before. A correction truncates
-its own readiness entries, and it adds no warning or report field. Two causes are known. Tables:
+moves, or splits by lines, onto the next page. After three correction rounds that still clip, some
+block cannot fit any page. `unsupportedContent: "strict"` then fails `pagination_failure` with the
+clipped page's details. Otherwise the document is laid out once more with the budgets of the round
+that hid the least, and each page that still clips gets a `page_content_clipped` warning naming the
+page and the block that reaches furthest past it. A correction that succeeds truncates its own
+readiness entries, and it adds no warning or report field. Two causes are known. Tables:
 the converter's table wrapper `div` let the table's own top margin collapse through it, and the
 paginator never budgeted that margin (fixed in `collapsedBlockMarginsPx`). Exact line spacing below
 the font's height: CSS centres the glyph box on the line, so the last line's descenders hang a few

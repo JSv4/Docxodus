@@ -13,9 +13,10 @@ for (const mode of ['outside', 'visible', 'straddling', 'internal-overflow', 'un
     test.setTimeout(120_000);
     const bytes = marginParagraphPlacementDocx(mode);
     writeFileSync(testInfo.outputPath('mica-placement.docx'), bytes);
+    const unplaced = mode !== 'outside' && mode !== 'visible';
     const operation = renderDocxArtifacts(bytes, { browser, outputs: ['html', 'pdf'],
-      reviewProfile: 'final', commentProfile: 'hidden', timeoutMs: 120_000 });
-    if (mode !== 'outside' && mode !== 'visible') {
+      reviewProfile: 'final', commentProfile: 'hidden', timeoutMs: 120_000, unsupportedContent: unplaced ? 'strict' : 'warn' });
+    if (unplaced) {
       await expect(operation).rejects.toThrow(/has no measurable fragment/);
       return;
     }

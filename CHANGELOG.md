@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - `@docxodus/export` knows free substitutes for more of the fonts Office documents name: Aptos and its variants, Verdana, Tahoma, Trebuchet MS, Segoe UI, Georgia, Century Gothic, Arial Narrow, Palatino Linotype, Book Antiqua, Bookman Old Style, Century Schoolbook, Helvetica, Times and Courier. They were reported missing and set in the browser's generic font. Most substitutes whose letters are wider or narrower are scaled so that average text is as wide as in the document's font. A family the document names as the font's alternate is preferred to such an approximation. The substitution contract digest changes with the table.
+- The HTML and PDF export returns a document whose layout hides some content instead of failing. A block that no page can hold gives a `page_content_clipped` warning with its page, and blocks the layout shows no part of give one `source_content_unplaced` warning with how many there are. The CLI prints both. `unsupportedContent: "strict"` (`--unsupported-content strict`) still refuses such a document.
 
 ### Fixed
 
@@ -43,6 +44,7 @@ All notable changes to this project will be documented in this file.
   - Word's `_GoBack`, which marks the last edit, is stored once, at its revised place.
   - Bookmarks in headers, footers, text boxes and inline custom XML are not covered.
 - HTML and PDF keep the formatting of text whose style id holds spaces or punctuation, such as `Normal(Web)`. The generated class name repeated the id, which made a CSS rule browsers drop, so the text lost its spacing, indents and fonts. Such characters are now `_` in the class name.
+- The PDF export breaks a table nested in a table cell between the rows that a vertically merged cell spans when they do not fit on one page. The export used to fail. Such a table, nested or not, now starts right under the text before it instead of on a new page. The export also no longer fails on a table row that holds only the rest of merged cells from above.
 - In the editor, Enter, typed text or pasted lines over a selection that starts right after a note citation keep the citation where it is (#1958). When the citation ended the first of several selected paragraphs, it went after the typed text or into the new paragraph. What ends the first paragraph now stays there, what starts the text after the selection stays with that text, and Delete leaves the caret after the citation.
   - Text typed beside a note citation is saved on the caret's side of it when the words on the other side were deleted: after deleting the words behind a citation, text typed there was saved before it. `ReplaceTextAtSpan` with a `DeletedTextSide` does the same.
 - Printing tracked changes as Word does (`RevisionPresentation.Word`, `--markup-presentation word`) no longer lets the markup move or miscolour the text:

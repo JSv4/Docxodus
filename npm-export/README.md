@@ -121,6 +121,11 @@ name=integer`, repeatable `--font-directory`, `--font-license-attestations`, and
 `--environment-attestation`. Artifact bytes are never written to stdout. Existing destinations,
 input aliases, and duplicate destinations are rejected; the CLI never overwrites a file.
 
+A block that no page can hold, or that the layout shows no part of, does not stop the export. The
+report names it in a `page_content_clipped` or `source_content_unplaced` warning, the CLI prints
+the warning, and the output is incomplete there. `--unsupported-content strict` refuses such a
+document instead.
+
 ## Runtime boundaries
 
 - Repeatable `--font-directory` (API: `fontDirectories`) supplies verified fonts: each file is

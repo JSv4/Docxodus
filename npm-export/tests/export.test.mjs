@@ -1116,6 +1116,34 @@ describe("@docxodus/export", { concurrency: false }, () => {
     await writeJson(join(failureArtifacts, "pdf-limit-render-report.json"), failure.report);
   });
 
+  test("CLI writes a document it cannot show whole and says so, unless content is strict", { timeout: 180_000 }, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "docxodus-incomplete-"));
+    try {
+      const input = join(directory, "merged.docx");
+      // Eighteen exact 60 pt rows share one merged cell, which no page can hold and nothing may cut.
+      await writeFile(input, generateExactRowOverflowDocx({ firstRow: Array.from({ length: 18 }, (_, row) =>
+        `<w:tr><w:trPr><w:trHeight w:val="1200" w:hRule="exact"/></w:trPr>`
+        + exactRowCell(exactRowParagraph(row ? "" : "Merged cell."), row ? "<w:vMerge/>" : '<w:vMerge w:val="restart"/>')
+        + exactRowCell(exactRowParagraph(`Entry ${row + 1}.`)) + "</w:tr>").join("") }));
+      const convert = (name, ...options) => spawnSync(process.execPath, [
+        cliEntry, "convert", input, "--to", "pdf", "--output", join(directory, name),
+        "--review-profile", "final", "--comments", "hidden", ...options,
+      ], { cwd: packageRoot, encoding: "utf8", env: { ...process.env, DOCXODUS_CHROMIUM_PATH: chromium.executablePath() } });
+
+      const written = convert("warned.pdf");
+      assert.equal(written.status, 0, written.stderr);
+      assert.match(written.stderr, /^Warning: Page 2 body content is clipped .* The output is incomplete there\.$/m);
+      assert.ok((await stat(join(directory, "warned.pdf"))).size > 1_000);
+
+      const refused = convert("strict.pdf", "--unsupported-content", "strict");
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /pagination_failure/);
+      await assert.rejects(stat(join(directory, "strict.pdf")), { code: "ENOENT" });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("CLI writes verified artifacts, never stdout bytes, and never overwrites", { timeout: 180_000 }, async () => {
     const input = join(fixtures, "CA", "CA001-Plain.docx");
     const pdf = join(successArtifacts, "cli.pdf");
