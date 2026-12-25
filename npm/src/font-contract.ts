@@ -45,10 +45,12 @@ export function fontFamilyKey(value: string): string {
 }
 
 /** An `hhea` table's values, for a font with 2048 units to the em. */
+/* @__NO_SIDE_EFFECTS__ */
 function lineBox(ascent: number, descent: number, lineGap = 0): Readonly<FontLineMetrics> {
   return Object.freeze({ ascent: ascent / 2048, descent: descent / 2048, lineGap: lineGap / 2048 });
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 function substitution(
   family: string,
   substitute: string,
@@ -72,10 +74,11 @@ const APTOS = lineBox(1923, 577);
  * and Selawik, which Microsoft released as Segoe UI's metric-compatible stand-in. Second choices
  * come from the Carlito, Caladea and Liberation set the documented configuration installs.
  * `widthScale` is the ratio of the two families' widths over lines of English text, and among
- * similar designs the face whose lines then differ least is listed.
+ * similar designs the face whose lines then differ least is listed. The annotations here let a
+ * bundle that only pages or edits documents leave the table out.
  */
 export const FONT_SUBSTITUTION_CONTRACT: ReadonlyArray<Readonly<FontSubstitutionEntry>> =
-  Object.freeze([
+  /* @__PURE__ */ Object.freeze([
     substitution("Calibri", "Carlito", true),
     // No open metric clone of the Light cut exists. Determinism requires both
     // renderers to make the same documented approximation.
@@ -112,7 +115,7 @@ export const FONT_SUBSTITUTION_CONTRACT: ReadonlyArray<Readonly<FontSubstitution
   ]);
 
 /** Canonical path-free material both resolver sides hash for contract drift detection. */
-export const FONT_SUBSTITUTION_CONTRACT_MATERIAL = Object.freeze({
+export const FONT_SUBSTITUTION_CONTRACT_MATERIAL = /* @__PURE__ */ Object.freeze({
   schemaVersion: FONT_SUBSTITUTION_CONTRACT_VERSION,
   entries: FONT_SUBSTITUTION_CONTRACT,
 });
