@@ -650,6 +650,34 @@ public class DocxDiffGapArrangementTests
         }
     }
 
+    [Theory]
+    [InlineData("ins")]
+    [InlineData("del")]
+    public void PendingLastMark_OfLiveTextInAHeaderNeitherSideEdits_StaysWhereItIs(string kind)
+    {
+        // Stamped as this comparison stamps its own marks, so that only the text beside it tells them apart.
+        string stamp = $"w:id=\"7\" w:author=\"{DocxDiffSettings.DefaultAuthorForRevisions}\" w:date=\"{Docxodus.Ir.Diff.IrDiffSettings.DeterministicEpoch}\"";
+        string header = $"<w:hdr xmlns:w=\"{W}\"><w:p><w:r><w:t>head</w:t></w:r></w:p>" +
+            $"<w:p><w:pPr><w:rPr><w:{kind} {stamp}/></w:rPr></w:pPr><w:r><w:t>golf hotel</w:t></w:r></w:p></w:hdr>";
+        var (left, right) = (WithHeader(StoriesDoc("body text"), header), WithHeader(StoriesDoc("body text", "tail"), header));
+        var redline = DocxDiff.Compare(left, right);
+
+        Assert.Equal(new[] { null, kind.ToUpperInvariant() }, HeaderParas(redline).Select(ParaMark));
+        foreach (var resolved in new[] { RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline) })
+            Assert.Equal(new[] { "head", "golf hotel" }, HeaderParas(resolved).Select(p => p.Value));
+
+        static IEnumerable<XElement> HeaderParas(WmlDocument doc) => Stories(doc).Single(s => s.Name == W + "hdr").Elements(W + "p");
+    }
+
+    private static WmlDocument WithHeader(WmlDocument source, string header)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(source.DocumentByteArray);
+        using (var doc = WordprocessingDocument.Open(stream, true))
+            doc.MainDocumentPart!.HeaderParts.Single().Header = new DocumentFormat.OpenXml.Wordprocessing.Header(header);
+        return new WmlDocument(source.FileName, stream.ToArray());
+    }
+
     private static WmlDocument Marked(params (string Text, string Properties, string Mark)[] paragraphs) =>
         Ir.IrTestDocuments.FromBodyXml(string.Concat(paragraphs.Select(p =>
             $"<w:p><w:pPr>{p.Properties}<w:rPr>{p.Mark}</w:rPr></w:pPr><w:r><w:t>{p.Text}</w:t></w:r></w:p>")));
