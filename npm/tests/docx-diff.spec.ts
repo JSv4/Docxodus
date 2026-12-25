@@ -2,6 +2,8 @@ import { test, expect, Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { DocxDiffFormattingSource, type DocxDiffSettings } from '../src/types.js';
+import { R_NS, storedZip, W_NS, xml } from './docx-zip.js';
 import { readZipEntry } from './zip.js';
 
 // Minimal browser/WASM smoke for the DocxDiff (IR diff engine) bridge — the
@@ -48,6 +50,32 @@ test.describe('DocxDiff (IR diff engine) bridge', () => {
     expect(result.error).toBeUndefined();
     // A redlined DOCX is a non-trivial zip package.
     expect(result.length).toBeGreaterThan(1000);
+  });
+
+  test('the revised document supplies the untracked formatting when asked', async ({ page }) => {
+    const document = (words: string, halfPoints: number) => Array.from(storedZip(Object.entries({
+      '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`,
+      '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="${R_NS}/officeDocument" Target="word/document.xml"/></Relationships>`,
+      'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="${R_NS}/styles" Target="styles.xml"/></Relationships>`,
+      'word/document.xml': `<w:document xmlns:w="${W_NS}"><w:body><w:p><w:r><w:t>${words}</w:t></w:r></w:p></w:body></w:document>`,
+      'word/styles.xml': `<w:styles xmlns:w="${W_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="${halfPoints}"/></w:rPr></w:rPrDefault>
+        <w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
+    }).map(([name, value]) => ({ name, data: xml(value) }))));
+
+    const defaults = async (settings: DocxDiffSettings) => {
+      const bytes = await page.evaluate(([l, r, json]) => Array.from((window as any).DocxodusTests
+        .docxDiffCompare(new Uint8Array(l as number[]), new Uint8Array(r as number[]), json).docxBytes as Uint8Array),
+      [document('Rent is due monthly.', 24), document('Rent is due weekly.', 20), JSON.stringify(settings)] as const);
+      return readZipEntry(Buffer.from(bytes), 'word/styles.xml').split('</w:docDefaults>')[0];
+    };
+
+    expect(await defaults({})).toContain('w:val="24"');
+    expect(await defaults({ untrackedFormattingSource: DocxDiffFormattingSource.Revised })).toContain('w:val="20"');
   });
 
   test('GetRevisions returns anchor-addressed revisions', async ({ page }) => {

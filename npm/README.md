@@ -808,7 +808,9 @@ package manifest API, performs layout in an attached script-disabled frame, embe
 automatic resource, and reopens the serialized result to verify page count and physical geometry.
 External HTTPS/mail/tel links remain user-activated links and are inventoried in the report; the
 exporter never follows them. `unsupportedContent: 'strict'` rejects visible placeholders or omitted
-resources instead of returning a nominally complete artifact.
+resources instead of returning a nominally complete artifact. It also refuses a document with a block
+that no page can hold or that the layout shows no part of; by default the result comes back with a
+`page_content_clipped` or `source_content_unplaced` warning that names the block.
 
 `additionalCss` appends stylesheet text before pagination, including selectors such as
 `p > span`. Nonempty CSS is recorded in the render report and layout digest; omitted and empty

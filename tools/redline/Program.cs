@@ -149,6 +149,10 @@ class Program
             {
                 settings.PreserveInputRevisions = true;
             }
+            else if (flag == "--revised-formatting")
+            {
+                settings.UntrackedFormattingSource = DocxDiffFormattingSource.Revised;
+            }
             else if (flag.StartsWith("--date-time="))
             {
                 settings.DateTimeForRevisions = flag["--date-time=".Length..];
@@ -263,6 +267,7 @@ class Program
         Console.WriteLine("  --no-conflate-spaces               Distinguish breaking/non-breaking spaces");
         Console.WriteLine("  --date-time=<ISO8601>              Custom timestamp for revisions");
         Console.WriteLine("  --preserve-input-revisions         Keep tracked changes the inputs already carry (see below)");
+        Console.WriteLine("  --revised-formatting               Take the document defaults, theme and table styles from the modified document");
         Console.WriteLine("  -h, --help                         Show this help message");
         Console.WriteLine("  -v, --version                      Show version information");
         Console.WriteLine();
