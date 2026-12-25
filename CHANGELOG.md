@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - A comparison setting for whose formatting a redline uses where it cannot track a difference: the document defaults, the theme and shared table styles. `UntrackedFormattingSource` (`untrackedFormattingSource` in TypeScript and over MCP, `untracked_formatting_source` in Python, `redline --revised-formatting`) is `Original` by default, as before: rejecting every change gives back the original's look, but when a document's fonts come from its theme, or the themes or a table style's borders differ, accepting also keeps the original's look. With `Revised` the redline and its accepted view look like the revised document, and rejecting restores the original's text and tracked formatting without those three. Microsoft Word's compare takes the revised document's defaults too. `Consolidate` does not use the setting.
 
+### Changed
+
+- `@docxodus/export` knows free substitutes for more of the fonts Office documents name: Aptos and its variants, Verdana, Tahoma, Trebuchet MS, Segoe UI, Georgia, Century Gothic, Arial Narrow, Palatino Linotype, Book Antiqua, Bookman Old Style, Century Schoolbook, Helvetica, Times and Courier. They were reported missing and set in the browser's generic font. Most substitutes whose letters are wider or narrower are scaled so that average text is as wide as in the document's font. A family the document names as the font's alternate is preferred to such an approximation. The substitution contract digest changes with the table.
+
 ### Fixed
 
 - Three kinds of large document no longer take far longer to convert or compare than their size explains. The output is the same as before.
@@ -32,6 +36,7 @@ All notable changes to this project will be documented in this file.
   - In such a redline the last kept paragraph has the inserted or deleted mark, and the last paragraph records a formatting change when the two documents end with different paragraph formatting. Accepting and rejecting in Docxodus give the same documents as before.
   - `DocxSession` lists that formatting change as an entry of its own, so such an ending takes more than one accept or reject when its changes are resolved one at a time.
   - Endings that contain a table, endings whose different formatting the settings keep out of the redline (`TrackBlockFormatChanges` off), comparisons with `PreserveInputRevisions`, and `DocxDiff.Consolidate` are unchanged.
+- PDF and HTML export: text set in a substitute keeps the line height of the font the document names. Cambria's lines were 2% too low in Caladea, and the error added up down the page.
 - Rejecting a redline puts every bookmark back on the text the original has it on, and accepting it on the revised document's (#1957). A bookmark that moved to other text, grew, shrank or stood in merged or split paragraphs used to stay at its revised place, vanish or lose one end. One that moved between the body and a note is still missing after rejection.
   - `Consolidate` does the same for each reviewer, and a bookmark whose two ends were edited by different reviewers stays whole. If a reviewer moved or removed it, that counts over the others' edits, and the first of two moves counts. When two reviewers change the same text in different ways, bookmarks are still placed as before, which can be wrong.
   - Where no one range covers both documents' text, the redline stores the bookmark twice, tracked as inserted and as deleted. Merged and split paragraphs with an edit used to store it once, at the revised place. Word and LibreOffice do not resolve tracked bookmarks, so after their own Accept All the name can mark the original's text.

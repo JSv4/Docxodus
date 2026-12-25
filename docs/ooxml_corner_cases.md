@@ -10671,3 +10671,41 @@ Text before a tab that a break ends a line of is now laid out in normal flow, as
 (`ConvertLinkTabs`), and the aligned-segment path (`ConvertAlignedTabRuns`) leaves a run holding a break to these paths.
 In the editor, the box put the last character of the paragraph on its first line, so ArrowDown from that line took it for
 the paragraph's last and went on to the next paragraph.
+
+## A substitute font's lines: the declared font's height, not its own
+
+Word sets single-spaced lines at the font's own line box: ascender, descender and line gap from its `hhea` table. When
+the font is missing and a free one stands in, the letters may be as wide as the original's and the lines still not as
+high. The difference repeats on every line and moves the page breaks.
+
+```xml
+<w:p>
+  <w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr>
+  <w:r><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/><w:sz w:val="22"/></w:rPr><w:t>…</w:t></w:r>
+</w:p>
+```
+
+11pt text without the declared fonts installed, in points per line. Docxodus had Carlito, Caladea and the Liberation
+fonts; LibreOffice took whatever fontconfig gave it.
+
+| Declared font | The font's own line | LibreOffice 24.2 | Docxodus before | Docxodus |
+|---|---|---|---|---|
+| Cambria | 12.90 | 12.65 (Caladea) | 12.65 (Caladea) | 12.90 (Caladea) |
+| Aptos | 13.43 | 13.3 (Inter) | the generic font's | 13.43 (Liberation Sans) |
+| Segoe UI | 14.63 | 13.3 (Inter) | the generic font's | 14.63 (Carlito) |
+| Georgia | 12.50 | 12.8 (DejaVu Serif) | the generic font's | 12.50 (Caladea) |
+| Calibri, Arial | 13.43, 12.65 | the same | the same | the same: Carlito and Liberation Sans share the original's line box |
+
+The substitution table states the declared font's line box where the substitute's differs, and the export writes it into
+the substitute's `@font-face` rule. Letter widths cannot be copied that way. For most pairs that do not share them, the
+table scales the substitute so that lines of English text are as wide on average. A few similar designs are used as they
+are: Calibri Light in Carlito, Century Gothic in URW Gothic, Book Antiqua in P052, Aptos Mono in Liberation Mono and
+Verdana in DejaVu Sans. Single lines still differ, so some paragraphs break elsewhere, and the report says so with
+`font_metric_mismatch`.
+
+A missing font can have an alternate in the font table (`w:altName`, ECMA-376 Part 1, 17.8.3.1). Faces with the missing
+font's own widths come first, then the alternate and faces with its widths, then the approximations. A face reached
+through the alternate gets the alternate's line height and width.
+
+Code: `FONT_SUBSTITUTION_CONTRACT` in `npm/src/font-contract.ts`, `substituteAdjustment` in `npm/src/font-runtime.ts`.
+Tests: `npm-export/tests/font-directory.test.mjs` ("text in a substitute keeps…"), `npm-export/tests/fonts.test.mjs`.

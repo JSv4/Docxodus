@@ -3,6 +3,7 @@ import {
   FONT_REQUEST_ATTRIBUTE,
   FONT_RESOLVER_CONTRACT_ID,
   FONT_RESOLVER_SCHEMA_VERSION,
+  FONT_SUBSTITUTION_CONTRACT,
   FONT_SUBSTITUTION_CONTRACT_MATERIAL,
   FONT_SUBSTITUTION_CONTRACT_VERSION,
   fontFamilyKey,
@@ -1020,8 +1021,10 @@ function responseIdentityMaterial(response: ValidatedResponse["response"]): unkn
 async function syntheticFamily(
   resolverDigest: string,
   faceId: string,
+  adjustment: string,
 ): Promise<string> {
   const mapping = await digestJson({
+    ...(adjustment ? { adjustment } : {}),
     faceId,
     resolverDigest,
   });
@@ -1033,8 +1036,28 @@ function restoreUse(use: TextFaceUse): void {
   else use.element.setAttribute("style", use.originalStyle);
 }
 
-function faceRule(family: string, face: FontResolverFace): string {
-  return `@font-face{font-family:${cssString(family)};src:url("data:${face.mediaType};base64,${face.bytesBase64}") format("${FORMAT_HINT.get(face.format)}");font-style:${face.style};font-weight:${face.weight};font-stretch:${face.stretch}%;font-display:block}`;
+/**
+ * The `@font-face` descriptors that give a substitute the line box and average width of the family it stands in for:
+ * the first of the request's families that has it as a substitute. `size-adjust` scales the overrides too, so they are
+ * divided by it.
+ */
+function substituteAdjustment(outcome: FontResolverOutcome, families: readonly string[]): string {
+  if (outcome.status !== "substituted" || !outcome.resolvedFamily) return "";
+  const resolved = fontFamilyKey(outcome.resolvedFamily);
+  const entry = families.map((family) => FONT_SUBSTITUTION_CONTRACT.find((candidate) =>
+    fontFamilyKey(candidate.family) === fontFamilyKey(family) && fontFamilyKey(candidate.substitute) === resolved)).find(Boolean);
+  if (!entry) return "";
+  const scale = entry.widthScale ?? 1;
+  const percent = (value: number): string => `${Number((value * 100).toFixed(4))}%`;
+  return (entry.lineMetrics
+    ? `;ascent-override:${percent(entry.lineMetrics.ascent / scale)}`
+      + `;descent-override:${percent(entry.lineMetrics.descent / scale)}`
+      + `;line-gap-override:${percent(entry.lineMetrics.lineGap / scale)}`
+    : "") + (scale === 1 ? "" : `;size-adjust:${percent(scale)}`);
+}
+
+function faceRule(family: string, face: FontResolverFace, adjustment: string): string {
+  return `@font-face{font-family:${cssString(family)};src:url("data:${face.mediaType};base64,${face.bytesBase64}") format("${FORMAT_HINT.get(face.format)}");font-style:${face.style};font-weight:${face.weight};font-stretch:${face.stretch}%;font-display:block${adjustment}}`;
 }
 
 function baseResolution(request: FontRequest): Pick<FontResolution,
@@ -1243,13 +1266,19 @@ async function configuredFonts(
     .filter((outcome) => outcome.faceId && successfulFaces.has(outcome.faceId))
     .map((outcome) => outcome.requestId));
   const syntheticByRequest = new Map<string, string>();
-  const syntheticByFaceId = new Map<string, string>();
+  const familiesByRequest = new Map(inventory.requests.map((request) => [request.id, request.familyStack]));
+  const adjustmentOf = (outcome: FontResolverOutcome): string => substituteAdjustment(outcome,
+    [outcome.requestedFamily ?? "", ...familiesByRequest.get(outcome.requestId)!]);
+  // One face can stand in for several families, each with its own line box and width.
+  const syntheticByFace = new Map<string, string>();
   for (const outcome of validated.response.outcomes) {
     if (!outcome.faceId || !successfulFaces.has(outcome.faceId)) continue;
-    let synthetic = syntheticByFaceId.get(outcome.faceId);
+    const adjustment = adjustmentOf(outcome);
+    const key = `${outcome.faceId}\u0000${adjustment}`;
+    let synthetic = syntheticByFace.get(key);
     if (!synthetic) {
-      synthetic = await syntheticFamily(resolverDigest, outcome.faceId);
-      syntheticByFaceId.set(outcome.faceId, synthetic);
+      synthetic = await syntheticFamily(resolverDigest, outcome.faceId, adjustment);
+      syntheticByFace.set(key, synthetic);
     }
     syntheticByRequest.set(outcome.requestId, synthetic);
   }
@@ -1267,7 +1296,7 @@ async function configuredFonts(
       const mapping = `${synthetic}\u0000${face.id}`;
       if (installedMappings.has(mapping)) continue;
       installedMappings.add(mapping);
-      rules.push(faceRule(synthetic, face));
+      rules.push(faceRule(synthetic, face, adjustmentOf(outcome)));
     }
     style.textContent = rules.sort(compareText).join("\n");
   };
