@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Each release lists `Docxodus.McpServer` in the official MCP registry as `io.github.JSv4/docxodus`, where MCP clients and other directories find servers. The manifest named NuGet by an address the registry refuses, so no earlier version could be listed with it. The server also has a `Dockerfile`, for directories that build a server before listing it and for clients without the .NET 10 SDK.
 - A comparison setting for whose formatting a redline uses where it cannot track a difference: the document defaults, the theme and shared table styles. `UntrackedFormattingSource` (`untrackedFormattingSource` in TypeScript and over MCP, `untracked_formatting_source` in Python, `redline --revised-formatting`) is `Original` by default, as before: rejecting every change gives back the original's look, but when a document's fonts come from its theme, or the themes or a table style's borders differ, accepting also keeps the original's look. With `Revised` the redline and its accepted view look like the revised document, and rejecting restores the original's text and tracked formatting without those three. Microsoft Word's compare takes the revised document's defaults too. `Consolidate` does not use the setting.
 
 ### Fixed

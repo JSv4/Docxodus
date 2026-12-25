@@ -220,3 +220,20 @@ test('the release and CI workflows both pack the MCP server through one script',
     'one refused package stops the push loop before the packages after it');
   assert.ok(existsSync(join(repoRoot, 'scripts/pack-mcp-server.sh')));
 });
+
+test('the MCP registry accepts the manifest and every release submits it', () => {
+  const [entry] = JSON.parse(read('tools/mcp-server/.mcp/server.json')).packages;
+  // The registry compares this string exactly when it checks who owns the package. Its
+  // validate endpoint does not, so a wrong one fails only when a release publishes.
+  assert.equal(entry.registryBaseUrl, 'https://api.nuget.org/v3/index.json');
+
+  const release = read('.github/workflows/publish.yml');
+  const job = release.slice(release.indexOf('\n  register-mcp-server:'), release.indexOf('\n  build-binaries:'));
+  assert.match(job, /needs: \[build-test-publish, publish-nuget\]/, 'the registry reads the package from NuGet, so it goes second');
+  assert.match(job, /uses: \.\/\.github\/workflows\/publish-mcp-registry\.yml/);
+  assert.match(job, /id-token: write/, 'the called workflow cannot raise its own permissions');
+});
+
+test('Glama can tie its listing to a maintainer', () => {
+  assert.ok(JSON.parse(read('glama.json')).maintainers.includes('JSv4'));
+});
