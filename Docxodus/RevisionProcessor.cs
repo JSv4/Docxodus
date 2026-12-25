@@ -2715,7 +2715,9 @@ namespace Docxodus
                                     paragraphMembers.Select((z, k) => new[]
                                     {
                                         innerLoose[k],
-                                        CollapseParagraphTransform(z.BlockLevelContent.ThisBlockContentElement!),
+                                        // The content can hold paragraphs of its own, in a text box, with marks to accept.
+                                        z.BlockLevelContent.ThisBlockContentElement!.Elements()
+                                            .Where(e => e.Name != W.pPr).Select(AcceptDeletedAndMoveFromParagraphMarksTransform),
                                     }));
 
                                 // if this contains the last paragraph in the document, and if there is no content,
