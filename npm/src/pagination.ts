@@ -2398,7 +2398,7 @@ export class PaginationEngine {
     pictureBodyHeight = this.smallestEffectiveContentHeight(dims, sectionIndex),
   ): MeasuredBlock[] {
     const blocks: MeasuredBlock[] = [];
-    this.alignFloatingTables(section, dims);
+    this.alignFloatingTables(section, dims, this.fragmentParagraphs);
     if (this.fragmentParagraphs) {
       this.fitOverwideTables(section, dims);
       this.fitOversizedPictures(section, dims, sectionIndex, pictureBodyHeight);
@@ -2474,9 +2474,10 @@ export class PaginationEngine {
 
   /**
    * Give each floating table its stated horizontal place. The box spans the frame it is aligned in, so that
-   * a table wider than that frame reaches over both edges. {@link flowToPages} places it vertically.
+   * a table wider than that frame reaches over both edges. {@link flowToPages} places it vertically in the body
+   * of a page; anywhere else it stays in the order of the text, below its distance from the text above.
    */
-  private alignFloatingTables(story: HTMLElement, dims: PageDimensions): void {
+  private alignFloatingTables(story: HTMLElement, dims: PageDimensions, placed = false): void {
     for (const box of Array.from(story.querySelectorAll<HTMLElement>(':scope > [data-docx-table-h-anchor]'))) {
       const { docxTableHAnchor: anchor, docxTableHAlign: align, docxTableHOffset: offset } = box.dataset;
       let start = 0, size = '100%';
@@ -2488,6 +2489,7 @@ export class PaginationEngine {
         size = `${frame.size}pt`;
       }
       box.style.marginLeft = `${start + Number(column ? 0 : offset ?? 0)}pt`;
+      if (!placed) box.style.marginTop = `${box.dataset.docxTableAbove ?? 0}pt`;
       if (!align) continue;
       box.style.width = size;
       box.style.display = 'flex';
@@ -7267,6 +7269,7 @@ export class PaginationEngine {
         && block.heightPt > effectiveContentHeight) {
         const fitted = this.fitBlockPicturesToPage(block, blockDimensions, effectiveContentHeight);
         if (fitted) {
+          if (placedTables.has(sourceBlock)) placedTables.set(fitted, placedTables.get(sourceBlock)!);
           blocks[i] = fitted;
           i--;
           continue;
@@ -8635,12 +8638,23 @@ export class PaginationEngine {
     contentArea.style.overflowY = "clip";
 
     // Add content
+    const inMargin = (element: HTMLElement) => element.style.position === 'absolute' && element.dataset.docxTableInMargin === 'true';
+    const marginTables = content.filter(inMargin);
     this.appendSectionContent(contentArea, [
       ...(!isSectionFiller ? this.headerFramePrefix(dims, sectionIndex, pageInSection, displayedPageNumber, pageNumber) : []),
-      ...content,
+      ...content.filter(element => !inMargin(element)),
     ], dims);
 
     pageBox.appendChild(contentArea);
+    // Tables in the page's margins have a layer of their own, which nothing clips.
+    if (marginTables.length > 0) {
+      const layer = contentArea.cloneNode() as HTMLElement;
+      layer.dataset.docxTableInMargin = 'true';
+      layer.style.height = '0';
+      layer.style.overflowY = 'visible';
+      this.appendSectionContent(layer, marginTables, dims);
+      pageBox.appendChild(layer);
+    }
 
     // Add footnotes if any references appear on this page (or continuation from previous)
     const hasContinuation = continuation && continuation.remainingElements.length > 0;
@@ -8807,13 +8821,13 @@ export class PaginationEngine {
     // Word lets an oversized exact row paint through the bottom margin and even behind a
     // footer. The page box still clips at the paper edge; notes keep their disjoint body band.
     // So does a floating table whose place is above the body band.
-    if (contentArea.querySelector('[data-docx-table-in-margin]') || (!notesEl || notesEl.getBoundingClientRect().height === 0)
+    const tableAbove = contentArea.querySelector('[data-docx-table-in-margin]') !== null;
+    if (tableAbove || (!notesEl || notesEl.getBoundingClientRect().height === 0)
       && Array.from(contentArea.querySelectorAll(`[${OVERSIZED_BLOCK_ATTRIBUTE}]`))
         .some(block => findOversizedExactRow(block))) {
       contentArea.style.overflowY = "visible";
-      // The notes stay clear of the text all the same, unless the table is in the bottom margin itself.
-      if (contentArea.style.height !== `${contentAreaHeight}pt` && !Array.from(contentArea.children).some(child =>
-        (child as HTMLElement).dataset.docxTableInMargin && (child as HTMLElement).offsetTop > 0)) contentArea.style.clipPath = 'inset(-9999px -9999px 0)';
+      // Only the top opens for the table; the notes stay clear of the text.
+      if (tableAbove) contentArea.style.clipPath = 'inset(-9999px -9999px 0)';
     }
 
     // Paint offsets must follow range fragmentation: positioned runs are deliberately excluded
@@ -8828,7 +8842,7 @@ export class PaginationEngine {
     preserveExactLineInk(contentArea,
       Math.max(paper.top, header?.getBoundingClientRect().bottom ?? paper.top),
       Math.min(paper.bottom, footer?.getBoundingClientRect().top ?? paper.bottom,
-        notesEl?.getBoundingClientRect().top ?? paper.bottom), paper);
+        notesEl?.getBoundingClientRect().top ?? paper.bottom), paper, tableAbove);
 
     this.positionRaisedInlineTextBoxes(pageBox, contentArea, dims);
 

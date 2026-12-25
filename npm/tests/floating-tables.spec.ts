@@ -90,8 +90,9 @@ test('a table in the margin that cites a note stays in the text, and its note is
   await expect(page.locator('#output .page-footnotes')).toContainText('note');
 });
 
-test('a note is kept clear of a body that a table in the margin opens', async ({ page }) => {
-  await layout(page, table({ v: 'page', vOffset: 0 }) + `<p>a1${cite}</p><p style="height:0"><span style="display:block;height:400px">tall</span></p>`);
+for (const place of [{ vOffset: 0 }, { vOffset: 6 }, { vAlign: 'bottom' }])
+test(`a note is kept clear of the text beside a table in the margin (${JSON.stringify(place)})`, async ({ page }) => {
+  await layout(page, table({ v: 'page', ...place }) + `<p>a1${cite}</p><p style="height:0"><span style="display:block;height:400px">tall</span></p>`);
   expect(await page.evaluate(() => {
     const note = document.querySelector('#output .page-footnotes')!.getBoundingClientRect(), tall = document.querySelector('#output .page-content span')!;
     const hits = (y: number) => document.elementsFromPoint(note.left + 5, y).includes(tall);
@@ -104,6 +105,10 @@ for (const [place, x] of [[{ hOffset: 9 }, 33], [{ hAlign: 'right' }, 44], [{ h:
     const pages = await layout(page, p('a') + table({ style: 'width:60pt', ...place }) + p('b'), true, 'data-cols="2" data-col-gap="20"');
     expect(pages[0].find(line => line.text === 't1')!.x).toBe(x);
   });
+
+test('text above a table in a column stays at its distance', async ({ page }) => {
+  expect(lines(await layout(page, p('a') + table({ style: 'width:60pt', above: 6 }) + p('b') + p('c') + p('d') + p('e'), true, 'data-cols="2"'))).toEqual(['0:a1 0:b1 1:c1 1.5:t1 2:d1 2.5:t2 3:e1']);
+});
 
 test('the page view keeps the order of the document', async ({ page }) => {
   expect(lines(await layout(page, p('a') + table({ v: 'page', vOffset: 96 }) + p('b'), false))).toEqual(['0:a1 1:t1 2:t2 3:b1']);

@@ -3010,7 +3010,7 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
     }
   }
   const clipped: ClippedBodyPage[] = [];
-  for (const content of Array.from(document.querySelectorAll<HTMLElement>(".page-content"))) {
+  for (const content of Array.from(document.querySelectorAll<HTMLElement>(".page-content:not([data-docx-table-in-margin])"))) {
     if (content.scrollHeight > content.clientHeight + 1) {
       const pageNumber = content.closest<HTMLElement>(".page-box")?.dataset.pageNumber ?? "unknown";
       const boundary = content.getBoundingClientRect().bottom;
@@ -3018,7 +3018,6 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
         element: element as HTMLElement, bottom,
       }))
         .filter(({ element, bottom }) => bottom > boundary + 1 && !isPreservedExactLineInk(element, content)
-          && !element.closest("[data-docx-table-in-margin]")
           && !findOversizedExactRow(element))
         .sort((left, right) => right.bottom - left.bottom);
       // Collapsed trailing margins contribute to scrollHeight even though no
