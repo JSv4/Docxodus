@@ -6546,6 +6546,35 @@ and compare PDF crop boxes and exact per-page word inventories. Microsoft's
 [blank-page guidance](https://support.microsoft.com/en-us/word/delete-a-page-in-word) describes
 the required end paragraph and its ability to cause a blank last page.
 
+### A merged cell taller than the page, inside another table
+
+Word breaks a table between the rows that a vertically merged cell spans, also when the table sits in
+a cell of another table. In the document below the inner table's first column is one merged cell
+beside eighty rows.
+
+```xml
+<w:tc><w:p/>                                      <!-- the outer table's only cell -->
+  <w:tbl>
+    <w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>RowanSpan</w:p></w:tc>
+          <w:tc><w:p>Rowan01</w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+          <w:tc><w:p>Rowan02</w:p></w:tc></w:tr>   <!-- … to Rowan80 -->
+  </w:tbl><w:p/></w:tc>
+```
+
+| Document | LibreOffice 24.2 | Docxodus before | Docxodus after |
+|---|---|---|---|
+| eighty rows beside one merged cell, nested | 2 pages, Rowan01 to Rowan50 on the first | "Page 2 body content is clipped" | 2 pages, every row once |
+| one column, first cell merged over two empty rows, then a last row | the empty rows take no height | "source anchor tr:… has no measurable fragment" | exports; the empty rows take no height |
+
+No Word output was captured for these two documents. One rule (`recoverOversizedMergedGroups`) now
+serves a table in the page body and a table in a cell: a group taller than the page is cut between its
+rows, and its first rows start right under the content before it instead of on a new page. As before,
+a group with a repeated header row or an exact-height
+row stays whole. A block that still fits no page is exported and named in the render report (see
+"Readiness and diagnostics" in `docs/architecture/standalone_paginated_export.md`). Tests:
+`pagination-oversized-merge.spec.ts`, `export-incomplete-content.spec.ts`.
+
 ## External relationship targets `System.Uri` cannot parse (issue #1388)
 
 A link to several recipients can arrive as one `mailto:` target with the addresses separated by `;`

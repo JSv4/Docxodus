@@ -4,8 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The HTML and PDF export returns a document whose layout hides some content instead of failing. A block that no page can hold gives a `page_content_clipped` warning with its page, and blocks the layout shows no part of give one `source_content_unplaced` warning with how many there are. The CLI prints both. `unsupportedContent: "strict"` (`--unsupported-content strict`) still refuses such a document.
+
 ### Fixed
 
+- The PDF export breaks a table nested in a table cell between the rows that a vertically merged cell spans when they do not fit on one page. The export used to fail. Such a table, nested or not, now starts right under the text before it instead of on a new page. The export also no longer fails on a table row that holds only the rest of merged cells from above.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.
