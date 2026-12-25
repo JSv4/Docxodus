@@ -3909,6 +3909,60 @@ Causes and fixes, all in `Docxodus/WmlToHtmlConverter.cs`:
 
 - Tests: `Docxodus.Tests/RightTabLeaderLineTests.cs`, `npm/tests/right-tab-leader-lines.spec.ts`.
 
+## Which stop a tab reaches depends on the real width of the text before it
+
+A tab goes to the first stop past the end of the text before it, and centered, right and decimal stops place the text
+after it by its width. The converter estimates text widths, so a text could end on the other side of a
+stop, and aligned text landed beside its stop. On pages, `npm/src/tab-stops.ts` now measures the browser's own text and
+sets every tab from that. Places in points from the margin, Liberation Serif 12pt, LibreOffice 24.2; Word was not measured:
+
+| Case | LibreOffice | Docxodus before | Docxodus after |
+|---|---|---|---|
+| `Commencement date`, then two automatic stops (every 36pt) | 108.1, 144.1 | 144.0, 180.0 | 108.0, 144.0 |
+| Center stop at 234 and right stop at 468: middle of the first text, end of the second | 234.1, 468.1 | 218.8, 439.5 | 234.0, 468.0 |
+| Stop at 200 after a sentence that wrapped to a second line | 200.1 | 60.7 | 200.0 |
+| Own left stop at 380 in a right indent that starts at 360 | 380.1 | 0, on the next line | 379.9 |
+| Decimal stop at 300: where `12` ends in `12%` | 300.1 | 261.6 | 300.0 |
+| Table cell whose only stop is decimal, at 70, and no tab: where `120` ends in `120.25` | 70.1 | 18.0 | 70.0 |
+
+The rules, for paragraphs that run from left to right:
+
+- After the paragraph's own stops come the automatic ones (`w:defaultTabStop`), counted from the margin. A left indent is a stop too.
+- An own stop in the right indent is used, and the rest of that line goes on to the end of the column. An automatic stop
+  there is not: the tab starts the next line, as does a tab after which no stop is left.
+- A decimal stop aligns a text at its first point, or else where its first number ends. A text without a number ends at
+  the stop. Digits that would pass the end of the line move the text left.
+- Centered text stays inside the column. LibreOffice lets a very long one run off the paper.
+- A tab whose following word does not fit stays on its line and the word wraps. LibreOffice takes the tab along, which
+  leaves an empty line when the word is alone.
+- A positional tab (`w:ptab`) goes to the start, middle or end of the column (`w:relativeTo="margin"`) or of the paragraph
+  between its indents (`"indent"`), whatever the stops are (ECMA-376 Part 1, 17.3.3.23). LibreOffice 24.2 treats one in the
+  body as an ordinary tab.
+
+Paragraphs for the differences from LibreOffice above, on a page whose text column is 468pt wide:
+
+```xml
+<!-- A stop past the right indent: both use it. Docxodus then wraps at the margin, and LibreOffice runs past it. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="7600"/></w:tabs><w:ind w:right="2160"/></w:pPr>
+  <w:r><w:t>Term</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>sixty months from signing</w:t></w:r></w:p>
+<!-- A centered text wider than its place: LibreOffice runs past the margin, Docxodus keeps it in the column. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="8600"/></w:tabs></w:pPr>
+  <w:r><w:tab/></w:r><w:r><w:t>Schedule of equipment</w:t></w:r></w:p>
+<!-- A word that does not fit after its tab: LibreOffice wraps the tab too and leaves an empty line, Docxodus wraps only the word. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="9000"/></w:tabs></w:pPr>
+  <w:r><w:t>Notice</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Acknowledgement</w:t></w:r></w:p>
+<!-- A positional tab: LibreOffice goes to the next stop, Docxodus to the right margin. -->
+<w:p><w:r><w:t>Lease</w:t></w:r><w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r><w:r><w:t>Draft</w:t></w:r></w:p>
+```
+
+Not covered: right-to-left paragraphs, the continuous (unpaged) view, which keeps the estimate, and a decimal comma, which
+Word reads from the system's regional settings.
+
+- Code: `npm/src/tab-stops.ts`, and `TabStops` in `Docxodus/WmlToHtmlConverter.cs`, which states each paragraph's stops on
+  `data-docx-tab-stops`.
+- Tests: `npm/tests/tab-stops.spec.ts`, `export-tab-stops.spec.ts`, `editor-tab-stops.spec.ts`,
+  `Docxodus.Tests/StatedTabStopTests.cs`.
+
 ## `w:defaultTabStop` of 0 or a few twips: automatic stops past the pen, and none at 0 (issue #1269)
 
 Automatic tab stops are the interval multiples that follow the paragraph's last custom stop.

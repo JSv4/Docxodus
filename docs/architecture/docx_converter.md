@@ -509,6 +509,13 @@ The prefix keeps its minimum word width, and the segment can wrap onto another f
 the following text leaves less room than that. This prevents an underestimated tail from
 collapsing the clipped title to zero width; fitting page-number lines retain their geometry.
 
+The widths above are estimates. In paginated output each left-to-right paragraph with a tab also states its left indent,
+the automatic stops' interval and its own stops on `data-docx-tab-stops` (twips; `c`, `r` and `d` mark centered, right and
+decimal stops). `npm/src/tab-stops.ts` measures the laid-out text and leaves a paragraph alone when every tab's text is on
+its stop. Otherwise it puts the tabs back in the line and sets their widths one line at a time, since a tab's width can
+change where the next line starts. It runs before pages are divided, on stories and notes when they are measured, on
+header and footer paragraphs again once page numbers are known, and in the editor's page view as a paragraph is typed in.
+
 Bidirectional paragraphs, breaks, active comment/annotation ranges (including a bookmark
 that opens a rendered annotation) and tab runs with visibility, revision or exceptional geometry retain
 the run-aware path and its conservative following-text reservations. Leader rules inherit the tab run's resolved foreground color.

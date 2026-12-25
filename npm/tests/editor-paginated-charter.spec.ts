@@ -96,14 +96,14 @@ test.describe('Paginated editor — NVCA charter', () => {
         Array.from(container.querySelectorAll<HTMLElement>(selector));
 
       // The first page's footer: the label runs, then a centered tab, then the PAGE field. The
-      // converter emits the label-plus-tab as one aligned segment — an inline-flex box as wide as
-      // the advance — with the label's runs in a nowrap span inside it.
+      // label is whatever the footer paints before that tab.
       const footer = container.querySelector<HTMLElement>('.page-box .page-footer')!;
       const pageNumber = footer.querySelector<HTMLElement>('[data-field="PAGE"]')!;
-      const segment = footer.querySelector<HTMLElement>('span[style*="inline-flex"]')!;
-      const label = segment.querySelector<HTMLElement>('span[style*="nowrap"]')!;
+      const label = document.createRange();
+      label.setStart(pageNumber.closest('p')!, 0);
+      label.setEndBefore(footer.querySelector('[data-docx-tab]')!);
 
-      const box = (element: HTMLElement) => {
+      const box = (element: HTMLElement | Range) => {
         const rect = element.getBoundingClientRect();
         return { left: rect.left, right: rect.right, top: rect.top, width: rect.width };
       };
@@ -121,7 +121,7 @@ test.describe('Paginated editor — NVCA charter', () => {
         // paragraphs live in their own scope, so both would inflate a bare anchor count.
         bodyBlocks: all('[data-source-anchor-id*=":body:"]').length,
         pageNumberText: (pageNumber.textContent || '').trim(),
-        labelText: (label.textContent || '').replace(/\u00a0/g, ' ').trim(),
+        labelText: label.toString().replace(/\u00a0/g, ' ').trim(),
         pageNumberBox: box(pageNumber),
         labelBox: box(label),
         footerLeft: footer.getBoundingClientRect().left,
@@ -149,8 +149,7 @@ test.describe('Paginated editor — NVCA charter', () => {
     // And it sits on the stop Word declared, centered over it.
     const centre =
       (measured.pageNumberBox.left + measured.pageNumberBox.right) / 2 - measured.footerLeft;
-    expect(centre).toBeGreaterThan(FOOTER_TAB_STOP_PX - 8);
-    expect(centre).toBeLessThan(FOOTER_TAB_STOP_PX + 8);
+    expect(Math.abs(centre - FOOTER_TAB_STOP_PX)).toBeLessThan(1);
 
     expect(pageErrors).toEqual([]);
   });

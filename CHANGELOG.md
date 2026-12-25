@@ -56,6 +56,14 @@ All notable changes to this project will be documented in this file.
   - Where no one range covers both documents' text, the redline stores the bookmark twice, tracked as inserted and as deleted. Merged and split paragraphs with an edit used to store it once, at the revised place. Word and LibreOffice do not resolve tracked bookmarks, so after their own Accept All the name can mark the original's text.
   - Word's `_GoBack`, which marks the last edit, is stored once, at its revised place.
   - Bookmarks in headers, footers, text boxes and inline custom XML are not covered.
+- Pages and exported PDFs put the text after a tab on its stop. The stop and the tab's width came from an estimate of the
+  text's width, so a few points of difference could pick another stop, and centered, right and decimal text landed beside
+  its stop, page numbers in headers and footers included. The page now measures its own text.
+  - A tab after a line that wrapped advances from where the last line ends, and one with no stop left on its line starts the next.
+  - A paragraph's own stop in its right indent is used, and its line goes on to the end of the column.
+  - A decimal stop aligns a number without a point at its last digit, so `12%` and `(123)` line up with `12.5`.
+  - A table cell whose only stop is a decimal one aligns its text without a tab.
+  - Positional tabs (`w:ptab`) put their text at the start, middle or end of the column, and draw their leader.
 - HTML and PDF keep the formatting of text whose style id holds spaces or punctuation, such as `Normal(Web)`. The generated class name repeated the id, which made a CSS rule browsers drop, so the text lost its spacing, indents and fonts. Such characters are now `_` in the class name.
 - The PDF export breaks a table nested in a table cell between the rows that a vertically merged cell spans when they do not fit on one page. The export used to fail. Such a table, nested or not, now starts right under the text before it instead of on a new page. The export also no longer fails on a table row that holds only the rest of merged cells from above.
 - In the editor, Enter, typed text or pasted lines over a selection that starts right after a note citation keep the citation where it is (#1958). When the citation ended the first of several selected paragraphs, it went after the typed text or into the new paragraph. What ends the first paragraph now stays there, what starts the text after the selection stays with that text, and Delete leaves the caret after the citation.
