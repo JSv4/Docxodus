@@ -16,6 +16,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `DocxSession.AcceptRevision` on a deleted paragraph mark no longer drops a pending formatting change of that paragraph. The paragraph joins the next one, and its `w:pPrChange` and its mark's `w:rPrChange` went with it, undecided. They now stay on the joined paragraph, with the same ids, when both paragraphs have the same current formatting.
+  - When the formatting differs, the joined paragraph has the next paragraph's and the change goes with the deleted mark, as before. When both paragraphs have a pending change, the next paragraph's stays, unless their formatting is the same and only the first paragraph's text is left.
+- `DocxSession.ListRevisions` lists a deletion or insertion that runs over a paragraph mark once when the next paragraph also has a formatting change. The mark, the formatting change and the text were three entries; now the deletion is one and the formatting change another. Word writes this when text is deleted to the end of a document.
+  - The joined entry has a new id, which it keeps when the formatting change is resolved. The ids of all other entries are unchanged.
+- Rejecting a formatting change of a paragraph's mark no longer leaves an empty `w:pPr` when nothing else is in it.
 - Three kinds of large document no longer take far longer to convert or compare than their size explains. The output is the same as before.
   - Fields nested in each other's codes: 200 levels convert in under a second instead of over 7, and 2,000 fields that are never closed in 2.4 seconds instead of over two minutes.
   - Comparing a document whose paragraphs were nearly all rewritten: with 3,000 paragraphs, 7 seconds instead of 45. A long run of blank paragraphs removed from a document is also compared faster.

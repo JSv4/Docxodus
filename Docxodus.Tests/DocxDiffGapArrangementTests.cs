@@ -568,11 +568,14 @@ public class DocxDiffGapArrangementTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void OneSidedTail_InEveryKindOfStory_ComesBackExactly_AllAtOnceAndOneByOne(bool appended)
+    [InlineData(true, "", null)]
+    [InlineData(false, "", null)]
+    // The ending's own alignment is a format change between the revised mark and the revised text.
+    [InlineData(true, "kilo", "right")]
+    [InlineData(false, "kilo", "right")]
+    public void OneSidedTail_InEveryKindOfStory_ComesBackExactly_AllAtOnceAndOneByOne(bool appended, string last, string? tailJc)
     {
-        var (shorter, longer) = (StoriesDoc("golf hotel"), StoriesDoc("golf hotel", "india juliett", ""));
+        var (shorter, longer) = (StoriesDoc("golf hotel"), StoriesDoc(tailJc, new[] { "golf hotel", "india juliett", last }));
         var (left, right) = appended ? (shorter, longer) : (longer, shorter);
         var redline = DocxCompare.Compare(left, right);
 
@@ -582,6 +585,9 @@ public class DocxDiffGapArrangementTests
         foreach (bool accept in new[] { true, false })
         {
             using var session = new DocxSession(redline.DocumentByteArray);
+            // One entry for the ending of each story, beside its format changes.
+            Assert.Equal(Stories(redline).Select(_ => "¶india juliett¶" + last),
+                session.ListRevisions().Where(r => r.Type == (appended ? "insert" : "delete")).Select(r => r.Text));
             while (session.ListRevisions() is { Count: > 0 } pending)
                 Assert.True((accept ? session.AcceptRevision(pending[0].Id) : session.RejectRevision(pending[0].Id)).Success);
             Assert.Equal(StoryTexts(accept ? right : left), StoryTexts(new WmlDocument("resolved.docx", session.Save())));
@@ -693,10 +699,14 @@ public class DocxDiffGapArrangementTests
 
     private const string Bookmark = "<w:bookmarkStart w:id=\"1\" w:name=\"Place\"/><w:bookmarkEnd w:id=\"1\"/>";
 
-    /// <summary>A document whose header, footnote, table cell and body each hold the paragraphs of <paramref name="texts"/>.</summary>
-    private static WmlDocument StoriesDoc(params string[] texts)
+    private static WmlDocument StoriesDoc(params string[] texts) => StoriesDoc(null, texts);
+
+    /// <summary>A document whose header, footnote, table cell and body each hold the paragraphs of <paramref name="texts"/>,
+    /// all but the first aligned as <paramref name="tailJc"/>.</summary>
+    private static WmlDocument StoriesDoc(string? tailJc, string[] texts)
     {
-        string paragraphs = string.Concat(texts.Select(text => $"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"));
+        string paragraphs = string.Concat(texts.Select((text, i) => "<w:p>" +
+            (i > 0 && tailJc is not null ? $"<w:pPr><w:jc w:val=\"{tailJc}\"/></w:pPr>" : "") + $"<w:r><w:t>{text}</w:t></w:r></w:p>"));
         using var stream = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
         {
@@ -729,7 +739,8 @@ public class DocxDiffGapArrangementTests
     }
 
     private static List<string> StoryTexts(WmlDocument document) => Stories(document)
-        .Select(story => story.Name.LocalName + ": " + string.Join(" | ", story.Elements(W + "p").Select(p => p.Value))).ToList();
+        .Select(story => story.Name.LocalName + ": " + string.Join(" | ", story.Elements(W + "p").Select(p =>
+            p.Value + (string?)p.Element(W + "pPr")?.Element(W + "jc")?.Attribute(W + "val")))).ToList();
 
     private static List<(string Text, string? Jc)> Paragraphs(WmlDocument doc) => BodyParas(doc).Select(p => (p.Value,
         (string?)p.Element(W + "pPr")?.Element(W + "jc")?.Attribute(W + "val"))).ToList();
