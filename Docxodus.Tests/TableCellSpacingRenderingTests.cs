@@ -28,7 +28,7 @@ public class TableCellSpacingRenderingTests
 
         // Word stores half the space between two cells.
         Assert.Contains("border-collapse: separate;", Style(table));
-        Assert.Contains("border-spacing: 2pt;", Style(table));
+        Assert.Contains("border-spacing: 2px;", Style(table));
         foreach (var side in new[] { "top", "right", "bottom", "left" })
         {
             Assert.Contains($"border-{side}: double windowtext 2.5pt;", Style(table));
@@ -39,12 +39,27 @@ public class TableCellSpacingRenderingTests
     [Fact]
     public void SpacedColumns_GiveUpTheSpaceTheirGridWidthHolds()
     {
-        // Grid columns of 75, 150 and 75pt. A middle column holds 1pt on each side of its cell. An outer column holds
-        // all 2pt at the table's edge, and the frame, which a browser draws 2.25pt wide.
+        // Grid columns of 75, 150 and 75pt, and 2px (1.5pt) between cells. A middle column holds half of that on each
+        // side of its cell. An outer column holds all of it at the table's edge, and the frame, which a browser draws
+        // 2.25pt wide.
         var table = Table(Properties("<w:tblCellSpacing w:w='20' w:type='dxa'/>"));
 
-        Assert.Equal(new[] { "width: 69.75pt;", "width: 148pt;", "width: 69.75pt;" }, Columns(table));
+        Assert.Equal(new[] { "width: 70.5pt;", "width: 148.5pt;", "width: 70.5pt;" }, Columns(table));
         Assert.Contains("width: 300pt;", Style(table));
+    }
+
+    [Theory]
+    [InlineData(15, "2px", "0pt")] // 1.5pt, two whole pixels
+    [InlineData(20, "2px", "0.5pt")] // 2pt
+    [InlineData(50, "6px", "0.5pt")] // 5pt
+    [InlineData(5, "0px", "0.5pt")] // 0.5pt, less than a pixel
+    public void SpaceInWholePixels_LeavesTheRestInTheCell(int twips, string spacing, string padding)
+    {
+        var table = Table(Properties($"<w:tblCellSpacing w:w='{twips}' w:type='dxa'/>"));
+
+        Assert.Contains($"border-spacing: {spacing};", Style(table));
+        Assert.All(Cells(table), cell => Assert.Contains($"padding-bottom: {padding};", Style(cell)));
+        Assert.All(Cells(table), cell => Assert.Contains("padding-top: 0pt;", Style(cell)));
     }
 
     [Theory]
@@ -67,7 +82,7 @@ public class TableCellSpacingRenderingTests
     {
         var table = Table(Properties(""), "<w:trPr><w:tblCellSpacing w:w='20' w:type='dxa'/></w:trPr>");
 
-        Assert.Contains("border-spacing: 2pt;", Style(table));
+        Assert.Contains("border-spacing: 2px;", Style(table));
     }
 
     [Fact]
@@ -77,7 +92,7 @@ public class TableCellSpacingRenderingTests
             "<w:style w:type='table' w:styleId='Spaced'><w:name w:val='Spaced'/><w:tblPr><w:tblCellSpacing w:w='15' w:type='dxa'/>" +
             $"<w:tblBorders>{OuterDoubleInsideSingle}</w:tblBorders></w:tblPr></w:style>");
 
-        Assert.Contains("border-spacing: 1.5pt;", Style(table));
+        Assert.Contains("border-spacing: 2px;", Style(table));
         Assert.Contains("border-left: double windowtext 2.5pt;", Style(table));
         Assert.Contains("border-left: solid windowtext 1.0pt;", Style(Cells(table)[0]));
     }

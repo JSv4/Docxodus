@@ -26,4 +26,15 @@ internal static class TableCellSpacing
         return (string?)spacing?.Attribute(W.type) is null or "dxa"
             && WordprocessingMLUtil.TryAttributeToTwips(spacing?.Attribute(W._w)) is > 0 and var twips ? twips : 0;
     }
+
+    /// <summary>
+    /// The space between two cells that have <paramref name="twips"/> each, as the whole pixels CSS gets, and the points
+    /// left over. The export's Chromium drops a fraction of <c>border-spacing</c>, which would lift every row.
+    /// </summary>
+    internal static (int Pixels, decimal RestInPoints) Between(decimal twips)
+    {
+        const int twipsPerPixel = 15;
+        var pixels = (int)(twips * 2 / twipsPerPixel);
+        return (pixels, (twips * 2 - pixels * twipsPerPixel) / 20m);
+    }
 }

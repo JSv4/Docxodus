@@ -6762,7 +6762,7 @@ namespace Docxodus
             {
                 // CSS spacing is the whole space between two cells, and as in Word the table's edge gets it too.
                 style["border-collapse"] = "separate";
-                style["border-spacing"] = PointsCss(cellSpacing * 2 / 20m);
+                style["border-spacing"] = Internal.TableCellSpacing.Between(cellSpacing).Pixels + "px";
                 foreach (var side in new[] { W.top, W.right, W.bottom, W.left })
                     GenerateBorderStyle(element.Element(W.tblPr)?.Element(W.tblBorders), side, style, BorderType.Cell);
             }
@@ -7070,7 +7070,7 @@ namespace Docxodus
 
             // Between spaced cells a grid column's width holds half of each space next to it, and at the table's edge all
             // of that space and the frame. A CSS column holds only its cells.
-            var spacing = Internal.TableCellSpacing.Of(tableElement);
+            var spacing = Internal.TableCellSpacing.Between(Internal.TableCellSpacing.Of(tableElement)).Pixels * 7.5m;
             decimal Edge(XName side) => spacing <= 0 ? 0m : spacing + 20m * (
                 tableElement.Elements(W.tblPr).Elements(W.tblBorders).Elements(side).FirstOrDefault() is { } frame
                 && (string?)frame.Attribute(W.val) is { } type and not ("nil" or "none")
@@ -7183,9 +7183,12 @@ namespace Docxodus
                 if (gridSpan != null)
                     colSpan = new XAttribute("colspan", (int) gridSpan);
             }
+            // What whole pixels leave out of the space between the rows goes inside the cell, so the rows keep their distance.
+            var spacingRest = element.Ancestors(W.tbl).FirstOrDefault() is { } spacedTable
+                ? Internal.TableCellSpacing.Between(Internal.TableCellSpacing.Of(spacedTable)).RestInPoints : 0m;
             foreach (var side in new[] { W.top, W.right, W.bottom, W.left })
                 style["padding-" + side.LocalName] = string.Format(NumberFormatInfo.InvariantInfo, "{0:0.####}pt",
-                    CellMarginTwips(element, side) / 20m);
+                    CellMarginTwips(element, side) / 20m + (side == W.bottom ? spacingRest : 0m));
 
             var cell = new XElement(Xhtml.td,
                 rowSpan,

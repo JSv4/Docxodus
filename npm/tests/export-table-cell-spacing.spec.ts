@@ -37,12 +37,13 @@ test('spaced cells stand apart from each other and from the frame', async ({ bro
   const [[a, b, c], [below]] = rows;
 
   // 50 twips each side make 5pt between cells, and between the outer cells and the inside of the .75pt frame.
+  // CSS gets six whole pixels of it, 4.5pt; the rest is inside the cells.
   for (const gap of [b.left - a.right, c.left - b.right, below.top - a.bottom,
     a.left - frame.left - .75, a.top - frame.top - .75, frame.right - c.right - .75, frame.bottom - below.bottom - .75])
-    expect(gap).toBeCloseTo(5, 1);
+    expect(gap).toBeCloseTo(4.5, 1);
   // The grid's 300pt hold the space, so the table is as wide as without it.
   expect(frame.right - frame.left).toBeCloseTo(300, 0);
-  expect(b.right - b.left).toBeCloseTo(145, 0);
+  expect(b.right - b.left).toBeCloseTo(145.5, 0);
 });
 
 test('space between the cells adds its height to each row', async ({ browser, page }) => {
@@ -61,7 +62,7 @@ test('a spaced table that runs over the page keeps its spacing and stays on the 
   expect(pageCount).toBeGreaterThan(1);
   expect(parts.flatMap(part => part.rows)).toHaveLength(60);
   for (const { table: frame, page: paper, rows } of parts) {
-    expect(rows[0][0].top - frame.top).toBeCloseTo(5.75, 1);
+    expect(rows[0][0].top - frame.top).toBeCloseTo(5.25, 1);
     expect(frame.bottom).toBeLessThanOrEqual(paper.bottom - 72 + .5);
   }
 });

@@ -5141,12 +5141,16 @@ Three differences remain, none part of this fix:
 | Word | 5pt, twice `w:w` | a frame around the table, and a complete box around each cell | 300pt, the grid's total |
 | LibreOffice 24.2 | none | one line shared by neighbours | 300pt |
 | Docxodus before | none | one line shared by neighbours | 300pt |
-| Docxodus | 5pt | as Word | 300pt |
+| Docxodus | 5pt between rows; the drawn gap is up to a pixel smaller | as Word | 300pt |
 
 `w:w` is the space on *one* side of a cell. Two cells, two rows, and an outer cell and the frame are all twice
 that apart. The space is part of the grid: a middle column's cell is `2 × w:w` narrower than its `w:gridCol`, and
 an outer column gives up another `w:w` and the frame's own width. A CSS column holds only its cells, so
 `CreateColGroup` subtracts the same amounts, and the table keeps its width.
+
+The Chromium the exporter is pinned to drops a fraction of `border-spacing`: 5pt is 6.67 pixels, drawn as 6, and
+every row would sit 0.5pt too high. The converter writes whole pixels and puts the rest in each cell's bottom
+padding, so the rows are as far apart as in Word and the gap itself is under a pixel smaller.
 
 The table's `top`, `left`, `bottom` and `right` borders draw the frame. A cell's box comes from its own
 `w:tcBorders`, else from `insideH` and `insideV`, on the outer sides of the table too. No two cells share a
