@@ -189,8 +189,8 @@ public class DocxDiffNumberingRemapTests
     [Fact]
     public void CollidingNumId_DeletedParagraphKeepsLeftDefinition()
     {
-        // Left has an extra numbered paragraph that the right deletes entirely; its deleted
-        // rendering must keep resolving to the LEFT's bullet list.
+        // Left has an extra numbered paragraph that the right deletes entirely. It is the last one, so the paragraph
+        // before it carries the deleted mark, and both must keep resolving to the LEFT's bullet list when rejected.
         var left = NumberedDoc("bullet", "alpha item one", "beta item two", "vanishing entry gone");
         var right = NumberedDoc("decimal", "alpha item one", "beta item two");
 
@@ -198,13 +198,15 @@ public class DocxDiffNumberingRemapTests
 
         var (main, numbering) = OpenParts(result);
         var deleted = main.Descendants(W + "p")
-            .Where(p => p.Element(W + "pPr")?.Element(W + "rPr")?.Element(W + "del") is not null)
-            .Select(p => (string?)p.Element(W + "pPr")?.Element(W + "numPr")?.Element(W + "numId")?.Attribute(W + "val"))
+            .Where(p => p.Descendants(W + "del").Any())
+            .Select(p => (string?)p.Element(W + "pPr")?.Element(W + "pPrChange")?.Descendants(W + "numId").SingleOrDefault()?.Attribute(W + "val"))
             .Where(id => id is not null)
             .ToList();
-        Assert.NotEmpty(deleted);
+        Assert.Equal(2, deleted.Count);
         foreach (var id in deleted)
             Assert.Equal("bullet", ResolveNumFmt(numbering, id!));
+        var rejected = RevisionProcessor.RejectRevisions(result);
+        Assert.Equal(["bullet", "bullet", "bullet"], NumIds(rejected).Select(id => ResolveNumFmt(OpenParts(rejected).Numbering, id!)));
     }
 
     [Fact]
@@ -1257,8 +1259,11 @@ public class DocxDiffNumberingRemapTests
         }
         Assert.Null(Font(RevisionProcessor.AcceptRevisions(result)));
         Assert.Equal(fixedFont ? "Georgia" : null, Font(RevisionProcessor.RejectRevisions(result)));
+        // A recorded paragraph change may be about the style, not the list.
         if (!fixedFont)
-            Assert.Empty(OpenParts(result).Main.Descendants(W + "pPrChange"));
+            Assert.All(OpenParts(result).Main.Descendants(W + "pPrChange"), change => Assert.Equal(
+                change.Parent!.Element(W + "numPr")!.Elements().Select(e => (e.Name, (string?)e.Attribute(W + "val"))),
+                change.Descendants(W + "numPr").Single().Elements().Select(e => (e.Name, (string?)e.Attribute(W + "val")))));
     }
 
     [Theory]

@@ -164,6 +164,11 @@ diff does. A paragraph mark that survives (a paired boundary) is a retained mark
 `w:pPrChange` when the two sides' `w:pPr` differ, the same rule the block path applies to a
 `Modified` pair; a `¶INS` mark carries the right side's `w:pPr`, a `¶DEL` mark the left's.
 
+A story's last mark cannot be revised. When only one side has the last paragraphs, `KeepStoriesLastMarks` moves their
+mark revisions up by one paragraph once the stories are finished: the retained mark in front of them takes the `¶INS` or
+`¶DEL`, and the last mark becomes the retained one. See `docs/ooxml_corner_cases.md`, "A story's last paragraph mark
+cannot be deleted or inserted".
+
 There is no case of "a paragraph that exists in neither input in that exact form" needing an
 invented provenance: every cell's content comes from at most one paragraph per side, so there is
 always exactly one left and one right candidate, or one of them is empty.
