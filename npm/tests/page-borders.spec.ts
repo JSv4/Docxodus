@@ -43,6 +43,10 @@ for (const [name, attributes, options, expected] of [
   ['as two lines around the page', `data-page-borders="page allPages front" ${box('6 1 double red')}`, {},
     ['6,6.5 222,6.5 1', '8,8.5 220,8.5 1', '221.5,6 221.5,234 1', '219.5,8 219.5,232 1',
       '6,233.5 222,233.5 1', '8,231.5 220,231.5 1', '6.5,6 6.5,234 1', '8.5,8 8.5,232 1']],
+  ['as two lines of another width beside', `data-page-borders="page allPages front" data-page-border-top="6 1 double red" data-page-border-left="6 3 double red"`, {},
+    ['6,6.5 204,6.5 1', '12,8.5 204,8.5 1', '7.5,6 7.5,216 3', '13.5,8 13.5,216 3']],
+  ['as two lines beside one', `data-page-borders="page allPages front" data-page-border-top="6 1 double red" data-page-border-left="6 3 solid red"`, {},
+    ['6,6.5 204,6.5 1', '6,8.5 204,8.5 1', '7.5,6 7.5,216 3']],
   ['on one side, between the margins', `data-page-borders="page allPages front" data-page-border-top="6 2 solid red"`, {}, ['24,7 204,7 2']],
 ] as Array<[string, string, { stories?: boolean }, string[]]>) test(`a page border is drawn ${name}`, async ({ page }) => {
   expect(await lines(page, attributes, options)).toEqual([expected]);
@@ -70,6 +74,18 @@ test('a margin comment lies on top of the page border it crosses', async ({ page
     return [at(note.top + note.height / 2), at(right.bottom - 9)];
   });
   expect(top).toEqual(['DIV', 'svg']);
+});
+
+test('a border in front lies on top of the header, the text and the footer', async ({ page }) => {
+  await lines(page, `data-page-borders="page allPages front" data-page-border-left="30 8 solid red"`, { stories: true });
+  expect(await page.evaluate(() => {
+    const line = document.querySelector<SVGElement>('#output line')!, x = line.getBoundingClientRect().left + 2;
+    line.closest('svg')!.style.pointerEvents = 'auto';
+    return ['.page-header', '.page-content', '.page-footer'].map(story => {
+      const text = document.querySelector(`#output ${story} p`)!.getBoundingClientRect();
+      return document.elementFromPoint(x, text.top + text.height / 2)!.closest('svg, p')!.nodeName;
+    });
+  })).toEqual(['svg', 'svg', 'svg']);
 });
 
 test('a page without borders gets no lines', async ({ page }) => { expect(await lines(page, '')).toEqual([[]]); });

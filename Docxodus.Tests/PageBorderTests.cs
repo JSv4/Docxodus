@@ -17,7 +17,7 @@ public class PageBorderTests
     private const string Page = "<w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>";
 
     /// <summary>Each section's page-border attributes, as "borders=page top=24 1 solid #FF0000".</summary>
-    private static string[] Convert(string borders, string settings = "", PaginationMode pagination = PaginationMode.Paginated)
+    private static string[] Convert(string borders, string settings = "", PaginationMode pagination = PaginationMode.Paginated, string first = "")
     {
         using var stream = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
@@ -25,7 +25,7 @@ public class PageBorderTests
             var main = doc.AddMainDocumentPart();
             main.AddNewPart<StyleDefinitionsPart>().Styles = new Styles();
             main.AddNewPart<DocumentSettingsPart>().Settings = new Settings($"<w:settings {W}>{settings}</w:settings>");
-            main.Document = new Document($"<w:document {W}><w:body><w:p><w:pPr><w:sectPr>{Page}</w:sectPr></w:pPr><w:r><w:t>Plain</w:t></w:r></w:p>" +
+            main.Document = new Document($"<w:document {W}><w:body><w:p><w:pPr><w:sectPr>{Page}{first}</w:sectPr></w:pPr><w:r><w:t>Plain</w:t></w:r></w:p>" +
                 $"<w:p><w:r><w:t>Framed</w:t></w:r></w:p><w:sectPr>{Page}{borders}</w:sectPr></w:body></w:document>");
         }
         return WmlToHtmlConverter.ConvertToHtml(new WmlDocument("borders.docx", stream.ToArray()),
@@ -42,6 +42,8 @@ public class PageBorderTests
         "s=text firstPage back header footer; left=4 1.5 double black; right=0 0.25 dashed black")]
     [InlineData("<w:pgBorders><w:top w:val=\"single\" w:sz=\"wide\" w:space=\"\" w:color=\"auto\"/></w:pgBorders>",
         "s=text allPages front header footer; top=0 0.25 solid black")]
+    [InlineData("<w:pgBorders><w:top w:val=\"thick\" w:sz=\"24\" w:space=\"1\" w:color=\"auto\"/></w:pgBorders>",
+        "s=text allPages front header footer; top=1 3 solid black")]
     public void ASectionStatesItsPageBorders(string borders, string expected) =>
         Assert.Equal(new[] { "", expected }, Convert(borders));
 
@@ -55,6 +57,17 @@ public class PageBorderTests
     [InlineData("<w:pgBorders><w:top w:val=\"none\" w:sz=\"8\" w:space=\"1\" w:color=\"auto\"/></w:pgBorders>")]
     [InlineData("<w:pgBorders><w:top w:val=\"apples\" w:sz=\"20\" w:space=\"24\" w:color=\"auto\"/></w:pgBorders>")]
     public void BordersWithoutALineAreLeftOut(string borders) => Assert.Equal(new[] { "", "" }, Convert(borders));
+
+    /// <summary>Two sections alike in everything are one in the page view, unless their first pages have borders of their own.</summary>
+    [Theory]
+    [InlineData("firstPage", 2)]
+    [InlineData("notFirstPage", 2)]
+    [InlineData("allPages", 1)]
+    public void ASectionWithBordersOnItsFirstPageStaysASection(string display, int sections)
+    {
+        var borders = $"<w:pgBorders w:display=\"{display}\"><w:top w:val=\"single\" w:sz=\"8\" w:space=\"1\" w:color=\"auto\"/></w:pgBorders>";
+        Assert.Equal(Enumerable.Repeat($"s=text {display} front header footer; top=1 1 solid black", sections), Convert(borders, first: borders));
+    }
 
     [Fact]
     public void ContinuousHtmlIsUnchanged() => Assert.Equal(new[] { "", "" },

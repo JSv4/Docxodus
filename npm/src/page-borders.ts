@@ -34,9 +34,9 @@ export function drawPageBorders(page: HTMLElement, section: HTMLElement, dims: P
   svg.style.cssText = `position:absolute;left:0;top:0;width:${dims.pageWidth}pt;height:${dims.pageHeight}pt;pointer-events:none;z-index:${words.includes('back') ? -1 : 'auto'}`;
   lines.forEach(({ side, width, style, color, thickness }) => {
     const [before, after] = side === 'top' || side === 'bottom' ? [lines[3], lines[1]] : [lines[0], lines[2]];
-    // The second line of a double border runs inside the first, and inside the sides it meets.
+    // The second line of a double border runs inside the first, and meets the second lines beside it.
     for (const inset of !thickness ? [] : style === 'double' ? [0, 2 * width] : [0]) {
-      const [start, end] = [before, after].map(other => other.thickness ? inset : 0);
+      const [start, end] = [before, after].map(other => inset && other.style === 'double' ? 2 * other.width : 0);
       const line = page.ownerDocument.createElementNS(SVG_NS, 'line'), across = side === 'top' || side === 'bottom';
       const at = side === 'top' ? top + inset + width / 2 : side === 'bottom' ? bottom - inset - width / 2
         : side === 'left' ? left + inset + width / 2 : right - inset - width / 2;

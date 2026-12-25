@@ -8511,9 +8511,6 @@ export class PaginationEngine {
     const footerSource = isSectionFiller
       ? undefined
       : prepared ? prepared.footer : this.selectFooter(sectionIndex, pageInSection, displayedPageNumber);
-    // The page's borders go in before its margin comments, which lie on top of them.
-    const bordered = this.borderedSections.get(sectionIndex);
-    if (bordered && !isSectionFiller) drawPageBorders(pageBox, bordered, dims, bands, pageInSection, !!headerSource, !!footerSource);
     const pageCommentIds: string[] = [];
     for (const marker of [pageBox, footerSource].flatMap((story) =>
       Array.from(story?.querySelectorAll<HTMLElement>("[data-comment-id]") ?? []))) {
@@ -8591,6 +8588,13 @@ export class PaginationEngine {
         footerDiv.appendChild(clonedfooterDiv);
       }
       pageBox.appendChild(footerDiv);
+    }
+
+    // The page's borders lie on top of its text, and its margin comments on top of them.
+    const bordered = this.borderedSections.get(sectionIndex);
+    if (bordered && !isSectionFiller) {
+      drawPageBorders(pageBox, bordered, dims, bands, pageInSection, !!headerSource, !!footerSource);
+      pageBox.append(...Array.from(pageBox.querySelectorAll(`:scope > .${this.cssPrefix}comment-margin`)));
     }
 
     // Add page number (will be hidden by CSS if document has footer)
