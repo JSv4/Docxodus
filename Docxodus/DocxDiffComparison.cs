@@ -93,6 +93,8 @@ public sealed class DocxDiffComparison
                 () => _left.PreAccepted,
                 () => _right.PreAccepted);
             DocxDiff.PreflightCompatibility(_settings, preLeft, preRight);
+            if (_settings.UntrackedFormattingSource == DocxDiffFormattingSource.Revised)
+                preLeft = UntrackedFormatting.TakeFrom(preLeft, preRight);
             return (preLeft, BookmarkIds.AlignIds(preLeft, CommentOps.AlignIds(preLeft, new[] { preRight }))[0]);
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -107,9 +109,11 @@ public sealed class DocxDiffComparison
         // OnCompatibilityWarning subscription into silence.
         _ir = new(() =>
         {
-            var (_, rightDocument) = _preflighted.Value;
-            return ParallelWork.Pair(() => _left.Ir, () => ReferenceEquals(rightDocument, _right.PreAccepted)
-                ? _right.Ir : IrReader.Read(rightDocument, DocxDiff.RenderReadOpts));
+            // A side the preflight had to change is read again; an unchanged one keeps its snapshot's read.
+            static IrDocument Read(DocxDiffSnapshot side, WmlDocument document) => ReferenceEquals(document, side.PreAccepted)
+                ? side.Ir : IrReader.Read(document, DocxDiff.RenderReadOpts);
+            var (leftDocument, rightDocument) = _preflighted.Value;
+            return ParallelWork.Pair(() => Read(_left, leftDocument), () => Read(_right, rightDocument));
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
         // One block alignment serves every script: the aligner never reads CrossParagraphTokenDiff, the one

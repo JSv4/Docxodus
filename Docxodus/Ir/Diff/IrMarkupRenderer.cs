@@ -3507,6 +3507,9 @@ internal static partial class IrMarkupRenderer
         }
 
         ApplyHeaderFooterReferenceBindings(hfOps, outputParts, main, rightMain, state);
+        // The references above change only the main part's tree. Saved once here: saving it for each
+        // reference writes the whole document out once per header and footer.
+        main.PutXDocument();
     }
 
     /// <summary>
@@ -3762,7 +3765,6 @@ internal static partial class IrMarkupRenderer
         if (rightMain?.DocumentSettingsPart?.GetXDocument().Root?.Element(W.evenAndOddHeaders) is not null &&
             kind == IrHeaderFooterKind.Even)
             WordprocessingMLUtil.EnsureEvenAndOddHeaders(main);
-        main.PutXDocument();
     }
 
     /// <summary>
@@ -3796,7 +3798,6 @@ internal static partial class IrMarkupRenderer
         sectPrs[idx].AddFirst(new XElement(refName,
             new XAttribute(W.type, typeValue),
             new XAttribute(R.id, main.GetIdOfPart(part))));
-        main.PutXDocument();
     }
 
     private static void InsertIntoSectPr(XElement sectPr, XElement element) =>

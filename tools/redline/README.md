@@ -31,6 +31,7 @@ redline <original.docx> <modified.docx> <output.docx> [--author=<name>]
 | `--author=<name>` | Author name for tracked changes (default: "Redline") |
 | `--minimum-anchor-word-count=<n>` | How many words a paragraph needs before the comparison uses it to line the two documents up (default: 0). Use 2 for documents whose entries each start with a one-word number label on its own line; see the example below. |
 | `--preserve-input-revisions` | Keep tracked changes the inputs already carry, under their own authors; see [Documents that already carry tracked changes](#documents-that-already-carry-tracked-changes). |
+| `--revised-formatting` | Take the formatting a redline cannot track (document defaults, theme and table styles) from the modified document, so the redline and its accepted view look like it. Rejecting then restores the original's text and tracked formatting, but not that formatting. By default it comes from the original. |
 | `-h, --help` | Show help message |
 | `-v, --version` | Show version information |
 

@@ -24,9 +24,9 @@ namespace Docxodus.Ir.Diff;
 /// they score 1.0 (identical content). This deliberately keeps tables OUT of fuzzy pairing here —
 /// row/cell-granular table similarity is Task 4 — while still letting an exact-content non-paragraph
 /// block participate (e.g. an exact table relocation the anchoring missed).</para>
-/// <para><b>Cost.</b> Each <see cref="Score"/> is O(tokens) given cached tokenizations; the cache makes
-/// the cost of scoring G² candidate pairs in a gap O(G·tokens) tokenization + O(G²·tokens) scoring,
-/// consistent with the aligner's documented G²/2 in-gap bound.</para>
+/// <para><b>Cost.</b> Each <see cref="Score"/> is O(tokens) given cached tokenizations. A pass that scores
+/// every pair of a gap's blocks uses <see cref="ScoresAgainst"/>, which visits only the tokens two paragraphs
+/// share: a rewritten document has millions of pairs, and most of them share almost nothing.</para>
 /// </remarks>
 internal sealed class IrBlockSimilarity
 {
@@ -83,6 +83,93 @@ internal sealed class IrBlockSimilarity
 
         // Other non-paragraph or mixed-kind pairs: only exact content counts.
         return left.ContentHash.Equals(right.ContentHash) ? 1.0 : 0.0;
+    }
+
+    /// <summary>
+    /// Scores one left block at a time against every block of <paramref name="rights"/>, each score exactly what
+    /// <see cref="Score"/> returns. The right paragraphs are indexed by token, so a left paragraph visits, for each
+    /// of its tokens, only the paragraphs that hold it, instead of looking all its tokens up in every one of them.
+    /// <see cref="BlockScores.SharesContentWord"/> is answered from the same visit.
+    /// </summary>
+    public BlockScores ScoresAgainst(IReadOnlyList<IrBlock> rights) => new(this, rights);
+
+    /// <summary>See <see cref="ScoresAgainst"/>.</summary>
+    internal sealed class BlockScores
+    {
+        private readonly IrBlockSimilarity _similarity;
+        private readonly IReadOnlyList<IrBlock> _rights;
+        private readonly Dictionary<string, List<(int Right, int Count)>> _holders = new();
+        private readonly Dictionary<string, List<int>> _keyHolders = new();
+        private readonly Dictionary<string, List<int>> _textHolders = new(System.StringComparer.OrdinalIgnoreCase);
+        private readonly int[] _shared; // the current left paragraph's token overlap with each right paragraph
+        private readonly bool[] _sharesContentWord;
+        private readonly double[] _scores;
+
+        public BlockScores(IrBlockSimilarity similarity, IReadOnlyList<IrBlock> rights)
+        {
+            (_similarity, _rights) = (similarity, rights);
+            _shared = new int[rights.Count];
+            _sharesContentWord = new bool[rights.Count];
+            _scores = new double[rights.Count];
+            for (int j = 0; j < rights.Count; j++)
+            {
+                if (rights[j] is not IrParagraph paragraph)
+                    continue;
+                var bag = similarity.Bag(paragraph);
+                foreach (var (key, count) in bag.Counts)
+                    Holders(_holders, key).Add((j, count));
+                foreach (var key in bag.PairingWordCounts.Keys)
+                    if (!IrBlockAligner.IsFunctionWordKey(key))
+                        Holders(_keyHolders, key).Add(j);
+                foreach (var text in bag.ContentWordTexts)
+                    Holders(_textHolders, text).Add(j);
+            }
+
+            static List<T> Holders<T>(Dictionary<string, List<T>> index, string key)
+            {
+                if (!index.TryGetValue(key, out var holders))
+                    index[key] = holders = new();
+                return holders;
+            }
+        }
+
+        /// <summary>Whether the paragraph last given to <see cref="Of"/> shares a word that is not a function word
+        /// with the right paragraph at <paramref name="right"/>: the same token key, or the same text in any case, as
+        /// correspondence may survive a capitalization edit.</summary>
+        public bool SharesContentWord(int right) => _sharesContentWord[right];
+
+        /// <summary>The score of <paramref name="left"/> with each right block, by position. The next call reuses
+        /// the returned array.</summary>
+        public IReadOnlyList<double> Of(IrBlock left)
+        {
+            var bag = left is IrParagraph paragraph ? _similarity.Bag(paragraph) : null;
+            if (bag is not null)
+            {
+                System.Array.Clear(_shared);
+                System.Array.Clear(_sharesContentWord);
+                foreach (var (key, count) in bag.Counts)
+                    if (_holders.TryGetValue(key, out var holders))
+                        foreach (var (right, rightCount) in holders)
+                            _shared[right] += System.Math.Min(count, rightCount);
+                foreach (var key in bag.PairingWordCounts.Keys)
+                    if (_keyHolders.TryGetValue(key, out var holders))
+                        foreach (int right in holders)
+                            _sharesContentWord[right] = true;
+                foreach (var text in bag.ContentWordTexts)
+                    if (_textHolders.TryGetValue(text, out var holders))
+                        foreach (int right in holders)
+                            _sharesContentWord[right] = true;
+            }
+            for (int j = 0; j < _rights.Count; j++)
+                if (bag is not null && _rights[j] is IrParagraph right)
+                {
+                    _similarity.ScoreCalls++;
+                    _scores[j] = Jaccard(bag, _similarity.Bag(right), _shared[j]);
+                }
+                else
+                    _scores[j] = _similarity.Score(left, _rights[j]);
+            return _scores;
+        }
     }
 
     /// <summary>Number of <see cref="IrDiffTokenKind.Word"/> tokens in a block: a paragraph's own, a table's
@@ -293,10 +380,6 @@ internal sealed class IrBlockSimilarity
                 return true;
         return false;
     }
-
-    // Correspondence may survive a capitalization edit; token equality still uses MatchKey.
-    public bool HasSharedContentWordIgnoringCase(IrParagraph left, IrParagraph right) =>
-        Bag(left).ContentWordTexts.Overlaps(Bag(right).ContentWordTexts);
 
     /// <summary>Number of lexical word tokens used by the weak junction-pairing evidence gate.</summary>
     public int PairingWordCount(IrParagraph paragraph) => Bag(paragraph).PairingWordCount;
@@ -565,9 +648,6 @@ internal sealed class IrBlockSimilarity
     /// </summary>
     private static double Jaccard(MatchKeyBag a, MatchKeyBag b)
     {
-        if (a.Total == 0 && b.Total == 0)
-            return 1.0;
-
         int intersection = 0;
         // Iterate the smaller bag for the intersection; union derives from totals (|A|+|B|-|A∩B|).
         var (small, large) = a.Counts.Count <= b.Counts.Count ? (a, b) : (b, a);
@@ -575,6 +655,12 @@ internal sealed class IrBlockSimilarity
             if (large.Counts.TryGetValue(kv.Key, out int other))
                 intersection += System.Math.Min(kv.Value, other);
 
+        return Jaccard(a, b, intersection);
+    }
+
+    // Two empty bags are the same content.
+    private static double Jaccard(MatchKeyBag a, MatchKeyBag b, int intersection)
+    {
         int union = a.Total + b.Total - intersection;
         return union == 0 ? 1.0 : (double)intersection / union;
     }

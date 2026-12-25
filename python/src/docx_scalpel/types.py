@@ -27,6 +27,7 @@ from .enums import (
     ConflictResolution,
     ContextBoundary,
     DocxDiffFormatComparison,
+    DocxDiffFormattingSource,
     DocxDiffRevisionGranularity,
     DocxDiffRevisionType,
     DeliverableArtifactAvailability,
@@ -4671,6 +4672,13 @@ class DocxDiffSettings:
     #: "P1": the entries are then matched by their text and each label shows only its number changing.
     #: Example: ``DocxDiffSettings(minimum_anchor_word_count=2)``.
     minimum_anchor_word_count: int = 0
+    #: Which document supplies the formatting a redline cannot track: the document defaults, the theme and
+    #: the definitions of table styles both documents have. Default ``ORIGINAL``: rejecting every change
+    #: gives back the original's look, and a difference in this formatting may not show after accepting.
+    #: ``REVISED``: the redline and its accepted view look like the revised document, and rejecting restores
+    #: the original's text and tracked formatting in the revised document's defaults, theme and table styles.
+    #: Not used by consolidation.
+    untracked_formatting_source: DocxDiffFormattingSource = DocxDiffFormattingSource.ORIGINAL
 
     def to_wire(self) -> dict[str, Any]:
         """camelCase keys the host's ``DocxDiffOps.ParseSettings`` reads. Only
@@ -4718,6 +4726,8 @@ class DocxDiffSettings:
             wire["trackNumberingChanges"] = False
         if not self.track_cell_insertions_and_deletions:
             wire["trackCellInsertionsAndDeletions"] = False
+        if self.untracked_formatting_source != DocxDiffFormattingSource.ORIGINAL:
+            wire["untrackedFormattingSource"] = int(self.untracked_formatting_source)
         return wire
 
 

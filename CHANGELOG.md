@@ -4,14 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A comparison setting for whose formatting a redline uses where it cannot track a difference: the document defaults, the theme and shared table styles. `UntrackedFormattingSource` (`untrackedFormattingSource` in TypeScript and over MCP, `untracked_formatting_source` in Python, `redline --revised-formatting`) is `Original` by default, as before: rejecting every change gives back the original's look, but when a document's fonts come from its theme, or the themes or a table style's borders differ, accepting also keeps the original's look. With `Revised` the redline and its accepted view look like the revised document, and rejecting restores the original's text and tracked formatting without those three. Microsoft Word's compare takes the revised document's defaults too. `Consolidate` does not use the setting.
+
 ### Fixed
 
+- Three kinds of large document no longer take far longer to convert or compare than their size explains. The output is the same as before.
+  - Fields nested in each other's codes: 200 levels convert in under a second instead of over 7, and 2,000 fields that are never closed in 2.4 seconds instead of over two minutes.
+  - Comparing a document whose paragraphs were nearly all rewritten: with 3,000 paragraphs, 7 seconds instead of 45. A long run of blank paragraphs removed from a document is also compared faster.
+  - Comparing a document that gains many headers and footers: the main document is written once, not once for each of them.
+- With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - Accepting or rejecting a comparison gives back the document compared in four cases where it did not:
   - A text box that gained or lost a paragraph, in a paragraph that follows an added or removed one, kept an empty paragraph too many. `RevisionProcessor` left the changes inside a text box half resolved when the paragraph around it was joined to another.
   - Rejecting an added column and an added row together widened a cell in the rows that were there before.
   - A field that moved over words both documents have, such as a cross-reference that now starts a word earlier, was not tracked, or its markers ended up in the wrong place. The paragraph is now shown as replaced.
   - An empty paragraph beside rewritten text could exchange its alignment and other paragraph settings with its neighbour.
-- With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.
   - A tracked move is kept with both its halves or not at all. When one half cannot be kept, as when the revised document edits the moved text at its new place, the move is resolved as accepted, like a change only one document has; one half alone used to stay, and rejecting everything then repeated the text or lost it.
