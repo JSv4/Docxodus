@@ -1009,6 +1009,8 @@ export class PaginationEngine {
   /** Per-section `w:pgNumType` (start / format), read off the section wrappers. */
   private pageNumbering: Map<number, SectionPageNumbering> = new Map();
   private bodySectionDimensions = new Map<number, PageDimensions>();
+  private mirrorMargins = false;
+  private readonly mirroredPages = new WeakSet<PageDimensions>();
   private lastPages: PageInfo[] = [];
   private expectedPageMapAnchorIds: Set<string> = new Set();
   private sourceClipBoxes = new WeakSet<HTMLElement>();
@@ -1278,6 +1280,7 @@ export class PaginationEngine {
     this.footnoteLayoutLikeWord8 =
       this.stagingElement.dataset.footnoteLayoutLikeWord8 === "true";
     this.compatibilityMode = Number(this.stagingElement.dataset.docxCompatibilityMode);
+    this.mirrorMargins = this.stagingElement.dataset.docxMirrorMargins === "true";
 
     // Find all section containers
     const sections = this.stagingElement.querySelectorAll<HTMLElement>(
@@ -3302,7 +3305,14 @@ export class PaginationEngine {
   private horizontalSectionDimensions(element: HTMLElement, page: PageDimensions): PageDimensions {
     const section = element.closest<HTMLElement>('[data-pagination-section]')?.dataset.paginationSection;
     const dims = section === undefined ? undefined : this.bodySectionDimensions.get(Number(section));
-    return dims ?? page;
+    return dims ? this.mirroredPages.has(page) ? this.mirrored(dims) : dims : page;
+  }
+
+  /** The margins of an even page when pages face each other: the inside and outside trade places. */
+  private mirrored(dims: PageDimensions): PageDimensions {
+    const page = { ...dims, marginLeft: dims.marginRight, marginRight: dims.marginLeft };
+    this.mirroredPages.add(page);
+    return page;
   }
 
   /** Use the same ordinary block containers for physical pages and fragment measurement prefixes. */
@@ -6691,8 +6701,10 @@ export class PaginationEngine {
     const sectionStartPages = new Map<number, number>([[sectionIndex, startPageNumber]]);
     const pageInSection = (owner = pageSectionIndex, physicalPage = pageNumber) =>
       physicalPage - (sectionStartPages.get(owner) ?? physicalPage) + 1;
-    const dimensionsFor = (owner = pageSectionIndex) =>
-      sectionDimensions.get(owner) ?? dims;
+    const dimensionsFor = (owner = pageSectionIndex) => {
+      const own = sectionDimensions.get(owner) ?? dims;
+      return this.mirrorMargins && displayedPageNumber() % 2 === 0 ? this.mirrored(own) : own;
+    };
     // Float wrapping and shape clearance belong to the destination page. Keep these
     // measurements local: a fresh-page retry must not reuse the previous page's height,
     // and the source block identities are also the keep-chain retry guards.

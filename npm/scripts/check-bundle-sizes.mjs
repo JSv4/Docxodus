@@ -291,7 +291,9 @@ const budgetsKiB = {
   // Measured 180.479/180.478/159.387 KiB for embed/IIFE/editor.
   // A citation kept in place beside a replaced selection (#1958) adds 53/64/65 gzip bytes over that: 180.530/180.540/
   // 159.448 KiB. Round these three up to the next 0.1 KiB.
-  'embed.bundle.js': 180.6,
+  // Exchanging the margins of facing pages (w:mirrorMargins) adds 110/110/111 gzip bytes: 180.638/180.647/159.557 KiB.
+  // Round these three up to the next 0.1 KiB.
+  'embed.bundle.js': 180.7,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -339,7 +341,8 @@ const budgetsKiB = {
   // Caret and drag handle fixes (#1940, above).
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
-  'embed.iife.js': 180.6,
+  // Facing pages (above).
+  'embed.iife.js': 180.7,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -375,7 +378,8 @@ const budgetsKiB = {
   // Caret and drag handle fixes (#1940, above).
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
-  'editor.bundle.js': 159.5,
+  // Facing pages (above).
+  'editor.bundle.js': 159.6,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
