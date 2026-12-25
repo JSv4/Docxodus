@@ -3017,7 +3017,9 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
       const overflowing = Array.from(measureLaidOutBottoms(content), ([element, bottom]) => ({
         element: element as HTMLElement, bottom,
       }))
-        .filter(({ element, bottom }) => bottom > boundary + 1 && !isPreservedExactLineInk(element, content)
+        // The room kept beside a floating object can reach past the text band. It holds no content.
+        .filter(({ element, bottom }) => bottom > boundary + 1 && !element.hasAttribute("data-docx-wrap-float")
+          && !isPreservedExactLineInk(element, content)
           && !findOversizedExactRow(element))
         .sort((left, right) => right.bottom - left.bottom);
       // Collapsed trailing margins contribute to scrollHeight even though no

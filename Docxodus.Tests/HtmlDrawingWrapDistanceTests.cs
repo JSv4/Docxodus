@@ -80,8 +80,8 @@ public class HtmlDrawingWrapDistanceTests
         Assert.Equal("72", anchor.Attribute("data-docx-anchor-extent-width")!.Value);
         Assert.Equal("0", anchor.Attribute("data-docx-anchor-extent-height")!.Value);
         Assert.Single(html.Descendants(), e => e.Name.LocalName == "svg");
-        var clearance = html.Descendants().Single(e => (string?)e.Attribute("data-docx-shape-clearance") == "true");
-        Assert.Contains($"height: {(10 + expectedDistance).ToString(CultureInfo.InvariantCulture)}pt", clearance.Attribute("style")!.Value);
+        var distance = expectedDistance.ToString("0.####", CultureInfo.InvariantCulture);
+        Assert.Equal($"{distance} 3 {distance} 2", anchor.Attribute("data-docx-anchor-clearance")!.Value);
         Assert.Contains("Willow rule inventory.", html.Value);
         Assert.Contains("Willow rule complete.", html.Value);
     }
@@ -112,11 +112,8 @@ public class HtmlDrawingWrapDistanceTests
         var anchorHtml = html.Descendants().Single(e => (string?)e.Attribute("data-docx-shape-anchor") == "true");
         Assert.Equal(expected, anchorHtml.Attribute("data-docx-anchor-wrap-left")!.Value);
         Assert.Equal(expected, anchorHtml.Attribute("data-docx-anchor-wrap-right")!.Value);
-        var exclusion = html.Descendants().Single(e => (string?)e.Attribute("data-docx-shape-exclusion") == wrapKind);
-        Assert.Contains($"margin-right: {expected}pt", exclusion.Attribute("style")!.Value);
-        Assert.Contains($"margin-top: {expected}pt", exclusion.Attribute("style")!.Value);
-        Assert.Contains($"margin-bottom: {expected}pt", exclusion.Attribute("style")!.Value);
-        Assert.Contains("margin-left: 0pt", exclusion.Attribute("style")!.Value);
+        Assert.Equal(wrapKind == "wrapSquare" ? $"{expected} {expected} {expected} {expected}" : $"0 {expected} 0 {expected}",
+            anchorHtml.Attribute("data-docx-anchor-clearance")!.Value);
     }
 
     [Theory]

@@ -12,8 +12,10 @@ namespace Docxodus.Tests;
 public class RenderingFidelityImageWrapTests
 {
     private static XElement Render(string wrap, long offset = 0, bool behind = false, int paginationMode = 1,
-        string verticalFrom = "paragraph", long verticalOffset = 0)
+        string verticalFrom = "paragraph", long verticalOffset = 0, bool inCell = false)
     {
+        // Text in a cell keeps the float that continuous HTML uses. The paginator lays out the body's own text.
+        var (open, close) = inCell ? ("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"9360\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>", "</w:tc></w:tr></w:tbl><w:p/>") : ("", "");
         using var stream = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
         {
@@ -24,7 +26,7 @@ public class RenderingFidelityImageWrapTests
                 image.FeedData(bytes);
             main.PutXDocument(XDocument.Parse($"""
                 <w:document xmlns:w="{W.w}" xmlns:r="{R.r}" xmlns:wp="{WP.wp}" xmlns:a="{A.a}" xmlns:pic="{Pic.pic}">
-                  <w:body><w:p><w:r><w:drawing>
+                  <w:body>{open}<w:p><w:r><w:drawing>
                     <wp:anchor distT="0" distB="0" distL="68580" distR="68580" simplePos="0" relativeHeight="0" behindDoc="{(behind ? 1 : 0)}" locked="0" layoutInCell="1" allowOverlap="1">
                       <wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>{offset}</wp:posOffset></wp:positionH>
                       <wp:positionV relativeFrom="{verticalFrom}"><wp:posOffset>{verticalOffset}</wp:posOffset></wp:positionV>
@@ -36,7 +38,7 @@ public class RenderingFidelityImageWrapTests
                         </pic:pic>
                       </a:graphicData></a:graphic>
                     </wp:anchor>
-                  </w:drawing></w:r><w:r><w:t>Authored wrapping test text.</w:t></w:r></w:p></w:body>
+                  </w:drawing></w:r><w:r><w:t>Authored wrapping test text.</w:t></w:r></w:p>{close}</w:body>
                 </w:document>
                 """));
             main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings xmlns:w=\"{W.w}\"/>"));
@@ -72,7 +74,7 @@ public class RenderingFidelityImageWrapTests
     [InlineData(true)]
     public void ExplicitWrappingStillExcludesTextWhenThePictureIsBehindIt(bool behind)
     {
-        var html = Render("<wp:wrapSquare wrapText=\"right\"/>", behind: behind);
+        var html = Render("<wp:wrapSquare wrapText=\"right\"/>", behind: behind, inCell: true);
         var image = Assert.Single(html.Descendants().Where(e => e.Name.LocalName == "img"));
         Assert.Contains("float: left", (string?)image.Parent!.Attribute("style"));
         Assert.DoesNotContain("data-docx-drawing-anchor", html.ToString());
@@ -89,7 +91,7 @@ public class RenderingFidelityImageWrapTests
             <wp:{kind} wrapText="{wrapText}" distR="114300"><wp:wrapPolygon edited="1">
               <wp:start x="0" y="0"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="0" y="0"/>
             </wp:wrapPolygon></wp:{kind}>
-            """);
+            """, inCell: true);
         var style = html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style")!.Value;
         Assert.Contains("shape-outside: polygon(0% 0%, 100% 0%, 0% 100%, 0% 0%) border-box", style);
         Assert.Contains("width: 72pt", style);
@@ -107,7 +109,7 @@ public class RenderingFidelityImageWrapTests
     [Fact]
     public void SquareWrapKeepsThePictureAtItsColumnAnchor()
     {
-        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>");
+        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", inCell: true);
         var style = html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style")!.Value;
         Assert.Contains("margin-left: 0pt", style);
         Assert.Contains("margin-right: 5.4pt", style);
@@ -123,7 +125,7 @@ public class RenderingFidelityImageWrapTests
             <wp:wrapTight wrapText="right"><wp:wrapPolygon>
               <wp:start x="0" y="0"/><wp:lineTo x="21600"/><wp:lineTo x="0" y="21600"/>
             </wp:wrapPolygon></wp:wrapTight>
-            """);
+            """, inCell: true);
         Assert.DoesNotContain("shape-outside", html.ToString());
         Assert.DoesNotContain("data-docx-wrap-text", html.ToString());
         Assert.Contains("Authored wrapping test text.", html.Value);
@@ -132,7 +134,7 @@ public class RenderingFidelityImageWrapTests
     [Fact]
     public void OffsetPictureAtItsParagraphTopKeepsItsFloatFallbackAsAnEdgePicture()
     {
-        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 127000);
+        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 127000, inCell: true);
         var style = (string?)html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style");
         Assert.Contains("float: left", style);
         Assert.Contains("margin-left: 5.4pt", style);
@@ -146,7 +148,7 @@ public class RenderingFidelityImageWrapTests
         "polygon(0% 0%, 100% 0%, 0% 100%, 0% 0%) border-box")]
     public void PictureBelowItsParagraphTopCarriesItsOffsetAsAnEdgePicture(string wrap, string exclusion)
     {
-        var html = Render(wrap, 127000, verticalOffset: 127000);
+        var html = Render(wrap, 127000, verticalOffset: 127000, inCell: true);
         var wrapper = html.Descendants().Single(e => e.Name.LocalName == "img").Parent!;
         var style = (string?)wrapper.Attribute("style");
         // The offset lowers the picture; the text above it stays unwrapped.
@@ -160,8 +162,51 @@ public class RenderingFidelityImageWrapTests
     [InlineData("page", 0)]
     public void PictureAboveItsParagraphOrPlacedOnThePageIsNotAnEdgePicture(string verticalFrom, long verticalOffset)
     {
-        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 127000, verticalFrom: verticalFrom, verticalOffset: verticalOffset);
+        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 127000, verticalFrom: verticalFrom, verticalOffset: verticalOffset, inCell: true);
         Assert.Contains("float: left", (string?)html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style"));
         Assert.DoesNotContain("data-docx-edge-picture", html.ToString());
+    }
+
+    private static XElement BodyAnchor(XElement html) =>
+        html.Descendants().Single(e => (string?)e.Attribute("data-docx-drawing-anchor") == "true");
+
+    [Theory]
+    [InlineData("<wp:wrapSquare wrapText=\"bothSides\"/>", "bothSides", "0 5.4 0 5.4")]
+    [InlineData("<wp:wrapSquare wrapText=\"left\" distT=\"12700\" distR=\"127000\"/>", "left", "1 10 0 5.4")]
+    // The effect's extent is kept clear as well; one of its own replaces the drawing's.
+    [InlineData("<wp:wrapSquare wrapText=\"largest\"><wp:effectExtent l=\"12700\" t=\"25400\" r=\"38100\" b=\"50800\"/></wp:wrapSquare>", "largest", "2 8.4 4 6.4")]
+    [InlineData("<wp:wrapTopAndBottom distB=\"4294964756\"/>", "topAndBottom", "0 5.4 -0.2 5.4")]
+    public void WrappedPictureInTheBodyStatesTheAreaItKeepsClear(string wrap, string side, string clearance)
+    {
+        var anchor = BodyAnchor(Render(wrap, 127000, verticalFrom: "page", verticalOffset: 254000));
+        Assert.Equal(side, (string?)anchor.Attribute("data-docx-anchor-exclusion"));
+        Assert.Equal(clearance, (string?)anchor.Attribute("data-docx-anchor-clearance"));
+        Assert.Null(anchor.Attribute("data-docx-anchor-contour"));
+        Assert.Contains("position: absolute", (string?)anchor.Attribute("style"));
+        Assert.DoesNotContain("float", (string?)anchor.Attribute("style"));
+        Assert.Equal("page", (string?)anchor.Attribute("data-docx-anchor-v-relative"));
+        Assert.Equal("20", (string?)anchor.Attribute("data-docx-anchor-v-offset"));
+    }
+
+    [Theory]
+    [InlineData("wrapTight")]
+    [InlineData("wrapThrough")]
+    public void WrappedPictureInTheBodyStatesItsOutline(string kind)
+    {
+        var anchor = BodyAnchor(Render($"""
+            <wp:{kind} wrapText="bothSides" distR="114300"><wp:wrapPolygon edited="1">
+              <wp:start x="0" y="-2160"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="10800" y="21600"/>
+            </wp:wrapPolygon></wp:{kind}>
+            """));
+        Assert.Equal("0,-0.1 1,0 0.5,1", (string?)anchor.Attribute("data-docx-anchor-contour"));
+        Assert.Equal("0 9 0 5.4", (string?)anchor.Attribute("data-docx-anchor-clearance"));
+    }
+
+    [Fact]
+    public void ContinuousHtmlKeepsTheFloat()
+    {
+        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", paginationMode: 0);
+        Assert.Contains("float: left", html.ToString());
+        Assert.DoesNotContain("data-docx-anchor-exclusion", html.ToString());
     }
 }

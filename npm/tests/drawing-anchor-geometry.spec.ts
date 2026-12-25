@@ -141,6 +141,7 @@ test.describe('generated DrawingML anchor geometry', () => {
       horizontal: { relativeFrom: 'character', offsetEmu: 114300 },
       vertical: { relativeFrom: 'line', offsetEmu: 0 },
       prefix: 'PREFIX',
+      overlaysText: true, // otherwise the prefix itself makes room for the box
     });
 
     expect(geometry.prefixRight).toBeDefined();

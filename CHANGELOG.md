@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- On pages and in PDFs, text goes around a floating picture, shape or text box wherever it stands on the page: on both sides of one in the middle of the column, along the outline of a tight wrap, above one placed further down, and in earlier paragraphs when the object reaches them. Such objects were drawn as a float in their own paragraph, so text lay under a picture placed from the page, went below a shape in the middle, or kept to one side, and the object itself moved to the column's edge.
+  - A paragraph that is longer than a page and holds such an object no longer fails the export.
+  - In the editor's page view text stands on the wider side of the object only, and flows beside it while you type.
+  - Space less than an inch wide beside an object stays empty. A picture larger than the paper is drawn at the size that fits.
+  - Objects in headers, footers, notes, table cells, text boxes and multi-column sections are drawn as before.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

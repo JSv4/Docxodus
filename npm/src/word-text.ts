@@ -21,6 +21,7 @@ const CONDENSED = 'data-docx-condensed-lines';
 const CONDENSED_LINE = 'data-docx-condensed-line';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PARAGRAPHS = 'p, h1, h2, h3, h4, h5, h6';
+const WRAPPED_DRAWING = '[data-docx-anchor-exclusion]';
 
 /** A manual width belongs to the contiguous group, including differently styled runs. */
 export function prepareFitText(root: HTMLElement, checkpoint?: () => void): number {
@@ -128,6 +129,8 @@ function pictureSibling(element: Element, view: Window & typeof globalThis): boo
   if (!(element instanceof view.HTMLElement) || element.localName !== 'span' || element.children.length !== 1)
     return false;
   const wrapper = element.firstElementChild!;
+  // The paginator lays the text out around these and moves them to the page.
+  if (wrapper.matches(WRAPPED_DRAWING)) return true;
   if (wrapper.localName !== 'span' || wrapper.children.length !== 1 || wrapper.firstElementChild?.localName !== 'img')
     return false;
   if ((wrapper as HTMLElement).dataset.docxEdgePicture !== 'true') return false;
@@ -163,6 +166,8 @@ function plainRun(paragraph: HTMLElement, rightToLeft = false, allowExact = fals
           pictureStyle.getPropertyValue(property) !== runStyle.getPropertyValue(property))) return null;
         continue;
       }
+      // A prepared paragraph keeps the empty run its wrapped drawing left for the page.
+      if (paragraph.hasAttribute(PREPARED) && !empty.childNodes.length) continue;
       if (paragraph.dataset.columnBreakBefore !== 'true') return null;
       if (!(empty instanceof view.HTMLElement) || empty.localName !== 'span' || empty.childNodes.length ||
         Array.from(empty.attributes).some(a => !['class', 'style', 'lang', 'dir'].includes(a.name))) return null;
@@ -820,7 +825,7 @@ function prepareText(root: HTMLElement, checkpoint: (() => void) | undefined, ow
   let prepared = 0;
   const condensable: HTMLElement[] = [];
   let picture: boolean | undefined;
-  const pictures = () => picture ??= root.querySelector('img') !== null;
+  const pictures = () => picture ??= root.querySelector(`img,${WRAPPED_DRAWING}`) !== null;
   for (const paragraph of paragraphsIn(root)) {
     checkpoint?.();
     if (paragraph.hasAttribute(PREPARED)) continue;
@@ -920,6 +925,7 @@ export function paintWordText(root: HTMLElement, checkpoint?: () => void): numbe
   if (!view) return 0;
   const paragraphs = Array.from(root.querySelectorAll<HTMLElement>(`[${PREPARED}]`));
   const allPictures = Array.from(root.querySelectorAll('img'));
+  const wrapsDrawings = root.querySelector(WRAPPED_DRAWING) !== null;
   const storyPictures = new Map<Element, HTMLImageElement[]>();
   const columnOf = (paragraph: HTMLElement): HTMLElement | null => {
     for (let parent = paragraph.parentElement; parent && parent !== root; parent = parent.parentElement)
@@ -970,7 +976,7 @@ export function paintWordText(root: HTMLElement, checkpoint?: () => void): numbe
     const story = paragraph.closest('.page-header, .page-footer, .page-footnotes');
     if (story && !storyPictures.has(story)) storyPictures.set(story, Array.from(story.querySelectorAll('img')));
     const pictures = story ? storyPictures.get(story)! : allPictures;
-    const hasPictures = pictures.length > 0;
+    const hasPictures = pictures.length > 0 || wrapsDrawings && !story;
     const column = columnOf(paragraph);
     if (column && fragmentedColumns.has(column)) {
       paragraph.removeAttribute(PREPARED);

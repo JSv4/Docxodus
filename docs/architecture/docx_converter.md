@@ -299,6 +299,34 @@ runs for running stories and final pages. Zero-distance `notBeside`, `none` and 
 their existing behavior. Running-story measurement includes physical page parity, independently
 of displayed page-number restarts.
 
+### Text around floating pictures, shapes and text boxes
+
+For a `wp:anchor` with a wrap element in the body's text, in a section with one column, paginated output keeps the
+object out of the text flow (the shared `data-docx-drawing-anchor` markup) and states the area it keeps free of text:
+
+- `data-docx-anchor-exclusion`: where text may stand (`bothSides`, `left`, `right`, `largest` or `topAndBottom`);
+- `data-docx-anchor-clearance`: the distances from text, in points: top, right, bottom, left;
+- `data-docx-anchor-contour`: the outline of a tight or through wrap, as fractions of the object's box.
+
+The paginator's `prepareFlow` then does the layout (`npm/src/wrapped-drawings.ts`), each time it measures blocks or makes
+a page. It first fixes every object's place on the page. The areas cut the column into horizontal bands, each with the
+open parts that are at least an inch wide. The blocks are set from the top down:
+
+- One open part in a band is made with a pair of floats before the block, at the column's two edges. The browser breaks
+  the lines and moves tables that do not fit.
+- Several open parts need `layoutFrameParagraph`, which paragraph frames use too. It lays the paragraph out once as if the
+  parts were lines below each other, reads where each line starts, and moves the lines to their places. Text it cannot set
+  this way (right-to-left runs, inline objects, line breaks, lines of different heights) keeps the widest part of each band.
+
+Without `fragmentParagraphs`, as in the editor, a paragraph stays one element of running text and uses only the widest
+part of each band. `reflowBesideDrawings` then redoes the floats beside a paragraph and the blocks after it on every
+input, so typed text stays clear of the page's objects. The objects themselves move when the page is drawn again.
+
+An object can move text of an earlier block. When one reaches above its own block, admission charges the block for the
+height it adds there, as it does for paragraph frames. Objects in headers, footers, notes, cells, text boxes and
+multi-column sections, and all objects in continuous HTML, use `ApplyAnchorTextWrap`'s CSS float. The rules and
+measurements are in `docs/ooxml_corner_cases.md`, "Text goes around a floating object".
+
 ### Linked DrawingML text boxes
 
 A `wps:txbx` start and matching `wps:linkedTxbx` continuations form a story within their

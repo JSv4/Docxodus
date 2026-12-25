@@ -13835,7 +13835,8 @@ namespace Docxodus
 
             if (drawingContainer.Name == WP.anchor)
             {
-                AddDrawingAnchorMetadata(wrapper, drawingContainer, extentCx, extentCy, autoFit);
+                AddDrawingAnchorMetadata(wrapper, drawingContainer, extentCx, extentCy, autoFit,
+                    settings.RenderPagination == PaginationMode.Paginated);
 
                 // A floating DrawingML object is outside the text flow. Pagination resolves the
                 // stored bases/offsets after the paragraph has landed on a concrete page, then
@@ -13869,6 +13870,47 @@ namespace Docxodus
 
         }
 
+        private static XElement? TextWrap(XElement anchor) => anchor.Elements().FirstOrDefault(e => e.Name == WP.wrapTopAndBottom ||
+            e.Name == WP.wrapSquare || e.Name == WP.wrapTight || e.Name == WP.wrapThrough);
+
+        /// <summary>
+        /// Whether the paginator lays the body's text out around this drawing. Cells, text boxes, frames, notes and
+        /// columns keep the approximation that continuous HTML uses.
+        /// </summary>
+        private static bool WrapsPageText(XElement anchor)
+        {
+            if (anchor.Name != WP.anchor || TextWrap(anchor) == null) return false;
+            var paragraph = anchor.Ancestors(W.p).FirstOrDefault();
+            return paragraph != null && paragraph.Ancestors().All(e => e.Name != W.tc && e.Name != W.txbxContent)
+                && paragraph.Ancestors(W.body).Any() && paragraph.Element(W.pPr)?.Element(W.framePr) == null
+                && ((int?)anchor.Annotation<SectionAnnotation>()?.SectionElement?.Element(W.cols)?.Attribute(W.num) ?? 1) <= 1;
+        }
+
+        /// <summary>
+        /// States the area a floating drawing keeps clear of text: the side its text may use, the clearance around
+        /// it and, for tight and through wrapping, its outline as fractions of its width and height.
+        /// </summary>
+        private static void AddTextExclusionMetadata(XElement wrapper, XElement anchor)
+        {
+            var wrap = TextWrap(anchor)!;
+            wrapper.SetAttributeValue("data-docx-anchor-exclusion", wrap.Name == WP.wrapTopAndBottom ? "topAndBottom"
+                : (string?)wrap.Attribute(NoNamespace.wrapText) ?? "bothSides");
+            // An outline already says where the text may come; a box also keeps clear of what its effects add (ECMA-376 20.4.2.6).
+            var outline = wrap.Name == WP.wrapTight || wrap.Name == WP.wrapThrough;
+            var effects = outline ? null : wrap.Element(WP.effectExtent) ?? anchor.Element(WP.effectExtent);
+            wrapper.SetAttributeValue("data-docx-anchor-clearance", string.Join(" ",
+                new[] { (NoNamespace.distT, "t"), (NoNamespace.distR, "r"), (NoNamespace.distB, "b"), (NoNamespace.distL, "l") }
+                    .Select(side => outline && side.Item2 is "t" or "b" ? 0
+                        : (DrawingWrapDistance((long?)wrap.Attribute(side.Item1) ?? (long?)anchor.Attribute(side.Item1)) ?? 0)
+                            + ((long?)effects?.Attribute(side.Item2) ?? 0))
+                    .Select(emu => (emu / 12700m).ToString("0.####", NumberFormatInfo.InvariantInfo))));
+            var points = wrap.Element(WP.wrapPolygon)?.Elements().Where(e => e.Name == WP.start || e.Name == WP.lineTo)
+                .Select(e => ((long?)e.Attribute(NoNamespace.x), (long?)e.Attribute(NoNamespace.y))).ToList();
+            if (points?.Count >= 3 && points.All(p => p.Item1 != null && p.Item2 != null))
+                wrapper.SetAttributeValue("data-docx-anchor-contour", string.Join(" ", points.Select(p =>
+                    string.Format(NumberFormatInfo.InvariantInfo, "{0:0.####},{1:0.####}", p.Item1!.Value / 21600m, p.Item2!.Value / 21600m))));
+        }
+
         private static long? DrawingWrapDistance(long? value)
         {
             // Some DrawingML writers serialize negative text clearance as uint32, while the
@@ -13885,7 +13927,7 @@ namespace Docxodus
         /// to the object's position or to the text box's <c>wps:bodyPr</c> insets.
         /// </summary>
         private static void AddDrawingAnchorMetadata(XElement wrapper, XElement anchor,
-            long? extentCx, long? extentCy, bool autoFit)
+            long? extentCx, long? extentCy, bool autoFit, bool paginated)
         {
             wrapper.Add(new XAttribute("data-docx-drawing-anchor", "true"));
             wrapper.SetAttributeValue("data-docx-anchor-behind", (bool?)anchor.Attribute("behindDoc") == true ? "true" : "false");
@@ -13918,6 +13960,8 @@ namespace Docxodus
                 DrawingWrapDistance((long?)verticalWrap?.Attribute(NoNamespace.distB) ?? (long?)anchor.Attribute(NoNamespace.distB)));
             AddEmuDataAttribute(wrapper, "data-docx-anchor-wrap-left",
                 DrawingWrapDistance((long?)sideWrap?.Attribute(NoNamespace.distL) ?? (long?)anchor.Attribute(NoNamespace.distL)));
+
+            if (paginated && WrapsPageText(anchor)) AddTextExclusionMetadata(wrapper, anchor);
 
             AddRelativeSizeMetadata(wrapper, anchor.Element(WP14.sizeRelH), WP14.pctWidth,
                 "width");
@@ -14224,8 +14268,8 @@ namespace Docxodus
         /// flow-level equivalent: it excludes the anchored rect from the line layout of the
         /// current and following blocks in both continuous and paginated rendering. Tight and
         /// through wrapping retain the source contour as a CSS shape rather than excluding the
-        /// entire picture rectangle. Nonwrapping pictures use the shared drawing
-        /// anchor in paginated output, so their extent never consumes the story's text-flow height.
+        /// entire picture rectangle. In paginated output, pictures that do not wrap, and those the
+        /// paginator lays the body's text out around, use the shared drawing anchor instead.
         /// </summary>
         private static XElement? ApplyAnchorTextWrap(XElement? imageHtml, XElement drawingContainer,
             WmlToHtmlConverterSettings? settings = null)
@@ -14233,7 +14277,8 @@ namespace Docxodus
             if (imageHtml == null || drawingContainer == null || drawingContainer.Name != WP.anchor)
                 return imageHtml;
 
-            if (settings?.RenderPagination == PaginationMode.Paginated && drawingContainer.Element(WP.wrapNone) != null)
+            if (settings?.RenderPagination == PaginationMode.Paginated
+                && (drawingContainer.Element(WP.wrapNone) != null || WrapsPageText(drawingContainer)))
             {
                 var positioned = new XElement(Xhtml.span, imageHtml);
                 var frameStyle = new Dictionary<string, string> { { "display", "inline-block" } };

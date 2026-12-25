@@ -319,7 +319,7 @@ export function prepareMixedLineHeights(root: HTMLElement, checkpoint?: () => vo
     const pitch = Number.parseFloat(style.getPropertyValue('--docx-line-grid')) * 4 / 3 || 0;
     const section = paragraph.closest<HTMLElement>('[data-section-index]');
     if (Number(section?.dataset.cols ?? 1) > 1 || section?.querySelector(
-      '[data-docx-text-frame], [data-docx-wrap-text], [data-docx-edge-picture]')) continue;
+      '[data-docx-text-frame], [data-docx-wrap-text], [data-docx-edge-picture], [data-docx-anchor-exclusion]')) continue;
     // Off a grid, a multiple below one stays with the converter; on one, it is whole grid lines (#1551).
     if (style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb'
       || multiple < 1 && !pitch

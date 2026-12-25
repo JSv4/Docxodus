@@ -150,10 +150,10 @@ for(const paginated of [false,true]) test(`heading hosts reserve top/bottom clea
   expect(f.after.top).toBeGreaterThanOrEqual(f.shapes[0].bottom-.5);
 });
 
-for(const paginated of [false,true]) test(`top distance keeps the anchor position and reports unresolved prior clearance (${paginated?'pages':'flow'})`,async({page})=>{
+for(const paginated of [false,true]) test(`top distance keeps the anchor position (reported only without pages, where earlier text stays) (${paginated?'pages':'flow'})`,async({page})=>{
   const f=await layout(page,{wrap:'square',topDistance:24},paginated);
   expect(f.shapes[0].top-f.anchor.top).toBeCloseTo(0,0);
-  expect(f.unsupported).toBe(1);
+  expect(f.unsupported).toBe(paginated?0:1);
 });
 
 test('positive relative dimensions resize the actual SVG ink',async({page})=>{
