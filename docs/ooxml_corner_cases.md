@@ -5430,6 +5430,72 @@ Code: `DocxSession.MergeParagraphs`, `RefuseTrackedMerge`, `TrackMergedPropertie
 Tests: `DocxSessionTrackedEditGapTests` (`TrackedMerge_*`, `TrackedSplitThenMerge_*`,
 `TrackedEnterAfterAHeadingThenBackspace_*`).
 
+## Accepting a deleted paragraph mark: pending format changes
+
+Two things stand beside a deleted paragraph mark that a reviewer decides separately: a format change of the paragraph
+the mark ends, and one of the paragraph it joins. Word 2016 writes the second kind itself. In
+`TestFiles/RP/RP040-Deleted-Paras-at-End.docx` everything after the first paragraph was deleted with tracking on. The
+mark in front of the deleted paragraphs is deleted, the document's last mark is not, and each deleted paragraph has a
+`w:pPrChange`, here one that changes nothing:
+
+```xml
+<w:p>
+  <w:pPr><w:rPr><w:del w:id="0" w:author="Eric White" w:date="2017-03-29T10:04:00Z"/></w:rPr></w:pPr>
+  <w:r><w:t>Video provides a powerful way to help you prove your point.</w:t></w:r>
+</w:p>
+<!-- one more paragraph like the next, with its mark deleted too -->
+<w:p>
+  <w:pPr><w:pPrChange w:id="4" w:author="Eric White" w:date="2017-03-29T10:04:00Z"><w:pPr/></w:pPrChange></w:pPr>
+  <w:del w:id="5" w:author="Eric White" w:date="2017-03-29T10:04:00Z"><w:r><w:delText>You can also type …</w:delText></w:r></w:del>
+</w:p>
+```
+
+`DocxDiff` writes the same shape where a rewritten ending has other formatting.
+
+**What is one change.** The `w:pPrChange` is stored between the mark and the text, but it is a property of the paragraph
+and not a place in the text. `DocxSession.ListRevisions` therefore lists the mark and the text as one deletion (or
+insertion) with the format change as an entry of its own; before, RP040 had five entries and now has three. LibreOffice
+24.2 also has one deletion and the format change beside it. The same holds for the `w:rPrChange` of the paragraph's mark.
+Every other revision between two pieces (a run's format change, a numbering or section revision) still ends the entry, so
+the ids of those shapes are what they were.
+
+**What accepting the deletion keeps.** Accepting only the deleted mark of P1 joins P1 into P2, and the joined paragraph
+has P2's properties. P1's pending change used to go with P1, so nobody could reject it any more:
+
+```xml
+<w:p>
+  <w:pPr><w:jc w:val="right"/><w:rPr><w:del w:id="1" w:author="A" w:date="…"/></w:rPr>
+    <w:pPrChange w:id="2" w:author="A" w:date="…"><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr>
+  <w:r><w:t>head</w:t></w:r>
+</w:p>
+<w:p><w:pPr><w:jc w:val="right"/></w:pPr>
+  <w:del w:id="3" w:author="A" w:date="…"><w:r><w:delText>tail</w:delText></w:r></w:del></w:p>
+```
+
+| Accept only the deletion, then reject what is left | Word | LibreOffice 24.2 | Docxodus before | Docxodus now |
+|---|---|---|---|---|
+| P1 `right` (was `center`), P2 `right` | unmeasured | `center` | `right`, nothing left to reject | `center` |
+| P1 `right` (was `center`), P2 `left` | unmeasured | `center` (it keeps P1's properties) | `left`, nothing left to reject | the same |
+
+The change moves to the joined paragraph, with its id, under these rules. They apply to `w:pPrChange` and to the mark's
+`w:rPrChange`, each on its own:
+
+- **P1 and P2 have the same current properties.** (The marks of a numbering revision are not properties.) If they differ,
+  P1's formatting, old and new, goes with its mark as before. The joined paragraph has P2's properties, which nobody
+  reached from P1's old ones, so moving the change there would put a change in its author's name that they did not make.
+- **Some of P1's text is left.** If accepting the deletion removes the whole paragraph, nothing is left for its change to
+  be about, and P2 did not change.
+- **P2 has no change of its own, or none of its text is left.** A paragraph can hold one change of each kind. If P2's
+  text stays, P2's own change stays. If only P1's text is left, P1's change takes its place: P2's old formatting belonged
+  to the paragraph that was deleted.
+
+Rejecting an *inserted* mark joins two paragraphs in the same way, but moves nothing. The original document never had that
+mark, so its formatting has no earlier state to go back to, and moving the change would make rejecting everything differ
+from the original. Nor does accepting the deletion of a mark that is still a pending insertion.
+
+- Code: `RevisionOps.BuildGroups`, `RevisionOps.KeepFormatChanges`.
+- Tests: `DocxSessionRevisionTests` DS651 to DS658.
+
 ## Splitting a paragraph inside a field's result (issue #1313)
 
 ```xml
