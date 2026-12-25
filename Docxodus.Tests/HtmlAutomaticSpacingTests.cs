@@ -29,7 +29,10 @@ public class HtmlAutomaticSpacingTests
     [InlineData("compatibility", "5pt", "10pt")]
     [InlineData("compatibility-off", "14pt", "14pt")]
     [InlineData("revision", "14pt", "14pt")]
+    [InlineData("inserted-mark", "14pt", "14pt")]
+    [InlineData("moved-here-mark", "14pt", "14pt")]
     [InlineData("table", "14pt", "14pt")]
+    [InlineData("inserted-table", "14pt", "14pt")]
     [InlineData("bookmark", "14pt", "14pt")]
     [InlineData("contextual-bookmark", "0", "0")]
     [InlineData("content-control", "14pt", "14pt")]
@@ -79,9 +82,17 @@ public class HtmlAutomaticSpacingTests
                     body.Elements(W.p).Last().Add(new XElement(W.ins, new XAttribute(W.id, "1"),
                         new XAttribute(W.author, "Editor"), new XElement(W.r, new XElement(W.t, " revised"))));
                     break;
-                case "table": first.AddAfterSelf(new XElement(W.tbl, new XElement(W.tblPr),
+                case "inserted-mark":
+                case "moved-here-mark":
+                    firstProps.Add(new XElement(W.rPr, new XElement(kind == "inserted-mark" ? W.ins : W.moveTo,
+                        new XAttribute(W.id, "1"), new XAttribute(W.author, "Editor"))));
+                    break;
+                case "table":
+                case "inserted-table": first.AddAfterSelf(new XElement(W.tbl, new XElement(W.tblPr),
                     new XElement(W.tblGrid, new XElement(W.gridCol, new XAttribute(W._w, "1200"))),
-                    new XElement(W.tr, new XElement(W.tc, new XElement(W.p))))); break;
+                    new XElement(W.tr, kind == "inserted-table" ? new XElement(W.trPr, new XElement(W.ins,
+                        new XAttribute(W.id, "1"), new XAttribute(W.author, "Editor"))) : null,
+                        new XElement(W.tc, new XElement(W.p))))); break;
                 case "bookmark":
                 case "contextual-bookmark":
                     if (kind == "contextual-bookmark") firstProps.Add(new XElement(W.contextualSpacing));
@@ -286,6 +297,27 @@ public class HtmlAutomaticSpacingTests
                     .SelectMany(e => e.DescendantsAndSelf()).Single(e => e.Name.LocalName == "p"
                         && e.Value.Contains(i == 0 ? "AshFirst" : "AshSecond")).Attribute("style"));
         }
+    }
+
+    [Theory]
+    [InlineData("ins", "14pt")]
+    // Accepting a deleted mark joins its paragraph to the next one, so it has no space of its own to measure.
+    [InlineData("del", "5pt")]
+    public void AShownParagraphMarkRevisionKeepsAutomaticSpacingOnlyWhereTheParagraphStays(string mark, string gap)
+    {
+        var bytes = Create(0, 0, doc =>
+        {
+            var first = doc.MainDocumentPart!.GetXDocument().Descendants(W.p).ElementAt(1);
+            first.Element(W.pPr)!.Add(new XElement(W.rPr, new XElement(W.w + mark,
+                new XAttribute(W.id, "1"), new XAttribute(W.author, "Editor"))));
+            doc.MainDocumentPart!.PutXDocument();
+        });
+
+        var html = XElement.Parse(HtmlConversionOps.ConvertToHtml(bytes,
+            new HtmlConversionOptions { FabricateCssClasses = false, RenderTrackedChanges = true }));
+
+        Assert.Contains($"margin-bottom: {gap};", (string?)html.Descendants()
+            .Single(e => e.Name.LocalName == "p" && e.Value.Contains("AshFirst")).Attribute("style"));
     }
 
     [Theory]
