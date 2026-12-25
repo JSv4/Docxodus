@@ -57,16 +57,21 @@ public class StyleClassNameTests
     public void AParagraphKeepsItsFormattingWhateverItsStyleIdHolds(string styleId) =>
         Assert.Contains("margin-top: 10pt", RuleFor(Convert(styleId), "Text 0"));
 
-    [Fact]
-    public void StyleIdsThatDifferOnlyInPunctuationKeepTheirOwnRules()
+    [Theory]
+    [InlineData("Clause(a)", "Clause.a.", "Clause_a_")]
+    // The numbered name a second style gets can be a style id too.
+    [InlineData("Clause_a_-000000", "Clause_a_-000001", "Clause_a_-000002", "Clause(a)", "Clause.a.")]
+    public void StyleIdsThatDifferOnlyInPunctuationKeepTheirOwnRules(params string[] styleIds)
     {
-        var html = Convert("Clause(a)", "Clause.a.", "Clause_a_");
-        Assert.Contains("margin-top: 10pt", RuleFor(html, "Text 0"));
-        Assert.Contains("margin-top: 20pt", RuleFor(html, "Text 1"));
-        Assert.Contains("margin-top: 30pt", RuleFor(html, "Text 2"));
+        var html = Convert(styleIds);
+        for (var index = 0; index < styleIds.Length; index++)
+            Assert.Contains($"margin-top: {(index + 1) * 10}pt", RuleFor(html, $"Text {index}"));
     }
 
-    [Fact]
-    public void APlainStyleIdIsTheClassNameAsBefore() =>
-        Assert.Equal("docx-BodyText", (string?)Convert("BodyText").Descendants(Xhtml + "p").First().Attribute("class"));
+    [Theory]
+    [InlineData("BodyText")]
+    [InlineData("標準")]
+    [InlineData("\U00020BB7野家")] // The first letter is outside the basic plane.
+    public void AStyleIdOfLettersIsTheClassNameAsBefore(string styleId) =>
+        Assert.Equal("docx-" + styleId, (string?)Convert(styleId).Descendants(Xhtml + "p").First().Attribute("class"));
 }
