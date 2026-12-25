@@ -58,7 +58,7 @@ It is a sibling to `WmlComparer` in the comparison family. The differences that 
 | `CreateConsolidation(base, reviewers, settings?)` | `DocxDiffConsolidation` | One memoized N-way pass serving all four consolidate products (issue #617). The four statics delegate to a single-use instance, so inspecting conflicts and then consolidating no longer reads the whole reviewer set twice. |
 | `CreateComparison(left, right, settings?)` | `DocxDiffComparison` | One memoized alignment pass serving every product above (issue #594): each product method is identical to its static, but normalization, the IR reads, and the edit-script build run at most once over one input snapshot. The statics delegate to a single-use instance, so this is also the single owner of their pipelines. Products are lazy and cached; the semantic pass keeps its own reader (it retains sources) but shares the snapshot. |
 
-Supporting public types: `DocxDiffSettings`, `DocxDiffRevision`, `DocxDiffRevisionType`, `DocxDiffFormatChange`, `DocxDiffRevisionGranularity`, `DocxDiffFormatComparison`, `DocxDiffComparison`, `DocxDiffSnapshot`, `DocxDiffConsolidation`. All `#nullable enable`, fully XML-documented, no static or process-global state (multi-author / consolidate-compatible — author flows per call via `DocxDiffSettings.AuthorForRevisions`).
+Supporting public types: `DocxDiffSettings`, `DocxDiffRevision`, `DocxDiffRevisionType`, `DocxDiffFormatChange`, `DocxDiffRevisionGranularity`, `DocxDiffFormatComparison`, `DocxDiffFormattingSource`, `DocxDiffComparison`, `DocxDiffSnapshot`, `DocxDiffConsolidation`. All `#nullable enable`, fully XML-documented, no static or process-global state (multi-author / consolidate-compatible — author flows per call via `DocxDiffSettings.AuthorForRevisions`).
 
 On the bridges the memoized pass surfaces as a one-call multi-product compare —
 `DocxDiffOps.CompareProducts[Json]` → `DocxDiffBridge.CompareProductsJson` (WASM) /
@@ -427,6 +427,7 @@ A `ModifyBlock` over a paragraph carries a `tokenDiff`; over a table, a `tableDi
 | `PreAcceptInputRevisions` | `false` | — (a pre-pass, not an `IrDiffSettings` field) | when true, runs `RevisionProcessor.AcceptRevisions` on EACH input before diffing — the first-class "accept-all both sides, then compare" wrapper. See [Inputs that already carry tracked changes](#inputs-that-already-carry-tracked-changes-rule-n13--preacceptinputrevisions). Wire: `preAcceptInputRevisions`. Forced on by the `DocxCompare` front doors — `Compare`, and `Consolidate`, which every transport's consolidate op goes through (issue #1020). |
 | `PreserveInputRevisions` | `false` | `PreserveInputRevisions` | Keeps eligible input revision markup through the comparison. It takes precedence over pre-accept when both flags are set. See the preservation rules below. |
 | `CompareHeadersFooters` | `true` | `CompareHeadersFooters` | diff header/footer stories (Word Compare's own default-on granularity — see the Edit script section). `false` restores the carry-left-verbatim behavior. Wire: `compareHeadersFooters` (Ops JSON + npm/python types). |
+| `UntrackedFormattingSource` | `Original` | — (a pre-pass, not an `IrDiffSettings` field) | whose document defaults, theme and shared table-style definitions the redline holds; see [Formatting a redline cannot track](#formatting-a-redline-cannot-track). Wire: `untrackedFormattingSource` (0 = original, 1 = revised); MCP `"original"`/`"revised"`; `redline --revised-formatting`. Not used by `Consolidate`. |
 
 ### Two honest defaults that deviate from `WmlComparerSettings`
 
@@ -434,6 +435,30 @@ A `ModifyBlock` over a paragraph carries a `tokenDiff`; over a table, a `tableDi
 
    Reproducibility is a whole-package property, not just a date: two comparisons of the same inputs are byte-identical, media and diagram parts included (#621). It rests on two naming rules. A part imported alongside right-sourced content is named `P` + a SHA-256 of the SOURCE bytes it carries — the copy's own bytes cannot be the address, because an XML part is fixed up *after* it is copied and that fixup embeds the names of the parts below it — and identical bytes that must stay distinct copies (the per-owner diagram-data rule in `RelatedPartImportState`) take the lowest free `-N` suffix. Relationship ids are likewise named, never minted: an imported relationship takes the lowest free `R`*n* on the owning part, and a part the renderer creates is added through `DeterministicPartIds.AddDeterministicPart`, because the SDK's own `AddNewPart` id is `R` + sixteen random hex characters. Anything that adds a part or a relationship to the output belongs on one of those two rules.
 2. **`FormatComparison = ModeledOnly`.** A `w:rPrChange`-grade report can only DESCRIBE modeled fields, so a format change driven by an undescribable unmodeled-only rPr flip (`w:lang`, `w:bCs`, complex-script toggles) is noise. `ModeledOnly` collapses that noise; the trade-off is a false negative on a visible-but-unmodeled change (e.g. `w:shd` run shading). `Full` restores byte-fidelity comparison.
+
+### Formatting a redline cannot track
+
+Native markup records a changed paragraph or character style, but it has no form for a change to the
+document defaults (`w:docDefaults`), the theme or a table style's borders, shading and conditional
+formats. The output package holds one copy of each.
+
+`UntrackedFormattingSource` says whose. With `Original`, the default, it is the original's: rejecting every
+change gives back the original's look. A difference in the defaults is recorded on the styles and paragraphs
+that use them where that is safe (`TryCreateDocDefaultsStyleProjection`, `ProjectConsumerDocDefaults`), which
+excludes documents whose fonts come from a theme. In those, and when the themes or a table style's borders
+differ, accepting every change therefore keeps the original's look.
+
+With `Revised`, `UntrackedFormatting.TakeFrom` copies the revised document's defaults, theme and shared table
+styles into the original before it is read, and the comparison runs as usual. The redline and its accepted view
+then look like the revised document. Rejecting restores the original's text, structure and tracked formatting
+(paragraph and character styles included), shown with the revised document's defaults, theme and table styles.
+Microsoft Word's compare takes the revised document's defaults in the same untracked way (measured in
+`docs/ooxml_corner_cases.md`, "Compare: documents with different default paragraph spacing").
+
+A revised document without `w:docDefaults` leaves the empty element, which means the same; one without a theme
+leaves the original's theme. A table style whose revised definition names a list keeps the original's
+definition, because the list's id belongs to the other document. The original is read again after the copy, so a
+comparison from snapshots reads it once more; the snapshot itself is not changed.
 
 ### Paragraph-and-above formatting changes (the block-format-change family)
 

@@ -12,12 +12,16 @@ bytes that come back and breaks the text equality below.
 
 from __future__ import annotations
 
+import io
 import re
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from docx_scalpel import (
+    DocxDiffFormattingSource,
+    DocxDiffSettings,
     convert_docx_to_html,
     docx_diff_accept_revisions,
     docx_diff_compare,
@@ -36,6 +40,25 @@ PAIRS = [
     ("WC/WC001-Digits.docx", "WC/WC001-Digits-Mod.docx"),
     ("WC/WC004-Large.docx", "WC/WC004-Large-Mod.docx"),
 ]
+
+
+def _part(docx: bytes, name: str) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(docx)) as package:
+        return package.read(name)
+
+
+def _with_default_size(docx: bytes, half_points: str) -> bytes:
+    """The document with one property, the font size, as its document defaults."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(docx)) as source, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "word/styles.xml":
+                defaults = f'<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="{half_points}"/></w:rPr></w:rPrDefault></w:docDefaults>'
+                data, count = re.subn(rb"<w:docDefaults>.*</w:docDefaults>", defaults.encode(), data, flags=re.S)
+                assert count == 1
+            target.writestr(name, data)
+    return output.getvalue()
 
 
 def _text(docx: bytes) -> str:
@@ -168,6 +191,19 @@ def test_docx_diff_settings_word_parity_opt_outs_to_wire() -> None:
     ).to_wire()
     assert wire["trackNumberingChanges"] is False
     assert wire["trackCellInsertionsAndDeletions"] is False
+
+
+def test_untracked_formatting_source_reaches_the_comparison(test_files_dir: Path) -> None:
+    """The revised document's document defaults replace the original's only when asked for."""
+    left = (test_files_dir / "WC/WC001-Digits.docx").read_bytes()
+    right = _with_default_size(left, "37")
+
+    def default_size(settings: DocxDiffSettings | None) -> bool:
+        return b'w:val="37"' in _part(docx_diff_compare(left, right, settings), "word/styles.xml").split(b"</w:docDefaults>")[0]
+
+    assert "untrackedFormattingSource" not in DocxDiffSettings().to_wire()
+    assert not default_size(None)
+    assert default_size(DocxDiffSettings(untracked_formatting_source=DocxDiffFormattingSource.REVISED))
 
 
 def test_docx_diff_settings_input_revision_policies_to_wire() -> None:

@@ -596,6 +596,17 @@ public static class DocxDiff
     }
 }
 
+/// <summary>Whose formatting a comparison's redline shows where it cannot track a difference; see
+/// <see cref="DocxDiffSettings.UntrackedFormattingSource"/>.</summary>
+public enum DocxDiffFormattingSource
+{
+    /// <summary>The original document's, so rejecting every change restores its look (the default).</summary>
+    Original,
+
+    /// <summary>The revised document's, so the redline and its accepted view look like the revised document.</summary>
+    Revised,
+}
+
 /// <summary>
 /// How <see cref="DocxDiff"/> projects the edit script to consumer revisions. The edit script's grain is
 /// the engine's truth and is untouched by this setting — it only governs coalescing/trimming on the way
@@ -968,6 +979,21 @@ public sealed class DocxDiffSettings
     /// attribute each reviewer's cells (issue #842).
     /// </summary>
     public bool TrackCellInsertionsAndDeletions { get; set; } = true;
+
+    /// <summary>
+    /// Which document supplies the formatting a redline has no revision mark for: the document defaults
+    /// (<c>w:docDefaults</c>), the theme and the definitions of table styles both documents have. Paragraph
+    /// and character styles whose definitions differ are tracked either way.
+    /// <para>With <see cref="DocxDiffFormattingSource.Original"/> (the DEFAULT) rejecting every change gives
+    /// back the original's look; a difference in the defaults is recorded on the styles that use them where that is
+    /// possible, and otherwise the original's look also remains after accepting. With
+    /// <see cref="DocxDiffFormattingSource.Revised"/> the redline looks like the revised document and
+    /// accepting every change gives back the revised document's look, while rejecting restores the original's
+    /// text and tracked formatting over the revised document's defaults, theme and table styles. Microsoft
+    /// Word's own compare takes the revised document's defaults.</para>
+    /// Not used by <see cref="DocxDiff.Consolidate"/>, which has several revised documents.
+    /// </summary>
+    public DocxDiffFormattingSource UntrackedFormattingSource { get; set; } = DocxDiffFormattingSource.Original;
 
     /// <summary>Map this public settings object onto the internal <c>IrDiffSettings</c>.</summary>
     /// <summary>
