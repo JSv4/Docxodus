@@ -61,6 +61,11 @@ for (const [name, body, expected] of [
     [`0:a1 ${Array.from({ length: 15 }, (_, i) => `${i + 1}:b${i + 1}`).join(' ')} 16:t1 17:t2`, '0:b16 1:b17']],
   ['in the bottom margin and another above its text', p('a', 2) + table({ v: 'page', vAlign: 'bottom' }) + p('b') + table({ v: 'margin' }, 1, 'u') + p('c'),
     ['0:u1 1:a1 2:a2 3:b1 4:c1 16:t1 17:t2']],
+  ['at the foot of the paper, higher than the margin', p('a') + table({ v: 'page', vAlign: 'bottom' }, 3) + p('b', 16),
+    [`0:a1 ${Array.from({ length: 14 }, (_, i) => `${i + 1}:b${i + 1}`).join(' ')} 15:t1 16:t2 17:t3`, '0:b15 1:b16']],
+  ['at the foot of the paper, higher than the margin, at the end', p('a') + table({ v: 'page', vAlign: 'bottom' }, 3), ['0:a1 15:t1 16:t2 17:t3']],
+  ['whose only row ends below the text', p('a') + table({ v: 'page', vOffset: 210 }, 1) + p('b', 16),
+    [`0:a1 ${Array.from({ length: 14 }, (_, i) => `${i + 1}:b${i + 1}`).join(' ')} 15.5:t1`, '0:b15 1:b16']],
   ['below the paper stays in the text', p('a') + table({ v: 'page', vOffset: 240 }) + p('b'), ['0:a1 1:t1 2:t2 3:b1']],
   ['at the foot of the text', p('a') + table({ v: 'margin', vAlign: 'bottom' }) + long, ['0:a1 1:b1 2:b2 3:b3 4:b4 5:b5 14:t1 15:t2']],
   ['at the middle of the text', table({ v: 'margin', vAlign: 'center' }) + p('b'), ['0:b1 7:t1 8:t2']],
@@ -98,6 +103,26 @@ test(`a note is kept clear of the text beside a table in the margin (${JSON.stri
     const hits = (y: number) => document.elementsFromPoint(note.left + 5, y).includes(tall);
     return { beside: hits(note.top - 5), over: hits(note.top + 5), table: document.elementsFromPoint(note.left + 5, document.querySelector('#output td')!.getBoundingClientRect().top + 3).some(e => e.localName === 'td') };
   })).toEqual({ beside: true, over: false, table: true });
+});
+
+test('text of an exact line height stands at the same height in the margin as in the text', async ({ page }) => {
+  const exact = (place: Place) => table(place, 1).replace('t1', `<p style="--docx-exact-line-height:18pt;line-height:18pt">${
+    [['s1', 6], ['t1', 12]].map(([text, size]) => `<span data-docx-exact-run style="vertical-align:top;font-size:${size}pt">${text}</span>`).join('')}</p>`);
+  const baselines = async (place: Place) => {
+    await layout(page, p('a') + exact(place) + p('b'));
+    return page.evaluate(() => {
+      const top = document.querySelector('#output td')!.getBoundingClientRect().top;
+      return Array.from(document.querySelectorAll('#output [data-docx-exact-run]'), run => {
+        const mark = document.createElement('span');
+        mark.style.cssText = 'display:inline-block;width:0;height:0';
+        run.append(mark);
+        return Math.round(mark.getBoundingClientRect().bottom - top);
+      });
+    });
+  };
+  const inText = await baselines({});
+  expect(inText[0]).toBe(inText[1]);
+  expect(await baselines({ v: 'page', vAlign: 'bottom' })).toEqual(inText);
 });
 
 for (const [place, x] of [[{ hOffset: 9 }, 33], [{ hAlign: 'right' }, 44], [{ h: 'page', hOffset: 90 }, 24]] as const)

@@ -1615,11 +1615,10 @@ export class PaginationEngine {
       this.checkpoint();
       const body = page.element.querySelector<HTMLElement>(`.${this.cssPrefix}content`)!;
       const onPage: RunningStyleContext = new Map();
-      const ids = new Set<string>();
-      for (const element of Array.from(body.querySelectorAll<HTMLElement>('[data-styleref-source]'))) {
-        const id = element.dataset.stylerefSource!;
-        if (ids.has(id)) continue;
-        ids.add(id);
+      // Tables in the margins are in a layer of their own. The ids follow the document's order.
+      const ids = new Set(Array.from(page.element.querySelectorAll<HTMLElement>(`.${this.cssPrefix}content [data-styleref-source]`),
+        element => element.dataset.stylerefSource!).sort((a, b) => Number(a) - Number(b)));
+      for (const id of ids) {
         const source = this.runningStyleSources[Number(id)];
         if (!source) continue;
         const match = onPage.get(source.style);
@@ -7138,10 +7137,10 @@ export class PaginationEngine {
       delete element.dataset.docxTableVAnchor;
       const { bodyTop, bodyHeight } = this.getPageBands(dimensionsFor(), pageSectionIndex, pageInSection(), displayedPageNumber(), pageNumber);
       const inMargin = place.top + table.heightPt <= 0.05 || place.top >= bodyHeight - 0.05;
-      // Wholly in the page's top or bottom margin, a table takes no room from the text. One that cites a note stays
-      // in the text, where the note's room is counted.
-      if (place.page === pageNumber && inMargin && bodyTop + place.top + table.heightPt <= dimensionsFor().pageHeight + 0.05
-        && this.extractFootnoteRefs(table.element).length === 0) {
+      // One that cites a note stays in the text, where the note's room is counted.
+      const onPaper = place.page === pageNumber && bodyTop + place.top + table.heightPt <= dimensionsFor().pageHeight + 0.05
+        && this.extractFootnoteRefs(table.element).length === 0;
+      const standInMargin = () => {
         element.style.position = 'absolute';
         element.style.top = `${place.top}pt`;
         element.style.width ||= '100%';
@@ -7150,7 +7149,9 @@ export class PaginationEngine {
         marginTables.push(table);
         blocks.splice(index, 1);
         return index;
-      }
+      };
+      // Wholly in the page's top or bottom margin, a table takes no room from the text.
+      if (onPaper && inMargin) return standInMargin();
       const gap = place.page === pageNumber && !inMargin ? place.top - flowTop : 0;
       const room = gap - Number(table.element.dataset.docxTableAbove ?? 0);
       if (next && room > 0 && !next.pageBreakBefore && next.element.dataset.paginationColumns !== 'true') {
@@ -7160,6 +7161,14 @@ export class PaginationEngine {
           blocks.splice(index, 0, above);
           return index;
         }
+      }
+      // A table from the text down into the bottom margin splits where the text ends. Aligned to the paper's foot, or
+      // with no row that ends above there, it stands at its place whole, and the page's text ends above it.
+      if (onPaper && !inMargin && place.top + table.heightPt > bodyHeight + 0.05 && !pageHasNotes() && !currentPageHasFootnoteReference
+        && (table.element.dataset.docxTableVAnchor === 'page' && table.element.dataset.docxTableVAlign === 'bottom'
+          || !this.tryFragmentTable(table, dimensionsFor(), bodyHeight - place.top, 0, () => true))) {
+        remainingHeight = Math.max(0, room);
+        return standInMargin();
       }
       blocks[index] = { ...table, element };
       placedTables.set(blocks[index], table);
@@ -8647,8 +8656,9 @@ export class PaginationEngine {
 
     pageBox.appendChild(contentArea);
     // Tables in the page's margins have a layer of their own, which nothing clips.
+    let layer: HTMLElement | undefined;
     if (marginTables.length > 0) {
-      const layer = contentArea.cloneNode() as HTMLElement;
+      layer = contentArea.cloneNode() as HTMLElement;
       layer.dataset.docxTableInMargin = 'true';
       layer.style.height = '0';
       layer.style.overflowY = 'visible';
@@ -8833,6 +8843,7 @@ export class PaginationEngine {
     // Paint offsets must follow range fragmentation: positioned runs are deliberately excluded
     // from that structural algorithm, even though these offsets leave every line box unchanged.
     alignExactLineBaselines(contentArea);
+    if (layer) alignExactLineBaselines(layer);
     // Note paragraphs keep their own exact spacing too (issue #1120); the band is bottom-anchored,
     // so only glyphs move within their unchanged line boxes.
     if (notesEl) alignExactLineBaselines(notesEl);

@@ -10546,7 +10546,9 @@ points from the paper's top, or left edges for the horizontal rows:
 Word was not measured for this table. LibreOffice is no guide for a table placed in the bottom margin: it hung on one
 such file and spread the rows of others over three pages. The export prints a table that lies wholly in the top or bottom
 margin there, and it takes no room from the text. One that cites a note stays in the text instead, where the note's room
-is counted. One that starts in the body splits at the body's end.
+is counted. One that starts in the body and ends in the bottom margin splits at the body's end. If it is aligned to the
+paper's foot (`w:vertAnchor="page"`, `w:tblpYSpec="bottom"`), or no row of it ends above the body's end, it stands whole at
+its place while it fits the paper, and the page's text ends above it.
 
 **Not covered.** Text never stands beside a floating table, as it does in Word where at least an inch is free there; it
 goes on below. `w:tblOverlap="never"` is not read: in the body tables never overlap, but two given the same place in a
