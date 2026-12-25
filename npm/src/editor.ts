@@ -19,6 +19,7 @@
 
 import { DRAWING_HOST_ATTRIBUTE, HOSTS_PROMOTED_DRAWING_ATTRIBUTE, paginateHtml } from "./pagination.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
+import { resolveTabStops, tabbedParagraph, unresolvedTabs } from "./tab-stops.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
 import { HeaderFooterRegion } from "./editor-headerfooter.js";
@@ -4859,7 +4860,10 @@ export class DocxEditor {
     // The paginator gives every line its font's unrounded height before it lays pages out. A block
     // rendered afresh after an edit has not had that pass; without it, it would advance at
     // Chromium's whole-pixel pitch while the rest of the page does not (issue #1151).
-    if (this.options.paginated && el.isConnected) applyUnroundedNormalLineHeights(el);
+    if (this.options.paginated && el.isConnected) {
+      applyUnroundedNormalLineHeights(el);
+      resolveTabStops(unresolvedTabs(el));
+    }
     if (!EDITABLE_TAGS.has(el.tagName)) return;
     if (
       el.closest("tr[class$='row-del'], tr[class*='row-del ']") ||
@@ -4915,7 +4919,12 @@ export class DocxEditor {
       restoreCaretHolder(el, ev as InputEvent);
       noteTypedSpace(el, ev);
       // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
-      if (!(ev as InputEvent).isComposing) queueMicrotask(() => this.settleCodeMarkers(el));
+      if (!(ev as InputEvent).isComposing) queueMicrotask(() => {
+        this.settleCodeMarkers(el);
+        // The text after a tab stays on its stop while the text before it changes.
+        const tabbed = this.options.paginated ? tabbedParagraph(el) : null;
+        if (tabbed) resolveTabStops([tabbed]);
+      });
     });
     el.addEventListener("beforeinput", (ev) => {
       noteEnteredNbsp(el, ev);

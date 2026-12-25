@@ -31,6 +31,7 @@ import {
 } from "./markup-balloons.js";
 import { BalloonAppendix } from "./balloon-appendix.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
+import { resolveTabStops, tabbedParagraph, unresolvedTabs } from "./tab-stops.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
 
@@ -989,7 +990,7 @@ export class PaginationEngine {
   private prepareTableFragment?: (table: HTMLTableElement) => void;
   private prepareTableText?: (section: HTMLElement) => void;
   private prepareStoryText?: (story: HTMLElement) => void;
-  private prepareFootnoteText?: (note: HTMLElement) => void;
+  private prepareFootnoteText: (note: HTMLElement) => void;
   private createdPageCount = 0;
   private layoutToken?: { documentVersion: number; rendererFingerprint: string };
   private hfRegistry: HeaderFooterRegistry;
@@ -1106,7 +1107,10 @@ export class PaginationEngine {
     this.prepareTableFragment = options.prepareTableFragment;
     this.prepareTableText = options.prepareTableText;
     this.prepareStoryText = options.prepareStoryText;
-    this.prepareFootnoteText = options.prepareFootnoteText;
+    this.prepareFootnoteText = note => {
+      resolveTabStops(unresolvedTabs(note));
+      options.prepareFootnoteText?.(note);
+    };
     this.layoutToken = options.layoutToken;
     this.hfRegistry = new Map();
     this.footnoteRegistry = new Map();
@@ -1246,6 +1250,7 @@ export class PaginationEngine {
       prepareSectionTextWidths(this.stagingElement);
       prepareMixedLineHeights(this.stagingElement, () => this.checkpoint());
       applyUnroundedNormalLineHeights(this.stagingElement);
+      resolveTabStops(unresolvedTabs(this.stagingElement), () => this.checkpoint());
     } finally { this.stagingElement.style.cssText = stagingStyle; }
 
     this.sourceClipBoxes = new WeakSet();
@@ -2363,6 +2368,7 @@ export class PaginationEngine {
    */
   private substitutePageNumberFields(totalPages: number): void {
     const boxes = this.containerElement.querySelectorAll<HTMLElement>(`.${this.cssPrefix}box`);
+    const numbered = new Set<HTMLElement>();
     for (const box of Array.from(boxes)) {
       const markers = box.querySelectorAll<HTMLElement>(
         `.${this.cssPrefix}header [data-field], .${this.cssPrefix}footer [data-field], [data-legacy-page-number="true"]`,
@@ -2373,7 +2379,13 @@ export class PaginationEngine {
       const pageNumber = parseInt(box.dataset.pageNumber || "1", 10);
       const displayed = parseInt(box.dataset.displayedPageNumber || String(pageNumber), 10);
       this.substituteStoryPageNumbers(box, sectionIndex, displayed, totalPages, markers);
+      for (const marker of Array.from(markers)) {
+        const paragraph = tabbedParagraph(marker);
+        if (paragraph) numbered.add(paragraph);
+      }
     }
+    // A number of another width moves the text on a centered or right stop.
+    resolveTabStops([...numbered]);
   }
 
   private substituteStoryPageNumbers(
@@ -4271,10 +4283,12 @@ export class PaginationEngine {
       && Math.abs(parseFloat(style.top)) < 0.001;
     const imageCarrier = element.localName !== "img" && !!element.querySelector("img")
       && !this.hasVisibleText(element.textContent ?? "");
+    // tab-stops.ts moves a line's text sideways only, to draw it past the right indent.
+    const tabbed = !!tabbedParagraph(element);
     return style.position === "static" || (style.position === "relative"
-      && (automaticBaseline || gridBaseline || imageCarrier)
-      && (style.left === "auto" || parseFloat(style.left) === 0)
-      && (style.right === "auto" || parseFloat(style.right) === 0));
+      && (automaticBaseline || gridBaseline || imageCarrier || (tabbed && !parseFloat(style.top)))
+      && (tabbed || ((style.left === "auto" || parseFloat(style.left) === 0)
+        && (style.right === "auto" || parseFloat(style.right) === 0))));
   }
 
   /** A single edge picture can exclude space from the beginning of its source fragment. */
@@ -5499,7 +5513,7 @@ export class PaginationEngine {
     // Append to staging for measurement
     this.noteMeasurementHost().appendChild(measureContainer);
     try {
-      this.prepareFootnoteText?.(measureContainer);
+      this.prepareFootnoteText(measureContainer);
       return pxToPt(measureContainer.getBoundingClientRect().height);
     } finally {
       measureContainer.remove();
@@ -5746,7 +5760,7 @@ export class PaginationEngine {
           candidate.style.setProperty("display", "block", "important");
         }
         content.appendChild(candidate);
-        this.prepareFootnoteText?.(candidate);
+        this.prepareFootnoteText(candidate);
         const candidateHeight = pxToPt(measureContainer.getBoundingClientRect().height);
         if (candidateHeight <= availableHeightPt) {
           if (sourcePosition !== null) candidate.setAttribute(FOOTNOTE_SOURCE_POSITION_ATTR, sourcePosition);
@@ -5976,8 +5990,8 @@ export class PaginationEngine {
     // note's number rendered alone above its text — the same visible symptom as the escaped-CSS
     // bug, from an unrelated cause, on the notes that happened to take a can't-split path.
     try {
-      this.prepareFootnoteText?.(attachedFootnote);
-      this.prepareFootnoteText?.(measureContainer);
+      this.prepareFootnoteText(attachedFootnote);
+      this.prepareFootnoteText(measureContainer);
       const footnoteContent = attachedFootnote.querySelector(".footnote-content");
       if (!footnoteContent) {
         // No content structure to split — hand back the element's own children.
@@ -5998,7 +6012,7 @@ export class PaginationEngine {
         const child = children[i];
         const measuredCandidate = child.cloneNode(true) as HTMLElement;
         measuredContent.appendChild(measuredCandidate);
-        this.prepareFootnoteText?.(measuredCandidate);
+        this.prepareFootnoteText(measuredCandidate);
         const candidateFits = pxToPt(measureContainer.getBoundingClientRect().height)
           <= availableHeightPt;
         if (candidateFits) {
@@ -6643,6 +6657,7 @@ export class PaginationEngine {
     const frameStory = measureContainer.querySelector<HTMLElement>('[data-docx-frame-story]');
     if (frameStory) frameStory.style.height = '';
     if (this.fragmentParagraphs) this.fitOverwideTables(measureContainer, dims);
+    resolveTabStops(unresolvedTabs(measureContainer));
     this.prepareStoryText?.(measureContainer);
     this.prepareFrameExclusions(measureContainer, dims, physical);
     if (frameStory) {
@@ -8648,7 +8663,7 @@ export class PaginationEngine {
     // zeroes, so measuring while building the page silently did nothing.
     const notesEl = pageBox.querySelector<HTMLElement>(`.${this.cssPrefix}footnotes`);
     if (notesEl) {
-      this.prepareFootnoteText?.(notesEl);
+      this.prepareFootnoteText(notesEl);
       const notesHeightPt = pxToPt(notesEl.getBoundingClientRect().height);
       if (notesHeightPt > 0) {
         contentArea.style.height = `${Math.max(0, contentAreaHeight - notesHeightPt)}pt`;

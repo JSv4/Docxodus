@@ -6,6 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Pages and exported PDFs put the text after a tab on its stop. The stop and the tab's width came from an estimate of the
+  text's width, so a few points of difference could pick another stop, and centered, right and decimal text landed beside
+  its stop, page numbers in headers and footers included. The page now measures its own text.
+  - A tab after a line that wrapped advances from where the last line ends, and one with no stop left on its line starts the next.
+  - A paragraph's own stop in its right indent is used, and its line goes on to the end of the column.
+  - A decimal stop aligns a number without a point at its last digit, so `12%` and `(123)` line up with `12.5`.
+  - A table cell whose only stop is a decimal one aligns its text without a tab.
+  - Positional tabs (`w:ptab`) put their text at the start, middle or end of the column, and draw their leader.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

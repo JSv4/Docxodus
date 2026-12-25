@@ -3890,10 +3890,12 @@ namespace Docxodus
                 return ProcessTab(element);
             }
 
-            // Retain positional tabs in the editor's text coordinates. Their native geometry
-            // stays in the package; this fallback displays a tab rather than discarding it.
+            // Retain positional tabs in the editor's text coordinates. Pages give them their place; elsewhere it stays in the
+            // package, and this fallback displays a tab rather than discarding it.
             if (element.Name == W.ptab)
-                return new XElement(Xhtml.span, new XAttribute("data-docx-tab", "positional"), "\t");
+                return element.Ancestors(W.p).FirstOrDefault() is { } paragraph && StatesTabStops(settings, paragraph)
+                    ? ProcessTab(element)
+                    : new XElement(Xhtml.span, new XAttribute("data-docx-tab", "positional"), "\t");
 
             // Transform w:br to h:br (or page break div in pagination mode).
             if (element.Name == W.br || element.Name == W.cr)
@@ -6135,12 +6137,14 @@ namespace Docxodus
 
         private static object? ProcessTab(XElement element)
         {
+            var positional = element.Name == W.ptab;
             var tabWidthAtt = element.Attribute(PtOpenXml.TabWidth);
-            if (tabWidthAtt == null) return null;
+            if (tabWidthAtt == null && !positional) return null;
 
-            var leader = (string?) element.Attribute(PtOpenXml.Leader);
-            var alignment = (string?) element.Attribute(PtOpenXml.TabAlignment) ?? "left";
-            var tabWidth = (decimal) tabWidthAtt;
+            var leader = positional ? (string?)element.Attribute(W.leader) : (string?) element.Attribute(PtOpenXml.Leader);
+            if (leader == "none") leader = null;
+            var alignment = positional ? "positional" : (string?) element.Attribute(PtOpenXml.TabAlignment) ?? "left";
+            var tabWidth = (decimal?)tabWidthAtt ?? 0m;
             var style = new Dictionary<string, string>();
             XElement span;
             if (leader != null)
@@ -6192,6 +6196,9 @@ namespace Docxodus
             span.Add(new XAttribute("data-docx-tab", alignment));
             span.Add(new XAttribute("data-docx-tab-width",
                 string.Format(NumberFormatInfo.InvariantInfo, "{0:0.000}", tabWidth)));
+            if (positional)
+                span.Add(new XAttribute("data-docx-tab-place", ((string?)element.Attribute(W.relativeTo) == "indent" ? "indent " : "margin ") +
+                    TabKind((string?)element.Attribute(W.alignment))));
             if (leader != null)
                 span.Add(new XAttribute("data-docx-tab-leader", leader));
             span.AddAnnotation(style);
@@ -7934,6 +7941,9 @@ namespace Docxodus
                     new XAttribute("data-styleref-text", (string?)paragraph.Attribute(StyleReferenceTextAttribute) ?? "") }
                 : null;
 
+            var tabStops = StatesTabStops(settings, paragraph)
+                ? new XAttribute("data-docx-tab-stops", paragraph.Attribute(TabStopsAttribute)!.Value) : null;
+
             // Analyze initial runs to see whether we have a tab, in which case we will render
             // a span with a defined width and ignore the tab rather than rendering the text
             // preceding the tab and the tab as a span with a computed width.
@@ -7973,6 +7983,7 @@ namespace Docxodus
                     styleSourceAttrs,
                     ConvertContentThatCanContainFields(wordDoc, settings, paragraph.Elements()));
                 paraElement1.Add(TextBoxSourceInventory(settings, paragraph));
+                paraElement1.Add(tabStops);
                 ApplyAutomaticLineSpacingToInlineContent(paraElement1, style);
                 paraElement1.AddAnnotation(style);
                 AnnotateSemanticListItem(paraElement1, paragraph, elementName, isBidi);
@@ -7995,6 +8006,7 @@ namespace Docxodus
                 fieldCodeAttr,
                 sourceAnchorAttr,
                 styleSourceAttrs,
+                tabStops,
                 alignedTabContent ?? new List<object?> { txElementsPrecedingTab,
                     ConvertContentThatCanContainFields(wordDoc, settings, elementsSucceedingTab) });
             if (!implied) paraElement.Add(TextBoxSourceInventory(settings, paragraph));
@@ -10144,6 +10156,7 @@ namespace Docxodus
         /// <summary>Word's built-in default tab stop (in twips) used when no explicit
         /// w:defaultTabStop value is available, e.g. settings.xml is absent or lacks the element.</summary>
         private const int DefaultTabStopTwips = 720;
+        private static readonly XName TabStopsAttribute = PtOpenXml.pt + "TabStops";
         private static readonly XName TabFollowingWidthAttribute = PtOpenXml.pt + "TabFollowingWidth";
         private static readonly XName TabOverhangAttribute = PtOpenXml.pt + "TabOverhang";
         private static readonly XName TabWrappedSegmentWidthAttribute = PtOpenXml.pt + "TabWrappedSegmentWidth";
@@ -10520,6 +10533,9 @@ namespace Docxodus
             }
         }
 
+        /// <summary>Where a decimal stop aligns a text: at its first point, or else where its first number ends.</summary>
+        private static readonly Regex DecimalAlignmentPoint = new(@"\.|(?<=[0-9])[^0-9,]", RegexOptions.CultureInvariant);
+
         // TODO: Refactor. This method is way too long.
         [SuppressMessage("ReSharper", "FunctionComplexityOverflow")]
         private static object CalculateSpanWidthTransform(XNode node, int defaultTabStop, int? lineWidthTwips, bool includeDeletedText)
@@ -10542,6 +10558,7 @@ namespace Docxodus
                 // TODO: Revisit. Can we just return the node if it is a paragraph that does not have any tab?
                 return new XElement(element.Name,
                     element.Attributes(),
+                    AlignsWithoutTab(element) || element.Name == W.p && element.DescendantsTrimmed(W.txbxContent).Any(d => d.Name == W.ptab) ? TabStops(element, defaultTabStop) : null,
                     element.Nodes().Select(n => CalculateSpanWidthTransform(n, defaultTabStop, lineWidthTwips, includeDeletedText)));
             }
 
@@ -10758,9 +10775,9 @@ namespace Docxodus
                             .Select(t => (string)t)
                             .StringConcatenate();
 
-                        if (textAfterTab.Contains("."))
+                        if (DecimalAlignmentPoint.Match(textAfterTab) is { Success: true } point)
                         {
-                            var mantissa = textAfterTab.Split('.')[0];
+                            var mantissa = textAfterTab[..point.Index];
 
                             var dummyRun4 = new XElement(W.r,
                                 fontNameAtt,
@@ -10777,7 +10794,7 @@ namespace Docxodus
                                 new XAttribute(PtOpenXml.TabAlignment, "decimal"),
                                 GetLeader(tabAfterText));
 
-                            var decims = textAfterTab.Substring(textAfterTab.IndexOf('.'));
+                            var decims = textAfterTab[point.Index..];
                             dummyRun4 = new XElement(W.r,
                                 fontNameAtt,
                                 runContainingTabToReplace.Elements(W.rPr),
@@ -10934,8 +10951,40 @@ namespace Docxodus
 
             return new XElement(element.Name,
                 element.Attributes(),
+                TabStops(element, defaultTabStop),
                 element.Nodes().Select(n => CalculateSpanWidthTransform(n, defaultTabStop, lineWidthTwips, includeDeletedText)));
         }
+
+        private static XElement? ResolvedParagraphProperty(XElement paragraph, XName name) =>
+            paragraph.Elements(PtOpenXml.pPr).Elements(name).FirstOrDefault() ?? paragraph.Elements(W.pPr).Elements(name).FirstOrDefault();
+
+        private static IEnumerable<XElement> OwnTabStops(XElement paragraph) =>
+            (ResolvedParagraphProperty(paragraph, W.tabs)?.Elements(W.tab) ?? Enumerable.Empty<XElement>())
+                .Where(stop => (string?)stop.Attribute(W.val) is not ("clear" or "bar"));
+
+        /// <summary>A table cell's paragraph whose one tab stop is a decimal one is aligned on it without a tab.</summary>
+        private static bool AlignsWithoutTab(XElement element) => element.Name == W.p &&
+            element.Ancestors().FirstOrDefault(a => a.Name == W.tc || a.Name == W.txbxContent)?.Name == W.tc &&
+            OwnTabStops(element).Take(2).ToList() is [var stop] && (string?)stop.Attribute(W.val) == "decimal";
+
+        /// <summary>The paragraph's left indent, the automatic stops' interval and its own stops, in twips: what
+        /// <c>npm/src/tab-stops.ts</c> needs to put text on its stops from the glyphs' real places. The widths given to tabs
+        /// here come from estimated text widths.</summary>
+        private static XAttribute TabStops(XElement paragraph, int defaultTabStop)
+        {
+            var left = ResolvedParagraphProperty(paragraph, W.ind) is { } ind
+                ? (int?)WordprocessingMLUtil.AttributeToTwips(WordprocessingMLUtil.IndLeadingAttribute(ind)) : null;
+            return new XAttribute(TabStopsAttribute, string.Join(" ", new[] { $"{left ?? 0} {defaultTabStop}" }.Concat(
+                OwnTabStops(paragraph).Select(stop => WordprocessingMLUtil.StringToTwips((string)stop.Attribute(W.pos)!) +
+                    TabKind((string?)stop.Attribute(W.val))))));
+        }
+
+        private static string TabKind(string? alignment) =>
+            alignment switch { "center" => "c", "right" or "end" => "r", "decimal" => "d", _ => "" };
+
+        /// <summary>Pages put the text after a tab on its stop, in paragraphs that run from left to right.</summary>
+        private static bool StatesTabStops(WmlToHtmlConverterSettings settings, XElement paragraph) =>
+            settings.RenderPagination == PaginationMode.Paginated && paragraph.Attribute(TabStopsAttribute) != null && !IsBidi(paragraph);
 
         /// <summary>
         /// Run the tab pass over a body, giving each block the text width of the section it belongs
