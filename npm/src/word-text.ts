@@ -17,6 +17,7 @@ const FITTED_RUN = 'data-docx-word-fit';
 const FITTED_LINE = 'data-docx-word-line';
 const NOTE_FIT = 'data-docx-note-fit';
 // HTML-painted justified text: the paragraph, and each line whose ordinary spaces Word condenses.
+/** Marks a paragraph with condensed lines, and says how wide it was then. */
 const CONDENSED = 'data-docx-condensed-lines';
 const CONDENSED_LINE = 'data-docx-condensed-line';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -772,16 +773,22 @@ function condenseLines(paragraphs: HTMLElement[], modernJustification: boolean, 
       last = bounds;
       return line;
     });
-    return rows.every((row, index) => actual[row.start] === index && actual[row.end] === index);
+    return rows.every((row, index) => actual[row.start] === index && actual[row.end] === index)
+      && paragraph.getBoundingClientRect().width;
   });
   plans.forEach(({ paragraph }, plan) => {
-    if (matched[plan]) { paragraph.setAttribute(CONDENSED, 'true'); return; }
-    for (const condensedLine of Array.from(paragraph.querySelectorAll<HTMLElement>(`[${CONDENSED_LINE}]`))) {
-      const parent = condensedLine.parentElement!;
-      condensedLine.replaceWith(...Array.from(condensedLine.childNodes));
-      parent.normalize();
-    }
+    if (matched[plan]) paragraph.setAttribute(CONDENSED, String(matched[plan])); else releaseLines(paragraph);
   });
+}
+
+/** Give a condensed paragraph its natural spaces back. */
+function releaseLines(paragraph: HTMLElement): void {
+  paragraph.removeAttribute(CONDENSED);
+  for (const line of Array.from(paragraph.querySelectorAll<HTMLElement>(`[${CONDENSED_LINE}]`))) {
+    const parent = line.parentElement!;
+    line.replaceWith(...Array.from(line.childNodes));
+    parent.normalize();
+  }
 }
 
 /** Space-aware positioning for an ordinary, unfragmented left-to-right line box. */
@@ -897,8 +904,11 @@ export function createFootnoteTextPreparer(registry: HTMLElement | null, checkpo
   // Every measured and final copy of a note comes through here, so all have the same lines.
   return root => {
     if (!fitScaled(root)) return false;
-    condenseLines(paragraphsIn(root).filter(paragraph => paragraph.closest('[data-footnote-id]') && !paragraph.closest('table')),
-      compatibilityMode(root) >= 15, true, checkpoint);
+    const paragraphs = paragraphsIn(root).filter(paragraph => paragraph.closest('[data-footnote-id]') && !paragraph.closest('table'));
+    // A note can go on in another section, whose columns are not as wide as those its lines were chosen for.
+    for (const paragraph of paragraphs.filter(p => p.hasAttribute(CONDENSED)
+      && p.getBoundingClientRect().width !== Number(p.getAttribute(CONDENSED)))) releaseLines(paragraph);
+    condenseLines(paragraphs, compatibilityMode(root) >= 15, true, checkpoint);
     return true;
   };
 }

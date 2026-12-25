@@ -261,3 +261,26 @@ test('hidden justified text is left alone', async ({ page }) => {
   const hidden = `<div style="display:none"><p style="text-align:justify">${span('Hidden ') + span(justified, 'font-weight:bold')}</p></div>`;
   expect((await justifiedRows(page, span(justified.slice(0, 13)) + span(justified.slice(13)), hidden))[0]).toMatch(/pier as$/);
 });
+
+test('a justified note that goes on in a column of another width has its lines chosen again', async ({ page }) => {
+  await page.setContent(`<style>p{font:12pt/normal 'Liberation Serif';margin:0;text-align:justify;--docx-auto-line-spacing:1}span{white-space:pre-wrap}</style>
+    <main data-docx-compatibility-mode="15"><div id="registry"><div data-footnote-id="1"><p>${span(justified.slice(0, 13))}${
+      span(justified.slice(13), 'font-style:normal')}</p></div></div><div id="wide" style="width:468pt"></div><div id="narrow" style="width:230pt"></div></main>`);
+  await page.addScriptTag({ content: wordTextScript });
+  const spacing = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const [registry, wide, narrow] = ['registry', 'wide', 'narrow'].map(id => document.getElementById(id)!);
+    const prepare = (window as any).createFootnoteTextPreparer(registry), result: string[] = [];
+    const lines = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLElement>('[data-docx-condensed-line]'), line => line.textContent + line.style.wordSpacing).join('|');
+    wide.append(registry.firstElementChild!.cloneNode(true)); prepare(wide); result.push(lines(wide));
+    prepare(wide); result.push(lines(wide));
+    narrow.append(wide.firstElementChild!.cloneNode(true)); prepare(narrow); result.push(lines(narrow));
+    narrow.replaceChildren(registry.firstElementChild!.cloneNode(true)); prepare(narrow); result.push(lines(narrow));
+    return result;
+  });
+  const [first, again, moved, fresh] = spacing;
+  expect(first).toContain('pier as');
+  expect(again).toBe(first);
+  expect(moved).not.toBe(first);
+  expect(moved).toBe(fresh);
+});
