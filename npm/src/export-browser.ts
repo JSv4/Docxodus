@@ -9,7 +9,7 @@
 import limitsContractJson from "./export-resource-limits-v1.json";
 import { assertWellFormedUnicode, canonicalJson } from "./canonical.js";
 import { alignBaselinesToWord, applyUnroundedNormalLineHeights, isPreservedExactLineInk, measureLaidOutBottoms, prepareMixedLineHeights } from "./line-metrics.js";
-import { prepareWordText, paintWordText, createFootnoteTextPreparer, prepareFitText, prepareSectionTextWidths } from "./word-text.js";
+import { prepareWordText, paintWordText, followsOutline, createFootnoteTextPreparer, prepareFitText, prepareSectionTextWidths } from "./word-text.js";
 import { resolveDocumentTabs } from "./tab-stops.js";
 import { preserveClippedExactRowText } from "./exact-row-text.js";
 import { prepareParagraphBorders, paintParagraphBorders } from "./paragraph-borders.js";
@@ -3021,7 +3021,9 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
       const overflowing = Array.from(measureLaidOutBottoms(content), ([element, bottom]) => ({
         element: element as HTMLElement, bottom,
       }))
-        .filter(({ element, bottom }) => bottom > boundary + 1 && !isPreservedExactLineInk(element, content)
+        // The room kept beside a floating object can reach past the text band. It holds no content.
+        .filter(({ element, bottom }) => bottom > boundary + 1 && !element.hasAttribute("data-docx-wrap-float")
+          && !isPreservedExactLineInk(element, content)
           && !findOversizedExactRow(element))
         .sort((left, right) => right.bottom - left.bottom);
       // Collapsed trailing margins contribute to scrollHeight even though no
@@ -3927,6 +3929,7 @@ export async function convertDocxToPaginatedHtml(
           prepareTableFragment: refreshTableBorderLayout,
           prepareTableText: section => prepareWordText(section, () => checkpointWordText(state), 'tables'),
           prepareStoryText: story => prepareWordText(story, () => checkpointWordText(state), 'running'),
+          followsOutline: (paragraph, outline) => followsOutline(paragraph, outline, () => checkpointWordText(state)),
           prepareFootnoteText: note => {
             if (!prepareFootnotes(note)) fail('pagination_failure', 'pagination',
               'Scaled footnote text cannot fit its continuation page width.',

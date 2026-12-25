@@ -300,7 +300,9 @@ const budgetsKiB = {
   // now 187476/187536/165902/61209. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   // Putting text on its tab stops from the browser's own text widths (tab-stops.ts) adds 3074/3034/3057/3019 gzip bytes to embed/IIFE/editor/pagination,
   // now 190550/190570/168959/64228. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 186.2,
+  // Laying text out around floating pictures, shapes and text boxes adds 4369/4413/4376/4249 gzip bytes to embed/IIFE/editor/pagination,
+  // now 194919/194983/173335/68477. Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 190.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -352,7 +354,8 @@ const budgetsKiB = {
   // Page borders (above).
   // Floating tables (above).
   // Tab stops (above).
-  'embed.iife.js': 186.2,
+  // Text around floating objects (above).
+  'embed.iife.js': 190.5,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -392,7 +395,8 @@ const budgetsKiB = {
   // Page borders (above).
   // Floating tables (above).
   // Tab stops (above).
-  'editor.bundle.js': 165.1,
+  // Text around floating objects (above).
+  'editor.bundle.js': 169.4,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
@@ -412,7 +416,8 @@ const budgetsKiB = {
   // Page borders (above).
   // Floating tables (above).
   // Tab stops (above).
-  'pagination.bundle.js': 62.8,
+  // Text around floating objects (above).
+  'pagination.bundle.js': 67.0,
   'session.bundle.js': 9,
   'docxodus.worker.js': 6,
   'worker-proxy.bundle.js': 4,

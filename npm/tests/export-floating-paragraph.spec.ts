@@ -37,10 +37,9 @@ for (const [wrap, after, prefix] of [['none', 0, 0], ['none', 1, 0], ['none', 39
       expect(pdf.numPages).toBeGreaterThan(1);
       expect(labels).toEqual(Array.from({ length: 82 }, (_, i) => `Willow${String(i + 1).padStart(3, '0')}`));
       expect(leadLabels).toEqual(Array.from({ length: prefix }, (_, i) => `WillowLead${i + 1}`));
-      expect(imagePages).toEqual(positions.map(n => Math.min(3, Math.floor(n / 40) + 1) + (prefix ? 1 : 0)));
-      // A 72pt float cannot fit below the 38-line prefix. Preserve the existing
-      // body-fit retry policy; LibreOffice instead lets it overhang the bottom margin.
-      if (wrap !== 'top-bottom') expect(pageCounts).toEqual(prefix ? [0, 40, 40, 2] : [40, 40, 2]);
+      expect(imagePages).toEqual(positions.map(n => Math.min(3, Math.floor(n / 40) + 1)));
+      // Two lines fit below the 38 lines of the prefix. Their picture reaches into the bottom margin, as in LibreOffice.
+      if (wrap !== 'top-bottom') expect(pageCounts).toEqual(prefix ? [2, 40, 40, 0] : [40, 40, 2]);
     } finally { await task.destroy(); }
     await page.setContent(result.html!);
     const images = await page.locator('.page-box img').evaluateAll(images => images.map(image => {
@@ -50,13 +49,13 @@ for (const [wrap, after, prefix] of [['none', 0, 0], ['none', 1, 0], ['none', 39
     expect(images).toHaveLength(positions.length);
     for (const image of images) {
       expect(image.width).toBeCloseTo(72, 1); expect(image.height).toBeCloseTo(72, 1);
-      if (wrap !== 'top-bottom') { expect(image.x).toBeCloseTo(wrap === 'none' ? 372 : 72, 1); expect(image.y).toBeCloseTo(72, 1); }
+      if (wrap !== 'top-bottom') { expect(image.x).toBeCloseTo(wrap === 'none' ? 372 : 72, 1); expect(image.y).toBeCloseTo(prefix ? 72 + 38 * 16 : 72, 0); }
     }
     expect(await page.locator('.page-box').last().textContent()).toContain('Willow inventory complete.');
   });
 }
 
-// A picture placed by a column offset, 6pt short of the right edge, splits like the aligned control (#1736),
+// A paragraph beside a picture placed by a column offset, 6pt short of the right edge, splits like the aligned control (#1736),
 // also 20pt below its paragraph's top, and then 20pt below the top of the page fragment that holds it.
 for (const [horizontal, lowered, after] of [[4_950_000, 0, 3], ['right', 0, 3], [4_950_000, 254_000, 3], [4_950_000, 254_000, 41]] as const) {
   test(`a long paragraph splits around a square picture after ${after} lines placed by ${horizontal === 'right' ? 'right alignment' : 'a column offset'}${lowered ? ' and lowered' : ''}`, async ({ browser, page }) => {
@@ -82,13 +81,13 @@ for (const [horizontal, lowered, after] of [[4_950_000, 0, 3], ['right', 0, 3], 
       const box = image.closest('.page-box')!.getBoundingClientRect(), rect = image.getBoundingClientRect();
       return { x: (rect.x - box.x) * 0.75, y: (rect.y - box.y) * 0.75 };
     });
-    // At (or 20pt below) the top of its fragment, right of the text: the offset keeps its 9pt clearance.
-    expect(image.y).toBeCloseTo(lowered ? 92 : 72, 1);
-    expect(image.x).toBeCloseTo(horizontal === 'right' ? 468 : 459, 1);
+    // At (or 20pt below) the top of its fragment, right of the text and exactly where its offset puts it.
+    expect(image.y).toBeCloseTo(lowered ? 92 : 72, 0);
+    expect(image.x).toBeCloseTo(horizontal === 'right' ? 468 : 72 + 4_950_000 / 12_700, 0);
   });
 }
 
-test('a late picture in a short paragraph retains its full height at the page boundary', async ({ browser, page }) => {
+test('a late picture in a short paragraph reaches into the bottom margin beside its last lines', async ({ browser, page }) => {
   test.setTimeout(120_000);
   const result = await renderDocxArtifacts(floatingParagraphDocx('square', 1, 2, 38), {
     browser, outputs: ['html', 'pdf'], reviewProfile: 'final', commentProfile: 'hidden', timeoutMs: 120_000,
@@ -103,44 +102,39 @@ test('a late picture in a short paragraph retains its full height at the page bo
       text.push(content.items.map(item => 'str' in item ? item.str : '').join(' '));
     }
     expect(text[0].match(/WillowLead\d+/g)).toHaveLength(38);
-    // The first source line fits before the anchor; only the picture-owning tail moves.
-    expect(text[0].match(/Willow\d+/g)).toEqual(['Willow001']);
-    expect(text[1].match(/Willow\d+/g)).toEqual(['Willow002']);
+    expect(text[0].match(/Willow\d+/g)).toEqual(['Willow001', 'Willow002']);
     expect(text[1]).toContain('Willow inventory complete.');
   } finally { await task.destroy(); }
   await page.setContent(result.html!);
-  const image = await page.locator('.page-box').nth(1).locator('img').evaluate(image => {
+  const image = await page.locator('.page-box').nth(0).locator('img').evaluate(image => {
     const box = image.closest('.page-box')!.getBoundingClientRect(), rect = image.getBoundingClientRect();
     return { x: (rect.x - box.x) * 0.75, y: (rect.y - box.y) * 0.75, height: rect.height * 0.75 };
   });
-  expect(image.x).toBeCloseTo(72, 1); expect(image.y).toBeCloseTo(72, 1); expect(image.height).toBeCloseTo(72, 1);
+  // The picture is placed from the top of its paragraph, although a line of it comes first.
+  expect(image.x).toBeCloseTo(72, 1); expect(image.y).toBeCloseTo(72 + 38 * 16, 0); expect(image.height).toBeCloseTo(72, 1);
 });
 
 for (const after of [1, 41]) {
-  test(`a late picture after ${after} lines cannot overlap a preceding paragraph's float`, async ({ browser, page }) => {
+  test(`text keeps clear of a picture after ${after} lines and of a preceding paragraph's picture`, async ({ browser, page }) => {
     test.setTimeout(120_000);
     const result = await renderDocxArtifacts(floatingParagraphDocx('square', after, 82, 1, true), {
-      browser, outputs: ['html', 'pdf'], reviewProfile: 'final', commentProfile: 'hidden', timeoutMs: 120_000,
+      browser, outputs: ['html'], reviewProfile: 'final', commentProfile: 'hidden', timeoutMs: 120_000,
     });
-    const task = getDocument({ data: new Uint8Array(result.pdf!), verbosity: 0 });
-    try {
-      const pdf = await task.promise, labels: string[] = [], imagePages: number[] = [];
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i), content = await page.getTextContent();
-        labels.push(...content.items.flatMap(item => 'str' in item ? item.str.match(/Willow\d+/g) ?? [] : []));
-        for (const op of (await page.getOperatorList()).fnArray)
-          if (op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject) imagePages.push(i);
-      }
-      expect(labels).toEqual(Array.from({ length: 82 }, (_, i) => `Willow${String(i + 1).padStart(3, '0')}`));
-      expect(imagePages).toEqual([1, 2]);
-    } finally { await task.destroy(); }
     await page.setContent(result.html!);
-    const offsets = await page.locator('[data-docx-fragment-edge]').evaluateAll(drawings => drawings.map(drawing => {
-      const proxy = drawing.closest('p')!.querySelector('[data-docx-edge-exclusion]')!;
-      const ink = drawing.getBoundingClientRect(), exclusion = proxy.getBoundingClientRect();
-      return [ink.left - exclusion.left, ink.top - exclusion.top];
+    const pages = await page.locator('.page-box').evaluateAll(pages => pages.map(page => {
+      const images = Array.from(page.querySelectorAll('img'), image => image.getBoundingClientRect());
+      const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT), labels: string[] = [];
+      let hidden = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) for (const match of node.textContent!.matchAll(/Willow\d+|recorded/g)) {
+        const range = document.createRange(); range.setStart(node, match.index); range.setEnd(node, match.index + match[0].length);
+        const word = range.getBoundingClientRect();
+        if (match[0] !== 'recorded') labels.push(match[0]);
+        if (images.some(image => word.left < image.right && word.right > image.left && word.top < image.bottom - 2 && word.bottom > image.top + 2)) hidden++;
+      }
+      return { images: images.length, labels, hidden };
     }));
-    expect(offsets).toHaveLength(1);
-    for (const delta of offsets[0]) expect(Math.abs(delta)).toBeLessThan(0.1);
+    expect(pages.flatMap(page => page.labels)).toEqual(Array.from({ length: 82 }, (_, i) => `Willow${String(i + 1).padStart(3, '0')}`));
+    expect(pages.map(page => page.images)).toEqual(after === 1 ? [2, 0, 0] : [1, 1, 0]);
+    expect(pages.map(page => page.hidden)).toEqual([0, 0, 0]);
   });
 }

@@ -8209,6 +8209,81 @@ This is a partial resolution. Mixed runs within the affected paragraph, implicit
 other rendering paths, `wpJustification` condensation limits and default ligatures remain outside
 this change. No new Word capture or broader font-shaping parity is claimed.
 
+## Text goes around a floating object on every side that leaves room, also in earlier paragraphs
+
+A picture, shape or text box in `wp:anchor` with a wrap element keeps text off an area: its box (`wp:wrapSquare`), its
+outline (`wp:wrapTight`, `wp:wrapThrough`) or the whole width of the column (`wp:wrapTopAndBottom`), each grown by its
+distances from text, an outline by those at its sides only. The area is on the page, not in the paragraph that holds the anchor. Text of any paragraph, before
+or after it, goes around it, and on both sides when both have room.
+
+```xml
+<w:p><w:r><w:t>A long first paragraph …</w:t></w:r></w:p>
+<w:p>
+  <w:r><w:drawing><wp:anchor distT="63500" distB="63500" distL="114300" distR="114300" simplePos="0" relativeHeight="1"
+      behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>
+    <wp:positionH relativeFrom="margin"><wp:align>left</wp:align></wp:positionH>
+    <wp:positionV relativeFrom="page"><wp:posOffset>1524000</wp:posOffset></wp:positionV>
+    <wp:extent cx="1524000" cy="762000"/><wp:wrapSquare wrapText="bothSides"/>
+    <!-- docPr and an ordinary picture graphic follow -->
+  </wp:anchor></w:drawing></w:r>
+  <w:r><w:t>Last</w:t></w:r>
+</w:p>
+```
+
+Docxodus drew such an object as a CSS float in its own paragraph. A float narrows only the lines after it, always rests on
+a column edge, and leaves one side for text. Where the text of the first lines stands, in points from the paper's left
+side, for a 120 x 60pt object with 9pt of clearance at its sides and 5pt above and below, on Letter paper with one inch
+margins and lines of exactly 20pt (LibreOffice 24.2):
+
+| Case | LibreOffice | Docxodus before | Docxodus after |
+|---|---|---|---|
+| Picture in the middle of the column | 72-216 and 375-519 | 192-512, under the picture | 72-216 and 375-519 |
+| The same as a shape | 72-216 and 375-519 | all text below the shape | 72-216 and 375-519 |
+| The same as a text box | 72-216 and 375-519 | 72-538, behind the box | 72-216 and 375-519 |
+| Picture placed from the page, anchored after the text it lies on (above) | 201-521 | 72-538, under the picture | 201-521 |
+| Picture mostly in the left margin, which reaches 7pt into the text with its clearance | from 88 | from 160 | from 79 |
+| Top and bottom wrapping, 25pt down its paragraph | one line above it, then below it | one line beside it, then below it | one line above it, then below it |
+| Picture at the left edge, paragraph with a 36pt left and 18pt hanging indent | 219, then 237 | 201, then 219 | 219, then 237 |
+
+In desktop Word 2024 a picture placed 1,500,000 EMU from the column stands at 190.1pt with text on both sides (#1736,
+below). Docxodus put it at 81pt with text on one side, and now does as Word does.
+
+The rules:
+
+- Objects placed from the page or its margins get their place first. One placed from its paragraph or line gets its place
+  before it moves that paragraph's own text.
+- Where an object takes the place of the column's left edge, indents count from the object.
+- Space beside the box of a square object that is less than an inch wide stays empty. Published guides to Word give that
+  minimum; it was not measured in Word. LibreOffice fills narrower space.
+- Beside an outline there is no such minimum: a line starts in the gap if its next word fits. An outline counts along the
+  height of the text itself, not of the whole line, and the distance at the side is added to its widest point there. Both
+  are measured in Word: for a 108pt diamond at the column's left edge, Word sets one word left of it on two of its seven
+  lines and starts the first line at 145.8pt. The export sets plain paragraphs beside one outline this way
+  (`contourRows`); other text takes the outline along the whole line.
+- `w:wrapText="left"`, `"right"` and `"largest"` keep the text on that side.
+- Tab stops count from the column's edge, not from the object: for the picture above with a left stop at 216pt, the line
+  starts at 201pt and the text after its tab at 288pt, as in LibreOffice.
+- A table that does not fit beside an object starts below it.
+- An object placed from its text stays on the paper, and may reach into the page's margins. A picture larger than the
+  paper is drawn at the size that fits.
+- An object that would leave a page without room for one line, such as a full-page picture, lies on the text.
+
+Differences from LibreOffice: it leaves one line empty at the right of an object where the object's area ends inside that
+line; it adds the clearance when it aligns an object to a page edge; it moves overlapping objects apart although
+`allowOverlap="1"` permits the overlap; and it puts a narrow table below an object it would fit beside.
+
+A line with a tab goes below an object that has room for text on both sides. LibreOffice sets it in both parts.
+
+In the editor's page view, text stands only on the wider side of an object, so that it can flow while it is typed.
+
+Not covered, and drawn as before: objects in headers, footers, notes, table cells, text boxes and sections with more than
+one column, and the continuous (unpaged) view. `allowOverlap="0"` is not read.
+
+- Code: `npm/src/wrapped-drawings.ts`, `prepareFlow` and `layoutFrameParagraph` in `npm/src/pagination.ts`, and
+  `AddTextExclusionMetadata` in `Docxodus/WmlToHtmlConverter.cs`, which states each object's area.
+- Tests: `npm/tests/pagination-wrapped-drawings.spec.ts`, `export-wrapped-drawings.spec.ts`,
+  `Docxodus.Tests/RenderingFidelityImageWrapTests.cs`.
+
 ## Floating pictures inside a paragraph spanning pages (#1558)
 
 A body paragraph containing a small floating picture can be taller than the page.
@@ -8235,21 +8310,15 @@ chosen number of lines:
 | Nonwrapping anchor after 40 or 41 lines | Picture on page 2 | Same source-fragment ownership |
 | Nonwrapping anchor after all 82 lines | Picture on page 3 | Same source-fragment ownership |
 | Leading square/tight picture, zero horizontal offset | Picture at left margin; text on three pages | Same; 40/40/2 labeled lines |
-| Leading square/tight picture after a separate 38-line prefix | Picture stays on page 1 and overhangs the body bottom | Existing body-fit policy moves its first fragment to page 2 |
+| Leading square/tight picture after a separate 38-line prefix | Picture stays on page 1 and overhangs the body bottom | Same (at first the picture's part of the paragraph moved to page 2) |
 | Word | No new capture available | No Word parity claim |
 
 `PaginationEngine.fragmentDrawingBoxes` admits fixed-base nonwrapping anchors at any
 source position in body paragraphs. Range cloning retains each drawing with its source;
 moving every anchor to the paragraph head would put later pictures on the wrong page.
-Leading converter-owned edge pictures reuse float-exclusion measurement and the existing
-image safety checks. Cells, notes and textboxes retain their narrower admission rules.
-
-Late wrapping pictures remain excluded. In a separate ordinary-prose calibration,
-LibreOffice places a late square picture at the destination paragraph fragment's top,
-while a direct CSS float stays below the preceding text. Moving only the cloned float
-would invalidate source line measurements and wrapping. That requires destination-fragment
-reflow, beyond this fix. The partial-page difference above also remains an explicit policy
-limitation; neither it nor minimum-height-row clipping is resolved by this change.
+Cells, notes and textboxes retain their narrower admission rules. Wrapping pictures, late ones
+included, are now placed on the page before its text is laid out (previous section). Minimum-height-row
+clipping is not resolved by this change.
 
 ## A picture placed from its paragraph's top sits below the top of its page fragment (#1736)
 
@@ -8281,7 +8350,7 @@ and a 2 × 1.4 in picture. x is the picture's left edge on the page, top its top
 | `posOffset` 3,800,000 from the column (above) | 3 pages; x 371.2, top 96 (the paragraph's top) on page 1 | export fails: page 2 body content clipped | 3 pages, the same page breaks; x 370.5, top 96 on page 1 |
 | `wp:align right` (control) | 3 pages; x 379.3, top 96 on page 1 | 3 pages, the same page breaks; x 379.5, top 96 | unchanged |
 | the same offset from the margin | as from the column | export fails | as from the column |
-| `posOffset` 1,500,000, text on both sides | x 190.1, text left and right of it | export fails | 3 pages; x 81, top 96, text on its right only |
+| `posOffset` 1,500,000, text on both sides | x 190.1, text left and right of it | export fails | 3 pages; x 81, top 96, text on its right only (since then x 190, text on both sides) |
 | the first placement, anchored before "Item 100" | top 72 on page 3, the top of that page's part of the paragraph | export fails | top 72 on page 3; page 1 ends one line short (below) |
 | the first placement 254,000 lower (`positionV` offset 20 pt) | top 116 on page 1; the line above it unwrapped | export fails | 3 pages, the same page breaks; top 116, the line above it unwrapped |
 | 1,270,000 lower (100 pt) | top 196 | export fails | top 196 |
@@ -8302,8 +8371,11 @@ the float's top margin.
 vertical offset of zero or more, whatever its horizontal placement. A positive offset is added to
 the float's top margin; for a rectangular wrap, `shape-outside: inset(<offset> 0 0 0) margin-box`
 keeps that margin from excluding the text above the picture (a contour is drawn from the border box
-already). The horizontal approximation is unchanged: a picture with text on both sides in Word still
+already). The horizontal approximation is unchanged here: a picture with text on both sides in Word still
 has text on one side only.
+
+**Since then** pictures in the body's text no longer use this float on pages: see "Text goes around a floating object on
+every side that leaves room" above. The float remains in table cells, notes, running stories and continuous HTML.
 
 **Not changed.** A picture placed above its paragraph's top (a negative offset), or vertically relative
 to the page, margin or a line, is not marked, so a paragraph longer than a page holding one still fails

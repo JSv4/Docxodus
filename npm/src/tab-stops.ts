@@ -313,19 +313,23 @@ function keepSelection(document: Document, change: () => void): void {
     selection!.setBaseAndExtent(anchor, from, focus, to);
 }
 
-/** Puts the text after every tab in `elements` on its stop. Paragraphs that are not shown yet stay unresolved. */
-export function resolveTabStops(elements: HTMLElement[], checkpoint?: () => void): void {
-  if (elements.length) keepSelection(elements[0].ownerDocument, () => setTabs(elements, checkpoint));
+/**
+ * Puts the text after every tab in `elements` on its stop. Paragraphs that are not shown yet stay unresolved.
+ * `anew` also sets the tabs of lines whose text is on its stops: with the widths these have, a line can be too wide for
+ * the room beside an object and stand below it.
+ */
+export function resolveTabStops(elements: HTMLElement[], checkpoint?: () => void, anew = false): void {
+  if (elements.length) keepSelection(elements[0].ownerDocument, () => setTabs(elements, checkpoint, anew));
 }
 
-function setTabs(elements: HTMLElement[], checkpoint?: () => void): void {
+function setTabs(elements: HTMLElement[], checkpoint: (() => void) | undefined, anew: boolean): void {
   const shown = elements.map(element => ({ element, scale: scaleOf(element) })).filter(({ scale }) => scale > 0);
   if (shown.length === 0) return;
   const range = shown[0].element.ownerDocument.createRange();
   const paragraphs = shown.map(read);
   for (const { element } of shown) element.setAttribute(RESOLVED, '');
   for (const write of paragraphs.map(paragraph => alignWithoutTab(paragraph, range))) write?.();
-  const off = paragraphs.filter(paragraph => !settled(paragraph, range));
+  const off = paragraphs.filter(paragraph => anew && paragraph.tabs.length || !settled(paragraph, range));
   const alignments = off.map(({ element }) => element.style.textAlign);
   for (const paragraph of off) {
     flatten(paragraph);

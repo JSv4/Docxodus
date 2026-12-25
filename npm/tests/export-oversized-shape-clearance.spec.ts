@@ -1,10 +1,23 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { renderDocxArtifacts } from '../../npm-export/dist/index.js';
 import { floatingShapeDocx } from './docx-floating-shape-fixture.js';
 
 test.use({ launchOptions: { chromiumSandbox: true,
   ...(process.env.DOCXODUS_CHROMIUM_PATH ? { executablePath: process.env.DOCXODUS_CHROMIUM_PATH } : {}) } });
+
+/** The space kept free above the first line of the drawing's own paragraph, in points. */
+const clearance = (page: Page) => page.locator('.page-content p', { hasText: 'AnchorWord' }).evaluate(paragraph => {
+  const range = document.createRange();
+  range.selectNodeContents(paragraph);
+  const text = Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
+  return (Math.min(...text.map(rect => rect.top)) - paragraph.getBoundingClientRect().top) * .75;
+});
+const expectClearance = async (page: Page, expected: number) => {
+  // The first line's own leading comes on top.
+  expect(await clearance(page)).toBeGreaterThanOrEqual(expected);
+  expect(await clearance(page)).toBeLessThan(expected + 6);
+};
 
 for (const height of [72, 760]) for (const behind of [false, true]) {
   test(`${height}pt drawing preserves ink and text with behindDoc=${behind}`, async ({ browser, page }) => {
@@ -22,8 +35,7 @@ for (const height of [72, 760]) for (const behind of [false, true]) {
     await page.setContent(result.html!);
     const shapeHeight = await page.locator('[data-docx-shape-anchor]').evaluate(element => element.getBoundingClientRect().height * .75);
     expect(shapeHeight).toBeCloseTo(height, 1);
-    const clearance = await page.locator('[data-docx-shape-clearance]').evaluate(element => element.getBoundingClientRect().height * .75);
-    expect(clearance).toBeCloseTo(height === 760 ? 0 : height, 1);
+    await expectClearance(page, height === 760 ? 0 : height);
   });
 }
 
@@ -34,11 +46,11 @@ test('strict export rejects clearance that cannot fit any page', async ({ browse
 });
 
 test('relaxing an impossible exclusion retains a fitting neighbor in the same paragraph', async ({ browser, page }) => {
-  const result = await renderDocxArtifacts(floatingShapeDocx({ layers: [
+  const result = await renderDocxArtifacts(floatingShapeDocx({ mixed: true, layers: [
     { order: 1, fill: 'E2EDE7', behind: true, height: 760 },
     { order: 2, fill: '19647E', behind: true, height: 72 },
   ] }), { browser, outputs: ['html', 'pdf'], reviewProfile: 'final', commentProfile: 'hidden' });
   expect(result.warnings.filter(warning => warning.code === 'drawing_clearance_relaxed')).toHaveLength(1);
   await page.setContent(result.html!);
-  expect(await page.locator('[data-docx-shape-clearance]').evaluate(element => element.getBoundingClientRect().height * .75)).toBeCloseTo(72, 1);
+  await expectClearance(page, 72);
 });

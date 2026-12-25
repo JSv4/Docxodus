@@ -16,7 +16,7 @@ for (const tight of [false, true]) {
       const pagination = (window as any).DocxodusPagination.paginateHtml(html, document.getElementById('fixture'),
         { showPageNumbers: false, pageGap: 0 });
       const content = document.querySelector<HTMLElement>('#fixture .page-content')!;
-      const image = content.querySelector<HTMLImageElement>('img')!;
+      const image = content.closest('.page-box')!.querySelector<HTMLImageElement>('img')!;
       const paragraph = content.querySelector('p')!;
       const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
       const starts = new Map<number, number>();

@@ -33,6 +33,7 @@ import { BalloonAppendix } from "./balloon-appendix.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
 import { drawPageBorders } from "./page-borders.js";
 import { resolveDocumentTabs, resolveTabStops, tabbedParagraph, tabbedParagraphs, unresolvedTabs } from "./tab-stops.js";
+import { flowAroundDrawings, wrapsText, type DrawingFlow } from "./wrapped-drawings.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
 
@@ -99,6 +100,7 @@ interface PreparedRunningStories {
   footerHeight: number;
 }
 
+interface TextLine { node: Node; offset: number; row: number; width: number; first: number }
 type FrameExclusion = { top: number; bottom: number; left: number; right: number };
 
 /**
@@ -431,6 +433,8 @@ export interface PaginationOptions {
   prepareTableText?: (section: HTMLElement) => void;
   /** @internal Export text preparation inside a measured running-story band. */
   prepareStoryText?: (story: HTMLElement) => void;
+  /** @internal Whether the export can paint a paragraph's words around the outline beside it. */
+  followsOutline?: DrawingFlow['followsOutline'];
   /** Prepare attached note clones before measurement, splitting and final placement. */
   prepareFootnoteText?: (note: HTMLElement) => void;
   /** Exact invalidation tokens used to materialize an authoritative PageMap with the result. */
@@ -450,6 +454,10 @@ const MAX_FOOTNOTE_AREA_RATIO = 1;
 const FOOTNOTE_MEASUREMENT_GUARD_PT = 2;
 /** Note-band space below which the paginator does not try to start a note on the citing page. */
 const MIN_FOOTNOTE_START_PT = 20;
+/** Objects that can stand beside or push text above their own paragraph. */
+const MOVES_EARLIER_TEXT = "[data-docx-frame-clearance],[data-docx-anchor-exclusion]";
+/** Content that stays on one line where the paginator sets a paragraph's lines itself. */
+const UNBROKEN_LINE_CONTENT = "[data-field],[data-list-marker],a[data-comment-id]";
 /** Internal provenance retained only while a note element waits between pages. */
 const FOOTNOTE_SOURCE_POSITION_ATTR = "data-pagination-footnote-source-position";
 /** The MathML vocabulary `WmlToHtmlConverter.Math.cs` emits; such an inline equation moves as one box. */
@@ -991,6 +999,7 @@ export class PaginationEngine {
   private prepareTableFragment?: (table: HTMLTableElement) => void;
   private prepareTableText?: (section: HTMLElement) => void;
   private prepareStoryText?: (story: HTMLElement) => void;
+  private followsOutline?: DrawingFlow['followsOutline'];
   private prepareFootnoteText: (note: HTMLElement) => void;
   private createdPageCount = 0;
   private layoutToken?: { documentVersion: number; rendererFingerprint: string };
@@ -1032,6 +1041,10 @@ export class PaginationEngine {
   private runningStyleDefaults: RunningStyleContext = new Map();
   private preparedRunningStories = new Map<string, PreparedRunningStories>();
   private storyFrameExclusions = new WeakMap<HTMLElement, FrameExclusion[]>();
+  /** The frames a paragraph's lines stand around, from the paragraph's top. */
+  private frameAreas = new WeakMap<HTMLElement, FrameExclusion[]>();
+  /** Where the body of a physical page starts, so that text can be measured beside objects placed from the page. */
+  private bodyTops = new Map<number, number>();
   private runningStylePageCount = 1;
 
   /**
@@ -1113,6 +1126,7 @@ export class PaginationEngine {
     this.prepareTableFragment = options.prepareTableFragment;
     this.prepareTableText = options.prepareTableText;
     this.prepareStoryText = options.prepareStoryText;
+    this.followsOutline = options.followsOutline;
     this.prepareFootnoteText = note => {
       resolveTabStops(unresolvedTabs(note));
       options.prepareFootnoteText?.(note);
@@ -1200,8 +1214,6 @@ export class PaginationEngine {
       // A copy: pages the balloon appendix adds join this list, not the caller's result.
       this.lastPages = [...pages];
       if (!this.deferMarkupBalloons) pages.push(...(this.layoutMarkupBalloons()?.appendedPages ?? []));
-      if (!this.edgeExclusionsMatch(this.containerElement))
-        throw new Error('A wrapping picture does not match its destination exclusion');
 
       const result = {
         totalPages: pages.length,
@@ -2434,7 +2446,6 @@ export class PaginationEngine {
     if (this.fragmentParagraphs) {
       this.fitOverwideTables(section, dims);
       this.fitOversizedPictures(section, dims, sectionIndex, pictureBodyHeight);
-      this.prepareBodyEdgePictures(section);
     }
     this.prepareShapeClearance(section, dims);
     this.prepareTableText?.(section);
@@ -2584,11 +2595,6 @@ export class PaginationEngine {
       let floated: HTMLElement | null = null;
       for (let current: HTMLElement | null = image; current && current !== element; current = current.parentElement) {
         const style = this.view.getComputedStyle(current);
-        if (current.hasAttribute('data-docx-fragment-edge') && style.position === 'absolute'
-          && style.float === 'none' && style.overflowY === 'visible') {
-          floated = current;
-          continue;
-        }
         if (style.position === "absolute" || style.position === "fixed" || (current !== image && style.overflowY !== "visible")) {
           floated = null;
           break;
@@ -2621,9 +2627,7 @@ export class PaginationEngine {
       for (let carrier: HTMLElement | null = image; carrier && carrier !== paragraph; carrier = carrier.parentElement) {
         const style = this.view.getComputedStyle(carrier);
         if (carrier !== image && style.overflowY !== "visible") { supported = false; break; }
-        const edge = carrier.hasAttribute('data-docx-fragment-edge')
-          && style.position === 'absolute' && style.float === 'none';
-        if ((edge || style.float !== "none" && style.position === "static") && style.transform === "none"
+        if (style.float !== "none" && style.position === "static" && style.transform === "none"
           && !floating && (carrier === image || (carrier.querySelectorAll("img").length === 1
             && !this.hasVisibleText(carrier.textContent ?? "")))) {
           floating = carrier;
@@ -2692,7 +2696,6 @@ export class PaginationEngine {
     this.stagingElement.appendChild(host);
     try {
       if (!this.fitOversizedPictures(host, dims, block.sectionIndex, bodyHeight)) return null;
-      this.prepareBodyEdgePictures(host);
       return { ...block, ...this.measureElement(clone, dims, block.sectionIndex) };
     } finally {
       clone.remove();
@@ -3128,17 +3131,17 @@ export class PaginationEngine {
     this.stagingElement.appendChild(measurementHost);
 
     let prefixTop: number | undefined;
-    if (measuredElement.querySelector('[data-docx-frame-clearance]')) {
+    if (measuredElement.querySelector('[data-docx-frame-clearance]') || this.prepareFlow(measurementHost, dims, pageNumber)) {
       // Compare the same admitted prefix with and without this prospective block. An ordinary
       // sentinel measures flow, excluding float overhang that has its own frame extent budget.
       const sentinel = this.document.createElement('div');
-      sentinel.style.cssText = 'height:0;margin:0';
+      sentinel.style.cssText = `height:1px;margin:${collapsedBlockMarginsPx(this.view, measuredElement).topPx}px 0 0`;
       measuredElement.replaceWith(sentinel);
-      this.prepareFrameExclusions(measurementHost, dims, pageNumber);
+      this.prepareFlow(measurementHost, dims, pageNumber);
       prefixTop = sentinel.getBoundingClientRect().top;
       sentinel.replaceWith(measuredElement);
+      this.prepareFlow(measurementHost, dims, pageNumber);
     }
-    this.prepareFrameExclusions(measurementHost, dims, pageNumber);
     const rect = measuredElement.getBoundingClientRect();
     const margins = collapsedBlockMarginsPx(this.view, measuredElement);
     let clearancePt = 0;
@@ -3152,10 +3155,8 @@ export class PaginationEngine {
     const frameBottoms = Array.from(measurementHost.querySelectorAll<HTMLElement>('[data-docx-frame-exclusion] > [data-docx-text-frame]'))
       .filter(frame => !frame.closest('[data-docx-textbox]'))
       .map(frame => this.frameExclusionRectangle(frame).bottom - rect.top);
-    // A preceding float can move an exclusion away from its paragraph-owned picture.
-    // Reject that candidate so the ordinary splitter/fresh-page retry can move its owner.
-    const heightPt = this.edgeExclusionsMatch(measuredElement) ? pxToPt(Math.max(rect.height, ...this.floatingPictureCarriers(measuredElement)
-      .map(picture => picture.getBoundingClientRect().bottom - rect.top))) : Infinity;
+    const heightPt = pxToPt(Math.max(rect.height, ...this.floatingPictureCarriers(measuredElement)
+      .map(picture => picture.getBoundingClientRect().bottom - rect.top)));
     const measured: MeasuredBlock = {
       element,
       sectionIndex,
@@ -3405,7 +3406,7 @@ export class PaginationEngine {
   }
 
   private hasFlowExclusion(content: readonly HTMLElement[]): boolean {
-    const selector = '[data-docx-edge-picture],[data-docx-shape-exclusion],[data-docx-shape-clearance],[data-docx-frame-exclusion],[data-docx-header-exclusion]';
+    const selector = '[data-docx-edge-picture],[data-docx-shape-exclusion],[data-docx-shape-clearance],[data-docx-frame-exclusion],[data-docx-header-exclusion],[data-docx-anchor-exclusion]';
     return content.some(element => element.matches(selector) || element.querySelector(selector));
   }
 
@@ -4358,26 +4359,6 @@ export class PaginationEngine {
         && (style.right === "auto" || parseFloat(style.right) === 0))));
   }
 
-  /** A single edge picture can exclude space from the beginning of its source fragment. */
-  private canReflowEdgePicture(paragraph: HTMLElement): boolean {
-    if (paragraph.closest('table, section.endnotes, [data-footnote-id], [data-comment-id], [data-hf-type], '
-      + '[data-docx-textbox], [data-docx-text-frame], [data-pagination-columns], '
-      + '#pagination-hf-registry, #pagination-footnote-registry, #pagination-comment-margin-registry')
-      || paragraph.querySelector('[data-footnote-id], [data-docx-drawing-anchor]')
-      || paragraph.querySelectorAll('img').length !== 1
-      || paragraph.querySelectorAll('[data-docx-edge-picture="true"]').length !== 1) return false;
-    // Absolute ink must use the paragraph as its containing block, including after cloning.
-    const drawing = paragraph.querySelector<HTMLElement>('[data-docx-edge-picture="true"]')!;
-    for (let carrier = drawing.parentElement; carrier && carrier !== paragraph; carrier = carrier.parentElement) {
-      const style = this.view.getComputedStyle(carrier);
-      if (style.position !== 'static' || style.transform !== 'none' || style.translate !== 'none'
-        || style.rotate !== 'none' || style.scale !== 'none' || style.filter !== 'none'
-        || style.backdropFilter !== 'none' || style.perspective !== 'none' || style.contain !== 'none'
-        || style.containerType !== 'normal' || style.willChange !== 'auto') return false;
-    }
-    return true;
-  }
-
   private isLeadingDrawing(paragraph: HTMLElement, drawing: HTMLElement): boolean {
     // Even a textless image, break or tab before it owns an earlier source position.
     for (let node: Node = drawing; node !== paragraph; node = node.parentNode!)
@@ -4387,76 +4368,24 @@ export class PaginationEngine {
     return true;
   }
 
-  /** Resolve the float while attached, retaining the picture at its original Range position. */
-  private prepareBodyEdgePictures(section: HTMLElement): void {
-    for (const paragraph of Array.from(section.querySelectorAll<HTMLElement>('p,h1,h2,h3,h4,h5,h6'))) {
-      this.checkpoint();
-      const drawing = paragraph.querySelector<HTMLElement>('[data-docx-edge-picture="true"]');
-      if (!drawing || !this.canReflowEdgePicture(paragraph)
-        || (!drawing.hasAttribute('data-docx-fragment-edge') && this.isLeadingDrawing(paragraph, drawing))
-        || !this.canRangeFragmentParagraph(paragraph, false, true, true, false, false, false,
-          this.fragmentDrawingBoxes(paragraph, true, true))) continue;
-      const style = this.view.getComputedStyle(drawing);
-      const proxy = this.document.createElement('span');
-      // A previous measured fragment already has absolute paint, but its cached float side
-      // still owns the exclusion. Dimensions and contours may have changed during picture fitting.
-      proxy.style.cssText = drawing.getAttribute('data-docx-fragment-edge') ?? '';
-      if (style.float !== 'none') proxy.style.float = style.float;
-      for (const property of ['width', 'height', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
-        'shape-outside', 'shape-margin']) proxy.style.setProperty(property, style.getPropertyValue(property));
-      drawing.setAttribute('data-docx-fragment-edge', proxy.style.cssText);
-      this.rebuildEdgeExclusion(paragraph);
-    }
-  }
-
-  /** A cloned prefix excludes only pictures actually retained by that prefix's raw Range. */
-  private rebuildEdgeExclusion(paragraph: HTMLElement): void {
-    for (const proxy of Array.from(paragraph.querySelectorAll('[data-docx-edge-exclusion]'))) proxy.remove();
-    for (const drawing of Array.from(paragraph.querySelectorAll<HTMLElement>('[data-docx-fragment-edge]'))) {
-      const proxy = this.document.createElement('span');
-      proxy.setAttribute('data-docx-edge-exclusion', 'true');
-      proxy.setAttribute('aria-hidden', 'true');
-      proxy.style.cssText = drawing.getAttribute('data-docx-fragment-edge')!;
-      paragraph.prepend(proxy);
-      paragraph.style.position = 'relative';
-      drawing.style.position = 'absolute';
-      drawing.style.float = 'none';
-      drawing.style.top = '0';
-      drawing.style.setProperty(proxy.style.float, '0');
-    }
-  }
-
-  private edgeExclusionsMatch(element: HTMLElement): boolean {
-    return Array.from(element.querySelectorAll<HTMLElement>('[data-docx-fragment-edge]')).every(drawing => {
-      this.checkpoint();
-      const proxy = drawing.closest('p,h1,h2,h3,h4,h5,h6')?.querySelector(':scope > [data-docx-edge-exclusion]');
-      if (!proxy) return false;
-      const ink = drawing.getBoundingClientRect(), exclusion = proxy.getBoundingClientRect();
-      return (['left', 'top', 'width', 'height'] as const).every(axis => Math.abs(ink[axis] - exclusion[axis]) < 0.1);
-    });
-  }
-
-  /** Fixed-base anchors follow their source Range. Edge pictures retain that same ownership
-   * while a separate empty float reflows the destination fragment from its beginning. */
-  private fragmentDrawingBoxes(paragraph: HTMLElement, bodyParagraph = true, preparingEdge = false): HTMLElement[] {
+  /** Drawings that follow their source Range into a fragment. A float does so only at its paragraph's beginning. */
+  private fragmentDrawingBoxes(paragraph: HTMLElement, bodyParagraph = true): HTMLElement[] {
     return Array.from(paragraph.querySelectorAll<HTMLElement>(
       '[data-docx-drawing-anchor="true"], [data-docx-edge-picture="true"]'))
       .filter(drawing => {
         const style = this.view.getComputedStyle(drawing);
         if (drawing.dataset.docxDrawingAnchor === 'true') {
+          if (drawing.hasAttribute('data-docx-anchor-exclusion')) return style.position === 'absolute';
           if (drawing.dataset.docxAnchorWrap !== 'wrapNone'
             || drawing.dataset.docxAnchorHRelative === 'character'
             || drawing.dataset.docxAnchorVRelative === 'line'
             || (drawing.dataset.docxAnchorVRelative === 'paragraph' && drawing.hasAttribute('data-docx-anchor-v-align'))
             || style.position !== 'absolute' || style.float !== 'none') return false;
           if (bodyParagraph) return true;
-        } else if (!bodyParagraph || !(style.position === 'static' && ['left', 'right'].includes(style.float)
-          || drawing.hasAttribute('data-docx-fragment-edge') && style.position === 'absolute' && style.float === 'none')
+        } else if (!bodyParagraph || !(style.position === 'static' && ['left', 'right'].includes(style.float))
           || style.transform !== 'none' || style.translate !== 'none' || style.rotate !== 'none' || style.scale !== 'none'
           || drawing.children.length !== 1 || drawing.firstElementChild?.localName !== 'img'
           || this.hasVisibleText(drawing.textContent ?? '')) return false;
-        else if ((preparingEdge || drawing.hasAttribute('data-docx-fragment-edge'))
-          && this.canReflowEdgePicture(paragraph)) return true;
         return this.isLeadingDrawing(paragraph, drawing);
       });
   }
@@ -4746,7 +4675,6 @@ export class PaginationEngine {
         fragment.style.setProperty("text-align-last", "justify", "important");
     }
 
-    this.rebuildEdgeExclusion(fragment);
     return fragment;
   }
 
@@ -4795,6 +4723,8 @@ export class PaginationEngine {
       lineStartsOnly?: boolean;
       /** Keep at least two text lines on each side when widow control applies. */
       preserveWidowLines?: boolean;
+      /** Whether an endpoint should fit, as far as the paragraph's present layout tells. */
+      expected?: (endpoint: ParagraphFragmentEndpoint) => boolean;
     } = {},
   ): ParagraphSplitAttempt {
     const largestFit = (endpoints: ParagraphFragmentEndpoint[]) => {
@@ -4817,9 +4747,18 @@ export class PaginationEngine {
       let low = 0;
       let high = endpoints.length - 2;
       let best: { endpoint: ParagraphFragmentEndpoint; head: HTMLElement } | null = null;
+      // Search outwards from the endpoint expected to be the last that fits.
+      let probe = -1, step = 1;
+      if (options.expected) {
+        for (let end = high + 1; probe + 1 < end;) {
+          const middle = (probe + 1 + end) >> 1;
+          if (options.expected(endpoints[middle])) probe = middle; else end = middle;
+        }
+        probe = Math.max(0, probe);
+      }
       while (low <= high) {
         this.checkpoint();
-        const middle = Math.floor((low + high) / 2);
+        const middle = probe >= low && probe <= high ? probe : Math.floor((low + high) / 2);
         const endpoint = endpoints[middle];
         const headRange = this.document.createRange();
         headRange.setStart(paragraph, 0);
@@ -4834,9 +4773,12 @@ export class PaginationEngine {
         if (fits(head)) {
           best = { endpoint, head };
           low = middle + 1;
+          if (options.expected) probe = middle + step;
         } else {
           high = middle - 1;
+          if (options.expected) probe = middle - step;
         }
+        step *= 2;
       }
       return best;
     };
@@ -5076,7 +5018,7 @@ export class PaginationEngine {
     // A preceding float still narrows this paragraph's first lines. Measure candidate heads
     // beside the actual page prefix, not in a full-width paragraph in isolation. Continuations
     // on another page do not inherit that page-owned exclusion.
-    const prefix = this.hasFlowExclusion(preceding) ? preceding : [];
+    const prefix = this.hasFlowExclusion([...preceding, block.element]) ? preceding : [];
     const host = !block.element.isConnected || prefix.length > 0 ? this.document.createElement("div") : null;
     const paragraph = host ? block.element.cloneNode(true) as HTMLElement : block.element;
     if (host) {
@@ -5085,7 +5027,7 @@ export class PaginationEngine {
         [...prefix.map(previous => previous.cloneNode(true) as HTMLElement), paragraph], dims);
       this.stagingElement.appendChild(host);
     }
-    if (host) this.prepareFrameExclusions(host, dims, Number(paragraph.dataset.paginationPhysicalPage ?? 1));
+    if (host) this.prepareFlow(host, dims, Number(paragraph.dataset.paginationPhysicalPage ?? 1));
     let split: ParagraphSplitAttempt;
     try {
       if (!this.canFragmentParagraph({ ...block, element: paragraph }, relaxKeepLines, relaxKeepWithNext)) return null;
@@ -5122,8 +5064,15 @@ export class PaginationEngine {
         return effectiveMarginTopPt + this.fitHeightPt(measured, aboveNotes) <= headLimitPt
           && (!notesStart || notesStart(this.extractFootnoteRefs(head), measured.heightPt));
       };
+      const limit = paragraph.getBoundingClientRect().top + ptToPx(headLimitPt - effectiveMarginTopPt), head = this.document.createRange();
       split = this.splitParagraphAtLargestFit(paragraph, fits, {
         lineStartsOnly: notesStart !== undefined,
+        // Every measurement lays the page out again around its exclusions. Make few of them.
+        expected: prefix.length || wrapsText(paragraph) ? ({ node, offset }) => {
+          head.setStart(paragraph, 0);
+          head.setEnd(node, offset);
+          return (Array.from(head.getClientRects()).at(-1)?.bottom ?? 0) <= limit;
+        } : undefined,
         preserveWidowLines: !anyLine && paragraph.dataset.widowControl !== "false"
           && this.hasVisibleText(paragraph.textContent ?? ""),
       });
@@ -6338,9 +6287,8 @@ export class PaginationEngine {
     physical = displayedPageNumber,
   ): PageBands {
     const prepared = this.prepareRunningStories(dims, sectionIndex, pageInSection, displayedPageNumber, physical);
-    if (prepared) return resolvePageBands(dims, prepared.headerHeight, prepared.footerHeight);
     const sectionHf = this.hfRegistry.get(sectionIndex);
-    return resolvePageBands(
+    const bands = prepared ? resolvePageBands(dims, prepared.headerHeight, prepared.footerHeight) : resolvePageBands(
       dims,
       this.selectStoryHeight(
         sectionHf?.headerFirstHeight,
@@ -6357,6 +6305,8 @@ export class PaginationEngine {
         displayedPageNumber
       )
     );
+    this.bodyTops.set(physical, bands.bodyTop);
+    return bands;
   }
 
   /**
@@ -6442,17 +6392,32 @@ export class PaginationEngine {
     return top;
   }
 
+  /** Lay out a paragraph's lines around these areas and the paragraph frames they already stand around. */
+  private layoutFramedParagraph(paragraph: HTMLElement, rectangles: FrameExclusion[], scale: number): void {
+    const lines = Array.from(paragraph.querySelectorAll('[data-docx-frame-line],[data-docx-frame-slot]')).reverse();
+    const kept = lines.length ? Array.from(paragraph.cloneNode(true).childNodes) : null;
+    for (const line of lines) line.replaceWith(...Array.from(line.childNodes));
+    const top = paragraph.getBoundingClientRect().top, frames = lines.length ? this.frameAreas.get(paragraph) ?? [] : [];
+    const areas = [...frames.map(rect => ({ ...rect, top: rect.top + top, bottom: rect.bottom + top })), ...rectangles];
+    if (!this.layoutFrameParagraph(paragraph, areas, scale) && kept) paragraph.replaceChildren(...kept);
+  }
+
   /** Lay out each source line in the intervals left by the union of frame rectangles. */
   private layoutFrameParagraph(paragraph: HTMLElement, rectangles: FrameExclusion[], scale: number, source = paragraph): boolean {
     const style = this.view.getComputedStyle(paragraph);
-    if (!this.hasVisibleText(paragraph.textContent ?? '') && !paragraph.querySelector('img')) return true;
-    if (style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' || paragraph.querySelector('br,img,svg')
-      || !this.hasRangeFragmentSafeLayout(paragraph, false, true)) return false;
+    const drawings = this.fragmentDrawingBoxes(paragraph), floating = (node: Element) => drawings.some(drawing => drawing.contains(node));
+    const inline = Array.from(paragraph.querySelectorAll('*')).filter(node => !floating(node));
+    const own = paragraph.cloneNode(true) as HTMLElement;
+    for (const drawing of Array.from(own.querySelectorAll('[data-docx-drawing-anchor]'))) drawing.remove();
+    const text = own.textContent ?? '';
+    if (!this.hasVisibleText(text) && !inline.some(node => node.localName === 'img')) return true;
+    if (style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' || inline.some(node => node.matches('br,img,svg'))
+      || !this.hasRangeFragmentSafeLayout(paragraph, false, true, false, drawings)) return false;
     // Independent intervals do not share a bidi ordering context. Keep complex scripts
     // diagnosed, as the precision text fitter does, until that ordering is implemented.
-    if (!/^[\u0020-\u024f\s\u2000-\u200a\u2010-\u201f\u2026]*$/u.test(paragraph.textContent ?? '')
+    if (!/^[\u0020-\u024f\s\u2000-\u200a\u2010-\u201f\u2026]*$/u.test(text)
       || style.unicodeBidi.includes('override')
-      || Array.from(paragraph.querySelectorAll('*')).some(node => {
+      || inline.some(node => {
         const run = this.view.getComputedStyle(node);
         return run.direction !== 'ltr' || run.unicodeBidi !== 'normal';
       })) return false;
@@ -6465,82 +6430,211 @@ export class PaginationEngine {
     const holder = this.document.createElement('div');
     holder.style.cssText = `position:absolute;visibility:hidden;width:${(right - left) / scale}px`;
     paragraph.parentElement!.appendChild(holder);
-    let remaining: HTMLElement | null = source.cloneNode(true) as HTMLElement;
+    const rest = source.cloneNode(true) as HTMLElement;
     // Precision and condensed lines chosen at full width are provisional when this page has exclusions.
-    for (const line of Array.from(remaining.querySelectorAll<HTMLElement>('[data-docx-word-line], [data-docx-condensed-line]'))) {
+    for (const line of Array.from(rest.querySelectorAll<HTMLElement>('[data-docx-word-line], [data-docx-condensed-line]'))) {
       line.parentElement!.removeAttribute('data-docx-word-fit');
       line.replaceWith(...Array.from(line.childNodes));
     }
-    remaining.normalize();
-    const output = this.document.createDocumentFragment();
-    let top = box.top + inset('top'), firstLine = true;
-    const measure = (candidate: HTMLElement, width: number) => {
-      candidate.style.cssText += `;width:${width / scale}px;margin:0;padding:0;border:0;text-indent:0`;
-      holder.appendChild(candidate);
-      const range = this.document.createRange(); range.selectNodeContents(candidate);
-      const first = this.rangeEdgeGlyph(range, true), last = this.rangeEdgeGlyph(range, false);
-      const rect = candidate.getBoundingClientRect();
-      const fits = !this.rangeHasMultipleTextLines(range)
-        && (!first || first.left >= rect.left - .1)
-        && (!last || last.right <= rect.right + .1)
-        && rect.height <= pitch + .1;
-      candidate.remove();
-      return fits;
-    };
+    rest.normalize();
+    rest.style.cssText += ';margin:0;padding:0;border:0;overflow-wrap:normal';
+    // The slots below must be exactly as high as Chromium's own lines.
+    holder.appendChild(rest);
+    const natural = rest.getBoundingClientRect().height / scale, height = natural / Math.round(natural * scale / pitch);
+    if (!(Math.abs(height - pitch / scale) < 1 / 16)) { holder.remove(); return false; }
+    // Rows the next word does not fit, and the room it needs. Go below an exclusion there, never break inside source text.
+    const passed = new Map<number, number>(), indent = (parseFloat(style.textIndent) || 0) * scale;
+    const floor = Math.max(...rectangles.map(rect => rect.bottom));
+    type Slot = { top: number; left: number; right: number };
     try {
-      while (remaining) {
+      for (;;) {
         this.checkpoint();
-        holder.appendChild(remaining);
-        const start = left + (firstLine ? (parseFloat(style.textIndent) || 0) * scale : 0);
-        let intervals = [{ left: start, right }];
-        for (const rect of rectangles.filter(rect => rect.top < top + pitch && rect.bottom > top)) {
-          intervals = intervals.flatMap(slot => rect.right <= slot.left || rect.left >= slot.right ? [slot]
-            : [{ left: slot.left, right: Math.min(slot.right, rect.left) },
-              { left: Math.max(slot.left, rect.right), right: slot.right }].filter(slot => slot.right > slot.left));
-        }
-        const line = this.document.createElement('span');
-        line.dataset.docxFrameLine = 'true';
-        line.style.cssText = `display:block;position:relative;height:${pitch / scale}px;text-indent:0;text-align:left`;
-        let consumed = false;
-        for (const interval of intervals) {
-          if (!remaining) break;
-          const width = interval.right - interval.left;
-          const whole = remaining.cloneNode(true) as HTMLElement;
-          let head: HTMLElement;
-          if (measure(whole, width)) {
-            head = whole; remaining.remove(); remaining = null;
-          } else {
-            const split = this.splitParagraphAtLargestFit(remaining, candidate => measure(candidate, width));
-            if (split.kind !== 'split') continue;
-            head = split.head; remaining.replaceWith(split.tail); remaining = split.tail;
+        const slots: Slot[] = [];
+        let top = box.top + inset('top'), needs = 0;
+        while (top < floor || !slots.length) {
+          needs = passed.get(top) ?? needs;
+          const start = left + (slots.length ? 0 : indent), beside = rectangles.filter(rect => rect.top < top + pitch && rect.bottom > top);
+          let intervals = [{ top, left: start, right }];
+          for (const rect of beside) {
+            intervals = intervals.flatMap(slot => rect.right <= slot.left || rect.left >= slot.right ? [slot]
+              : [{ top, left: slot.left, right: Math.min(slot.right, rect.left) },
+                { top, left: Math.max(slot.left, rect.right), right: slot.right }].filter(slot => slot.right > slot.left));
           }
-          consumed = true;
+          if (intervals.some(slot => slot.right - slot.left > needs)) {
+            // An object the paragraph starts beside takes the column edge's place, so its first line is indented from there.
+            if (!slots.length && intervals[0].left > start) intervals[0].left += start - left;
+            slots.push(...intervals);
+            top += pitch;
+            needs = 0;
+          } else if (beside.length) top = Math.min(...beside.map(rect => rect.bottom));
+          else return false;
+        }
+        // Lay the text out once, as if the slots were lines below each other.
+        const whole = Array.from(rest.querySelectorAll<HTMLElement>(UNBROKEN_LINE_CONTENT)), wrapping = whole.map(node => node.style.whiteSpace);
+        for (const node of whole) node.style.whiteSpace = 'nowrap';
+        rest.style.textIndent = `${Math.min(0, right - left - slots[0].right + slots[0].left) / scale}px`;
+        holder.replaceChildren(...slots.map(slot => {
+          const float = this.document.createElement('div');
+          float.style.cssText = `float:right;clear:right;height:${height}px;`
+            + `width:${Math.max(0, right - left - slot.right + slot.left) / scale + 1 / 32}px`;
+          return float;
+        }), rest);
+        const lines = this.visualLines(rest, height * scale);
+        whole.forEach((node, index) => { node.style.whiteSpace = wrapping[index]; });
+        if (!lines) return false;
+        const slotOf = (row: number): Slot => slots[row] ?? { top: top + (row - slots.length) * pitch, left, right };
+        const used = new Set(lines.map(line => slotOf(line.row).top)), last = Math.max(...used);
+        const empty = slots.find(slot => slot.top < last && !used.has(slot.top));
+        if (empty) {
+          const next = lines.find(line => slotOf(line.row).top > empty.top)!;
+          passed.set(empty.top, Math.max(next.first, ...slots.filter(slot => slot.top === empty.top).map(slot => slot.right - slot.left)));
+          continue;
+        }
+        if (lines.some(line => line.width > slotOf(line.row).right - slotOf(line.row).left + .1)) return false;
+
+        const parts: HTMLElement[] = [], range = this.document.createRange();
+        for (const line of lines.slice(1).reverse()) {
+          range.setStart(line.node, line.offset);
+          range.setEnd(rest, rest.childNodes.length);
+          const tail = rest.cloneNode(false) as HTMLElement;
+          tail.append(range.extractContents());
+          this.reconcileFragmentIdentities(rest, tail);
+          parts.unshift(tail);
+        }
+        parts.unshift(rest);
+        const output = this.document.createDocumentFragment();
+        let row: HTMLElement | null = null, bottom = box.top + inset('top'), previous = -Infinity;
+        parts.forEach((part, index) => {
+          const { top, left: from, right: to } = slotOf(lines[index].row);
+          if (top > previous + pitch / 2) {
+            // The row also takes the height of what it had to pass.
+            row = this.document.createElement('span');
+            row.dataset.docxFrameLine = 'true';
+            row.style.cssText = `display:block;position:relative;height:${(top + pitch - bottom) / scale}px;text-indent:0;text-align:left`;
+            output.appendChild(row);
+          }
           const slot = this.document.createElement('span');
           slot.dataset.docxFrameSlot = 'true';
-          slot.style.cssText = `position:absolute;left:${(interval.left - left) / scale}px;top:0;width:${width / scale}px;text-indent:0`;
+          slot.style.cssText = `position:absolute;left:${(from - left) / scale}px;bottom:0;height:${pitch / scale}px;width:${(to - from) / scale}px;text-indent:0`;
           slot.style.textAlign = style.textAlign;
-          slot.style.textAlignLast = remaining && style.textAlign === 'justify' ? 'justify' : style.textAlignLast;
-          slot.append(...Array.from(head.childNodes));
-          line.appendChild(slot);
-        }
-        if (!consumed) {
-          // An unbreakable word may fit neither side. Advance below an exclusion, never retry
-          // the same word at the same height or invent a break inside its source text.
-          const bottom = Math.min(...rectangles.filter(rect => rect.bottom > top && rect.top < top + pitch).map(rect => rect.bottom));
-          if (!Number.isFinite(bottom)) return false;
-          line.style.height = `${(bottom - top) / scale}px`;
-          top = bottom;
-        } else {
-          top += pitch;
-          firstLine = false;
-        }
-        output.appendChild(line);
+          slot.style.textAlignLast = index < parts.length - 1 && style.textAlign === 'justify' ? 'justify' : style.textAlignLast;
+          slot.append(...Array.from(part.childNodes));
+          row!.appendChild(slot);
+          previous = top;
+          bottom = top + pitch;
+        });
+        paragraph.replaceChildren(output);
+        return true;
       }
-      paragraph.replaceChildren(output);
-      return true;
     } finally {
       holder.remove();
     }
+  }
+
+  /**
+   * Where each line of laid out text starts, in rows of `height` from the top, and how wide its text and its first word are.
+   * Null when the text does not stand in such rows.
+   */
+  private visualLines(root: HTMLElement, height: number): TextLine[] | null {
+    const lines: TextLine[] = [];
+    const box = root.getBoundingClientRect(), range = this.document.createRange();
+    const drawings = this.fragmentDrawingBoxes(root), atoms = this.rangeAtomicInlineBoxes(root);
+    const apart = (node: Node) => drawings.includes(node as HTMLElement);
+    const atomic = (node: Node) => node instanceof this.view.HTMLElement
+      && (atoms.has(node) || node.matches(UNBROKEN_LINE_CONTENT));
+    const rowOf = (rect: DOMRect) => Math.floor(((rect.top + rect.bottom) / 2 - box.top) / height);
+    const add = (rect: DOMRect, node: Node, offset: number, first = rect.width): number => {
+      const row = rowOf(rect);
+      if (!lines.length || row > lines.at(-1)!.row) {
+        // Start the line outside elements that would otherwise stay behind empty.
+        while (offset === 0 && node !== root) { offset = Array.prototype.indexOf.call(node.parentNode!.childNodes, node); node = node.parentNode!; }
+        lines.push({ node, offset, row, width: 0, first });
+      }
+      return row;
+    };
+    const widen = (rect: DOMRect) => { lines.at(-1)!.width = Math.max(lines.at(-1)!.width, rect.right - box.left); };
+    const walker = this.document.createTreeWalker(root, this.view.NodeFilter.SHOW_TEXT | this.view.NodeFilter.SHOW_ELEMENT, {
+      acceptNode: node => apart(node) || atomic(node.parentNode!) ? this.view.NodeFilter.FILTER_REJECT : this.view.NodeFilter.FILTER_ACCEPT });
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      this.checkpoint();
+      if (atomic(node)) {
+        const rect = (node as HTMLElement).getBoundingClientRect();
+        if (rect.width > 0) { add(rect, node, 0); widen(rect); }
+      }
+      if (node.nodeType !== this.view.Node.TEXT_NODE) continue;
+      const text = node as Text, rectAt = (index: number): DOMRect | null => {
+        range.setStart(text, index); range.setEnd(text, index + 1);
+        const rect = range.getBoundingClientRect();
+        return rect.height > 0 ? rect : null;
+      };
+      // Only text with ink decides where a line starts. The space before it hangs from the last one.
+      const nextInk = (index: number) => { while (index < text.length && !(this.hasVisibleText(text.data[index]) && rectAt(index))) index++; return index; };
+      range.selectNodeContents(text);
+      const rects = Array.from(range.getClientRects()), density = text.length / rects.reduce((sum, rect) => sum + rect.width, 0);
+      for (let from = nextInk(0); from < text.length;) {
+        const start = rectAt(from)!;
+        range.setEnd(text, from + /^[^\s\u2010-\u2014-]*/u.exec(text.data.slice(from, from + 200))![0].length);
+        const row = add(start, text, from, range.getBoundingClientRect().width);
+        // Look for the next line around where the width of this one suggests.
+        let low = from + 1, high = text.length, step = 4;
+        let probe = from + Math.round(density * (rects.find(rect => rowOf(rect) >= row)?.width ?? 0));
+        while (low < high) {
+          const middle = probe >= low && probe < high ? probe : (low + high) >> 1, ink = nextInk(middle);
+          if (ink < text.length && rowOf(rectAt(ink)!) > row) { high = middle; probe = middle - step; }
+          else { low = ink < text.length ? ink + 1 : high; probe = low + step; }
+          step *= 2;
+        }
+        const next = nextInk(low), end = text.data.slice(from, next).trimEnd().length + from;
+        const rect = rectAt(end - 1);
+        if (rect) widen(rect);
+        from = next;
+      }
+    }
+    return lines.length && Math.abs(box.height - (lines.at(-1)!.row + 1) * height) < 1 ? lines : null;
+  }
+
+  /** Lay the host's text out around its paragraph frames, then around its floating drawings. */
+  private prepareFlow(host: HTMLElement, dims: PageDimensions, pageNumber = 1, storyTop?: number): boolean {
+    this.prepareFrameExclusions(host, dims, pageNumber);
+    let reachesUp = false;
+    // An earlier layout's floats and tabs also go when the object they made room for is gone.
+    if (!wrapsText(host) && !host.querySelector('[data-docx-wrap-float],[data-docx-tabs-beside]')) return reachesUp;
+    const page = host.classList.contains(`${this.cssPrefix}box`) ? host.getBoundingClientRect() : null;
+    const flows = Array.from(host.querySelectorAll<HTMLElement>(`.${this.cssPrefix}content,[data-docx-story-flow]`));
+    for (const story of flows.length ? flows : [host]) {
+      const corner = story.getBoundingClientRect(), perPoint = corner.width / dims.contentWidth, scale = perPoint * 72 / 96;
+      if (!(scale > 0)) continue;
+      const top = page ? (corner.top - page.top) / perPoint : storyTop ?? this.bodyTops.get(pageNumber) ?? dims.marginTop;
+      const origin = page ?? { left: corner.left - dims.marginLeft * perPoint, top: corner.top - top * perPoint };
+      reachesUp = flowAroundDrawings(story, {
+        width: ptToPx(dims.contentWidth),
+        height: ptToPx(dims.marginTop + dims.contentHeight - top),
+        place: drawing => {
+          delete drawing.dataset.docxAnchorPlace;
+          delete drawing.dataset.docxAnchorFitted;
+          let place = this.placeDrawing(drawing, origin, perPoint, dims, pageNumber);
+          // Show a picture larger than the sheet whole.
+          const fit = drawing.querySelector('img') ? Math.min(dims.pageWidth / place.width, dims.pageHeight / place.height) : 1;
+          if (fit < 1) {
+            drawing.style.width = `${place.width * fit}pt`;
+            drawing.style.height = `${place.height * fit}pt`;
+            drawing.dataset.docxAnchorFitted = 'true';
+            place = this.placeDrawing(drawing, origin, perPoint, dims, pageNumber);
+          }
+          // Word keeps an object placed from its text on the page.
+          if (['paragraph', 'line'].includes(drawing.dataset.docxAnchorVRelative ?? ''))
+            place.top = Math.max(0, Math.min(place.top, dims.pageHeight - place.height));
+          drawing.dataset.docxAnchorPlace = `${place.left} ${place.top}`;
+          const left = ptToPx(place.left) + (origin.left - corner.left) / scale, y = ptToPx(place.top - top);
+          return { left, top: y, right: left + ptToPx(place.width), bottom: y + ptToPx(place.height) };
+        },
+        // An editable page keeps every paragraph one element of running text.
+        setLines: this.fragmentParagraphs ? (paragraph, blocked) => this.layoutFramedParagraph(paragraph, blocked, scale) : undefined,
+        followsOutline: this.followsOutline,
+        checkpoint: () => this.checkpoint(),
+      }) || reachesUp;
+    }
+    return reachesUp;
   }
 
   private prepareFrameExclusions(host: HTMLElement, dims: PageDimensions, pageNumber = 1): void {
@@ -6645,8 +6739,11 @@ export class PaginationEngine {
         const bounds = paragraph.getBoundingClientRect();
         if (rectangles.some(rect => rect.bottom > bounds.top && rect.top < bounds.bottom)
           // The existing float already represents a union joined to the left edge exactly.
-          && (backflow || rectangles.some(rect => rect.left > bounds.left))
-          && !this.layoutFrameParagraph(paragraph, backflow ? accumulated : rectangles, scale, paragraphSources.get(paragraph))) supported = false;
+          && (backflow || rectangles.some(rect => rect.left > bounds.left))) {
+          const areas = backflow ? accumulated : rectangles;
+          this.frameAreas.set(paragraph, areas.map(rect => ({ ...rect, top: rect.top - bounds.top, bottom: rect.bottom - bounds.top })));
+          if (!this.layoutFrameParagraph(paragraph, areas, scale, paragraphSources.get(paragraph))) supported = false;
+        }
       }
       for (const obstacle of obstacles) {
         const bounds = obstacle.getBoundingClientRect(), top = this.unclearedBlockTop(obstacle);
@@ -6797,9 +6894,11 @@ export class PaginationEngine {
     // and the source block identities are also the keep-chain retry guards.
     const hasExclusions = this.hasFlowExclusion(blocks.map(block => block.element));
     const reflowsPrefix = blocks.some(block => block.element.querySelector('[data-docx-frame-clearance]'));
+    const movesEarlierText = (added: readonly MeasuredBlock[]) =>
+      hasExclusions && added.some(block => block.element.querySelector(MOVES_EARLIER_TEXT));
     const measureOnPage = (chain: MeasuredBlock[], page: PageDimensions,
       preceding: readonly HTMLElement[] = [], owner = pageSectionIndex, physical = pageNumber): MeasuredBlock[] => {
-      const prefix = pagePrefix(preceding, owner, physical);
+      const prefix = pagePrefix(preceding, owner, physical, chain);
       if (!hasExclusions && prefix.length === 0) return chain;
       return chain.map(source => {
         const element = source.element.cloneNode(true) as HTMLElement;
@@ -6836,11 +6935,12 @@ export class PaginationEngine {
         : precedingDisplayedPageNumber + 1;
       return currentPhysicalNumber + physicalPage - pageNumber;
     };
-    const pagePrefix = (preceding: readonly HTMLElement[], owner = pageSectionIndex, physical = pageNumber): HTMLElement[] => {
+    const pagePrefix = (preceding: readonly HTMLElement[], owner = pageSectionIndex, physical = pageNumber,
+      added: readonly MeasuredBlock[] = []): HTMLElement[] => {
       const page = pageInSection(owner, physical);
       const prefix = [...this.headerFramePrefix(dimensionsFor(owner), owner, page,
         displayedPageNumber(owner, page, physical), physical), ...preceding];
-      return reflowsPrefix || this.hasFlowExclusion(prefix) ? prefix : [];
+      return reflowsPrefix || this.hasFlowExclusion(prefix) || movesEarlierText(added) ? prefix : [];
     };
 
     // Get effective content height for first page (accounts for header/footer sizes)
@@ -7473,7 +7573,7 @@ export class PaginationEngine {
               footnoteIds: currentFootnoteIds,
               continuation: currentContinuation,
               partialFootnotes: currentPartialFootnotes,
-            }, laterNotesClosed(), pagePrefix(currentContent));
+            }, laterNotesClosed(), pagePrefix(currentContent, undefined, undefined, keepChain));
             if (fragments) {
               blocks.splice(i + keepChain.length - 1, 1, ...fragments);
               i--;
@@ -7647,7 +7747,7 @@ export class PaginationEngine {
           effectiveRemainingHeight,
           effectiveMarginTop,
           headNotesStart,
-          pagePrefix(currentContent),
+          pagePrefix(currentContent, undefined, undefined, [block]),
           // A keep cannot be satisfied by a paragraph taller than a fresh page. Once it has
           // moved there, use the same line-safe split as a kept citation, retaining two lines
           // on either side when widow control applies. Unresolved notes still stay guarded.
@@ -7721,7 +7821,7 @@ export class PaginationEngine {
               effectiveRemainingHeight,
               effectiveMarginTop,
               headNotesStart,
-              pagePrefix(currentContent),
+              pagePrefix(currentContent, undefined, undefined, [block]),
               block.keepLines && isFirstOnPage && currentFootnoteHeight === 0 && !currentContinuation,
               false,
               currentFootnoteHeight > 0,
@@ -8326,6 +8426,8 @@ export class PaginationEngine {
   private sizeDrawingAnchor(anchor: HTMLElement, dims: PageDimensions, pageNumber: number,
     context: { staticLeft: number; staticTop: number; lineHeight: number; paragraphLeft: number;
       paragraphTop: number; paragraphWidth: number; paragraphHeight: number }): void {
+    // A picture larger than its paper already has the size that fits.
+    if (anchor.dataset.docxAnchorFitted) return;
     const widthReference = this.horizontalAnchorReference(
       anchor.getAttribute('data-docx-anchor-width-relative') ?? 'margin',
       dims,
@@ -8410,59 +8512,10 @@ export class PaginationEngine {
     const sourceFrame = this.sourcePageFrame(pageBox, dims);
 
     for (const anchor of anchors) {
-      const staticRect = anchor.getBoundingClientRect();
       const paragraph = anchor.closest<HTMLElement>('p, h1, h2, h3, h4, h5, h6');
-      const paragraphRect = paragraph?.getBoundingClientRect() ?? staticRect;
-      const toPageX = (x: number) => (x - pageRect.left) / pixelsPerPoint;
-      const toPageY = (y: number) => (y - pageRect.top) / pixelsPerPoint;
-
-      const context = {
-        staticLeft: toPageX(staticRect.left),
-        staticTop: toPageY(staticRect.top),
-        lineHeight: paragraph
-          ? (parseFloat(this.view.getComputedStyle(paragraph).lineHeight) || staticRect.height) / pixelsPerPoint
-          : staticRect.height / pixelsPerPoint,
-        paragraphLeft: toPageX(paragraphRect.left),
-        paragraphTop: toPageY(paragraphRect.top),
-        paragraphWidth: paragraphRect.width / pixelsPerPoint,
-        paragraphHeight: paragraphRect.height / pixelsPerPoint,
-      };
-
-      const sectionDimensions = this.horizontalSectionDimensions(anchor, dims);
-      this.sizeDrawingAnchor(anchor, dims, pageNumber, context);
-
-      // Read the final border-box size after relative sizing and before reparenting. The stored
-      // wp:extent remains the fallback; wps:bodyPr insets stay inside it through border-box sizing.
-      const sizedRect = anchor.getBoundingClientRect();
-      const width = sizedRect.width / pixelsPerPoint;
-      const height = sizedRect.height / pixelsPerPoint;
-      const horizontal = this.horizontalAnchorReference(
-        anchor.getAttribute('data-docx-anchor-h-relative') ?? 'column',
-        dims,
-        pageNumber,
-        context,
-        sectionDimensions,
-      );
-      const vertical = this.verticalAnchorReference(
-        anchor.getAttribute('data-docx-anchor-v-relative') ?? 'paragraph',
-        dims,
-        pageNumber,
-        context,
-      );
-      const left = this.resolveAnchorAxis(
-        horizontal,
-        width,
-        anchor.getAttribute('data-docx-anchor-h-align'),
-        this.anchorNumber(anchor, 'h-offset'),
-        pageNumber,
-      );
-      const top = this.resolveAnchorAxis(
-        vertical,
-        height,
-        anchor.getAttribute('data-docx-anchor-v-align'),
-        this.anchorNumber(anchor, 'v-offset'),
-        pageNumber,
-      );
+      const place = this.placeDrawing(anchor, pageRect, pixelsPerPoint, dims, pageNumber);
+      // Text already flows around a wrapping object's place, which its own text can no longer tell.
+      const [left, top] = anchor.dataset.docxAnchorPlace?.split(' ').map(Number) ?? [place.left, place.top];
 
       this.promoteSourceContent(anchor, pageBox);
       anchor.style.position = 'absolute';
@@ -8483,6 +8536,65 @@ export class PaginationEngine {
       anchor.style.zIndex = String(anchor.dataset.docxAnchorBehind === 'true'
         ? index - paintOrder.length : index + 1);
     });
+  }
+
+  /** Where a drawing stands on its page, in points from the paper's corner, as its text is laid out now. */
+  private placeDrawing(anchor: HTMLElement, page: { left: number; top: number }, pixelsPerPoint: number,
+    dims: PageDimensions, pageNumber: number): { left: number; top: number; width: number; height: number } {
+    const staticRect = anchor.getBoundingClientRect();
+    const paragraph = anchor.closest<HTMLElement>('p, h1, h2, h3, h4, h5, h6');
+    const paragraphRect = paragraph?.getBoundingClientRect() ?? staticRect;
+    const toPageX = (x: number) => (x - page.left) / pixelsPerPoint;
+    const toPageY = (y: number) => (y - page.top) / pixelsPerPoint;
+
+    const context = {
+      staticLeft: toPageX(staticRect.left),
+      staticTop: toPageY(staticRect.top),
+      lineHeight: paragraph
+        ? (parseFloat(this.view.getComputedStyle(paragraph).lineHeight) || staticRect.height) / pixelsPerPoint
+        : staticRect.height / pixelsPerPoint,
+      paragraphLeft: toPageX(paragraphRect.left),
+      paragraphTop: toPageY(paragraphRect.top),
+      paragraphWidth: paragraphRect.width / pixelsPerPoint,
+      paragraphHeight: paragraphRect.height / pixelsPerPoint,
+    };
+
+    const sectionDimensions = this.horizontalSectionDimensions(anchor, dims);
+    this.sizeDrawingAnchor(anchor, dims, pageNumber, context);
+
+    // Read the final border-box size after relative sizing and before reparenting. The stored
+    // wp:extent remains the fallback; wps:bodyPr insets stay inside it through border-box sizing.
+    const sizedRect = anchor.getBoundingClientRect();
+    const width = sizedRect.width / pixelsPerPoint;
+    const height = sizedRect.height / pixelsPerPoint;
+    const horizontal = this.horizontalAnchorReference(
+      anchor.getAttribute('data-docx-anchor-h-relative') ?? 'column',
+      dims,
+      pageNumber,
+      context,
+      sectionDimensions,
+    );
+    const vertical = this.verticalAnchorReference(
+      anchor.getAttribute('data-docx-anchor-v-relative') ?? 'paragraph',
+      dims,
+      pageNumber,
+      context,
+    );
+    const left = this.resolveAnchorAxis(
+      horizontal,
+      width,
+      anchor.getAttribute('data-docx-anchor-h-align'),
+      this.anchorNumber(anchor, 'h-offset'),
+      pageNumber,
+    );
+    const top = this.resolveAnchorAxis(
+      vertical,
+      height,
+      anchor.getAttribute('data-docx-anchor-v-align'),
+      this.anchorNumber(anchor, 'v-offset'),
+      pageNumber,
+    );
+    return { left, top, width, height };
   }
 
   private anchorNumber(anchor: HTMLElement, suffix: string): number | undefined {
@@ -8878,7 +8990,7 @@ export class PaginationEngine {
 
     // Floating objects need the final page and anchor-paragraph boxes. Resolve them only after
     // append, when getBoundingClientRect() is meaningful, and lift them out of content clipping.
-    this.prepareFrameExclusions(pageBox, dims, pageNumber);
+    this.prepareFlow(pageBox, dims, pageNumber);
     this.positionTextFrames(pageBox, dims, pageNumber);
     // One page-wide pass includes running stories and compares all drawings in the same
     // stacking order, including those nested in a promoted paragraph frame.

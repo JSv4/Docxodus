@@ -20,6 +20,7 @@
 import { DRAWING_HOST_ATTRIBUTE, HOSTS_PROMOTED_DRAWING_ATTRIBUTE, paginateHtml } from "./pagination.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
 import { resolveTabStops, tabbedParagraph, unresolvedTabs } from "./tab-stops.js";
+import { reflowBesideDrawings } from "./wrapped-drawings.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
 import { HeaderFooterRegion } from "./editor-headerfooter.js";
@@ -4810,7 +4811,7 @@ export class DocxEditor {
   }
 
   private wireBlocks(root: HTMLElement): void {
-    root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el));
+    root.querySelectorAll<HTMLElement>("[data-anchor]").forEach((el) => this.wireBlock(el, true));
   }
 
   /**
@@ -4856,12 +4857,13 @@ export class DocxEditor {
     space.data = original;
   }
 
-  private wireBlock(el: HTMLElement): void {
+  private wireBlock(el: HTMLElement, laidOut = false): void {
     // The paginator gives every line its font's unrounded height before it lays pages out. A block
     // rendered afresh after an edit has not had that pass; without it, it would advance at
     // Chromium's whole-pixel pitch while the rest of the page does not (issue #1151).
     if (this.options.paginated && el.isConnected) {
       applyUnroundedNormalLineHeights(el);
+      if (!laidOut) reflowBesideDrawings(el);
       resolveTabStops(unresolvedTabs(el));
     }
     if (!EDITABLE_TAGS.has(el.tagName)) return;
@@ -4926,6 +4928,7 @@ export class DocxEditor {
       noteTypedSpace(el, ev);
       // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
       if (!(ev as InputEvent).isComposing) queueMicrotask(settle);
+      reflowBesideDrawings(el);
     });
     el.addEventListener("beforeinput", (ev) => {
       noteEnteredNbsp(el, ev);

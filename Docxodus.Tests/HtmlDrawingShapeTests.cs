@@ -911,23 +911,25 @@ public class HtmlDrawingShapeTests
                 $"<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>{secondOffset * 12700}</wp:posOffset>");
         var input = Docx(ParagraphShape() + second);
         AssertSchemaValid(input);
-        var paragraph = MiddleParagraph(input, PaginationMode.Paginated, placeholders: true);
+        var paragraph = MiddleParagraph(input, placeholders: true);
         var clearance = Assert.Single(paragraph.Descendants().Where(e => e.Attribute("data-docx-shape-clearance") != null));
         Assert.Contains("height: " + expectedHeight + "pt", (string?)clearance.Attribute("style"));
         Assert.DoesNotContain(paragraph.Descendants(), e => e.Attribute("data-content-type") != null);
     }
 
     [Fact]
-    public void Interior_wrapping_is_reported_while_the_shape_keeps_its_anchored_geometry()
+    public void Interior_wrapping_is_reported_only_where_no_page_layout_follows()
     {
         var input = Docx(ParagraphShape("<wp:wrapSquare wrapText=\"bothSides\"/>")
             .Replace("<wp:positionH relativeFrom=\"column\"><wp:posOffset>0</wp:posOffset>",
                 "<wp:positionH relativeFrom=\"column\"><wp:posOffset>1270000</wp:posOffset>"));
         AssertSchemaValid(input);
-        var paragraph = MiddleParagraph(input, PaginationMode.Paginated, placeholders: true);
-        var anchor = OnlySvg(paragraph).Parent!;
-        Assert.Equal("Other", (string?)anchor.Attribute("data-content-type"));
-        Assert.Equal("100", (string?)anchor.Attribute("data-docx-anchor-h-offset"));
+        foreach (var (mode, reported) in new[] { (PaginationMode.None, "Other"), (PaginationMode.Paginated, null) })
+        {
+            var anchor = OnlySvg(MiddleParagraph(input, mode, placeholders: true)).Parent!;
+            Assert.Equal(reported, (string?)anchor.Attribute("data-content-type"));
+            Assert.Equal("100", (string?)anchor.Attribute("data-docx-anchor-h-offset"));
+        }
     }
 
     [Fact]

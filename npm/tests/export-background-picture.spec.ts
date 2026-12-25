@@ -57,7 +57,7 @@ for (const behind of [false, true]) {
     });
     await page.setContent(result.html!);
     const geometry = await page.locator('.page-content p').first().evaluate(paragraph => {
-      const image = paragraph.querySelector('img')!.getBoundingClientRect();
+      const image = paragraph.closest('.page-box')!.querySelector('img')!.getBoundingClientRect();
       const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) if (node.textContent?.includes('Copper wrapped marker.')) {

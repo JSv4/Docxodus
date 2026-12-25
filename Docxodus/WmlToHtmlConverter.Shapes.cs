@@ -112,8 +112,8 @@ namespace Docxodus
             if (container.Ancestors(W.tc).Any())
                 ReportShapeLayoutLoss(wrapper, options, "Drawing placement within a table cell is approximated");
 
-            var wrap = container.Elements().FirstOrDefault(e => e.Name == WP.wrapTopAndBottom ||
-                e.Name == WP.wrapSquare || e.Name == WP.wrapTight || e.Name == WP.wrapThrough);
+            if (wrapper.Attribute("data-docx-anchor-exclusion") != null) return wrapper;
+            var wrap = TextWrap(container);
             var kind = wrap?.Name.LocalName ?? "wrapNone";
             wrapper.SetAttributeValue("data-docx-anchor-wrap", kind);
             var topDistance = ShapeAnchorNumber(wrapper, "wrap-top");
@@ -231,7 +231,8 @@ namespace Docxodus
                     if (align == "center") { style["left"] = "50%"; style["transform"] = "translateX(-50%)"; }
                     else if (align == "right") { style.Remove("left"); style["right"] = "0pt"; }
                 }
-                if ((string?)anchor.Attribute("data-docx-anchor-wrap") == "wrapTopAndBottom")
+                if ((string?)anchor.Attribute("data-docx-anchor-wrap") == "wrapTopAndBottom"
+                    && anchor.Attribute("data-docx-anchor-exclusion") == null)
                 {
                     var bottom = ShapeAnchorNumber(anchor, "extent-height") +
                         ShapeAnchorNumber(anchor, "wrap-bottom") +
