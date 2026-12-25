@@ -33,6 +33,12 @@ public class RevisionProcessorMarkPropertyChangeTests
         $"<w:p><w:pPr><w:rPr><w:{revision} w:id=\"1\" {Stamp}/>{markChange}</w:rPr>{pPrChange}</w:pPr>" +
         $"<w:{revision} w:id=\"2\" {Stamp}><w:r>{(revision == "del" ? $"<w:delText>{text}</w:delText>" : $"<w:t>{text}</w:t>")}</w:r></w:{revision}></w:p>";
 
+    /// <summary>One side (From or To) of a named move of a whole paragraph. As Word writes it, the range starts
+    /// inside the paragraph and ends after it.</summary>
+    private static string NamedMove(string side, int id) =>
+        Revised("move" + side, "moved").Replace("</w:pPr>", $"</w:pPr><w:move{side}RangeStart w:id=\"{id}\" {Stamp} w:name=\"move1\"/>") +
+        $"<w:move{side}RangeEnd w:id=\"{id}\"/>";
+
     private static string Table(string content) =>
         $"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>{content}</w:tbl>{P("end")}";
 
@@ -57,6 +63,8 @@ public class RevisionProcessorMarkPropertyChangeTests
         ["moved paragraph"] = (
             Revised("moveFrom", "moved") + P("one") + Revised("moveTo", "moved") + P("two"),
             "moved|one|two", "one|moved|two"),
+        ["moved paragraph in named ranges"] = (
+            NamedMove("From", 10) + P("one") + NamedMove("To", 11) + P("two"), "moved|one|two", "one|moved|two"),
         ["inserted paragraph in a cell"] = (Table(Row(InsertedBetween)), "one|two|end", "one|new|two|end"),
         ["inserted row"] = (Table(Row(P("one")) + RevisedRow("ins", "new")), "one|end", "one|new|end"),
         // Controls: rejecting a deletion keeps the paragraph or row, and accepting it has always removed it.
