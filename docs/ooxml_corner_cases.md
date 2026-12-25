@@ -5637,7 +5637,7 @@ mark, so its formatting has no earlier state to go back to, and moving the chang
 from the original. Nor does accepting the deletion of a mark that is still a pending insertion.
 
 - Code: `RevisionOps.BuildGroups`, `RevisionOps.KeepFormatChanges`.
-- Tests: `DocxSessionRevisionTests` DS651 to DS658.
+- Tests: `DocxSessionRevisionTests` DS651 to DS658; `OneSidedTail_InEveryKindOfStory_*` for the shape a comparison writes.
 
 ## Splitting a paragraph inside a field's result (issue #1313)
 
