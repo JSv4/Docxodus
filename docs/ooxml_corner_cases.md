@@ -3896,6 +3896,22 @@ The rules, for paragraphs that run from left to right:
   between its indents (`"indent"`), whatever the stops are (ECMA-376 Part 1, 17.3.3.23). LibreOffice 24.2 treats one in the
   body as an ordinary tab.
 
+Paragraphs for the differences from LibreOffice above, on a page whose text column is 468pt wide:
+
+```xml
+<!-- A stop past the right indent: both use it. Docxodus then wraps at the margin, and LibreOffice runs past it. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="7600"/></w:tabs><w:ind w:right="2160"/></w:pPr>
+  <w:r><w:t>Term</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>sixty months from signing</w:t></w:r></w:p>
+<!-- A centered text wider than its place: LibreOffice runs past the margin, Docxodus keeps it in the column. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="8600"/></w:tabs></w:pPr>
+  <w:r><w:tab/></w:r><w:r><w:t>Schedule of equipment</w:t></w:r></w:p>
+<!-- A word that does not fit after its tab: LibreOffice wraps the tab too and leaves an empty line, Docxodus wraps only the word. -->
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="9000"/></w:tabs></w:pPr>
+  <w:r><w:t>Notice</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Acknowledgement</w:t></w:r></w:p>
+<!-- A positional tab: LibreOffice goes to the next stop, Docxodus to the right margin. -->
+<w:p><w:r><w:t>Lease</w:t></w:r><w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r><w:r><w:t>Draft</w:t></w:r></w:p>
+```
+
 Not covered: right-to-left paragraphs, the continuous (unpaged) view, which keeps the estimate, and a decimal comma, which
 Word reads from the system's regional settings.
 

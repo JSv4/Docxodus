@@ -292,9 +292,9 @@ const budgetsKiB = {
   // A citation kept in place beside a replaced selection (#1958) adds 53/64/65 gzip bytes over that: 180.530/180.540/
   // 159.448 KiB. Round these three up to the next 0.1 KiB.
   // Putting text on its tab stops from the browser's own text widths (tab-stops.ts) measures
-  // embed/IIFE/editor/pagination 187480/187501/165978/61253 gzip bytes, about 2.4 KiB more.
-  // Round these four exhausted gates to the next 0.1 KiB.
-  'embed.bundle.js': 183.1,
+  // embed/IIFE/editor/pagination 187847/187858/166340/61637 gzip bytes, about 2.7 KiB more.
+  // Raise these four exhausted gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 183.5,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -342,7 +342,7 @@ const budgetsKiB = {
   // Caret and drag handle fixes (#1940, above).
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
-  'embed.iife.js': 183.2,
+  'embed.iife.js': 183.6,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -378,7 +378,7 @@ const budgetsKiB = {
   // Caret and drag handle fixes (#1940, above).
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
-  'editor.bundle.js': 162.1,
+  'editor.bundle.js': 162.5,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
@@ -395,7 +395,7 @@ const budgetsKiB = {
   // Scroll offsets after re-pagination (#1863): see the editor budget.
   // Opening in page view (#1868, above).
   // Text on its tab stops: see the embed budget.
-  'pagination.bundle.js': 59.9,
+  'pagination.bundle.js': 60.3,
   'session.bundle.js': 9,
   'docxodus.worker.js': 6,
   'worker-proxy.bundle.js': 4,

@@ -14,6 +14,8 @@ const RESOLVED = 'data-docx-tabs-resolved';
 const ROOM = 'data-docx-tab-room';
 /** Holds what wrapped to the next line of a text whose first line is shifted. */
 const WRAPPED = 'data-docx-tab-wrapped';
+/** The first-line indent, in pixels, that a cell's paragraph had before its text moved to its decimal stop. */
+const INDENT = 'data-docx-tab-indent';
 const PX = 96 / 1440;
 /** Places closer than this are the same place: about a twip and a half. */
 const NEAR = 0.1;
@@ -241,9 +243,13 @@ function shiftPast({ tabs, scale }: TabbedParagraph, range: Range): Array<() => 
 /** Aligns a table cell's text on its only stop, a decimal one. Word needs no tab for that. */
 function alignWithoutTab({ element, aligned, indent, stops, scale }: TabbedParagraph, range: Range): (() => void) | undefined {
   if (!aligned?.after.length) return undefined;
-  const begin = Number.parseFloat(element.ownerDocument.defaultView!.getComputedStyle(element).textIndent) * scale || 0;
-  const advance = stops[0].at - indent - begin - widthOf(aligned.after, range, 'd', aligned.ends);
-  return advance < TOLERANCE ? undefined : () => { element.style.textIndent = `${(begin + advance) / scale}px`; };
+  const begin = Number.parseFloat(element.ownerDocument.defaultView!.getComputedStyle(element).textIndent) || 0;
+  const own = Number(element.getAttribute(INDENT) ?? begin);
+  const moved = Math.max(own, (stops[0].at - indent - widthOf(aligned.after, range, 'd', aligned.ends)) / scale);
+  return Math.abs(moved - begin) * scale < TOLERANCE ? undefined : () => {
+    element.setAttribute(INDENT, String(own));
+    element.style.textIndent = `${moved}px`;
+  };
 }
 
 /** Screen pixels to a CSS pixel in `element`, or 0 where it is not shown or its lines do not run across the screen. */
@@ -263,15 +269,54 @@ function scaleOf(element: HTMLElement): number {
   return Math.abs(scale - 1) < 0.002 ? 1 : scale;
 }
 
-/** The paragraphs of `root`, itself included, whose tabs are still where the converter put them. */
-export const unresolvedTabs = (root: HTMLElement): HTMLElement[] =>
-  [root, ...Array.from(root.querySelectorAll<HTMLElement>(`[${STOPS}]`))].filter(element => element.matches(`[${STOPS}]:not([${RESOLVED}])`));
+/** The paragraphs with tab stops in `root`, itself included. */
+export const tabbedParagraphs = (root: HTMLElement): HTMLElement[] =>
+  [root, ...Array.from(root.querySelectorAll<HTMLElement>(`[${STOPS}]`))].filter(element => element.hasAttribute(STOPS));
+
+/** Those whose tabs are still where the converter put them. */
+export const unresolvedTabs = (root: HTMLElement): HTMLElement[] => tabbedParagraphs(root).filter(element => !element.hasAttribute(RESOLVED));
 
 /** The paragraph with tab stops around `node`. */
 export const tabbedParagraph = (node: Element): HTMLElement | null => node.closest<HTMLElement>(`[${STOPS}]`);
 
+/** Resolves the tabs of a whole document before it is cut into pages. A section in columns gets a column's width for that. */
+export function resolveDocumentTabs(root: HTMLElement, checkpoint?: () => void): void {
+  const sections = Array.from(root.querySelectorAll<HTMLElement>('[data-section-index][data-cols]')).filter(({ dataset }) => Number(dataset.cols) > 1);
+  const widths = sections.map(({ style }) => style.width);
+  for (const { style, dataset } of sections) {
+    const count = Number(dataset.cols), gap = Number.parseFloat(dataset.colGap ?? '');
+    style.width = `${(Number(dataset.contentWidth) - (Number.isFinite(gap) ? gap : 36) * (count - 1)) / count}pt`;
+  }
+  resolveTabStops(unresolvedTabs(root), checkpoint);
+  sections.forEach(({ style }, index) => { style.width = widths[index]; });
+}
+
+/** Makes a change that splits and moves texts, and leaves the selection's ends at the characters they were at. */
+function keepSelection(document: Document, change: () => void): void {
+  const selection = document.getSelection();
+  const ends: Array<[Node | null, number]> = selection ? [[selection.anchorNode, selection.anchorOffset], [selection.focusNode, selection.focusOffset]] : [];
+  change();
+  if (!ends.some(([node]) => node?.nodeType === 3)) return;
+  const [[anchor, from], [focus, to]] = ends.map(([node, offset]): [Node, number] => {
+    const texts = document.createTreeWalker(document, 4);
+    texts.currentNode = node!;
+    // What was split off a text follows it.
+    while (texts.currentNode.nodeType === 3 && offset > (texts.currentNode as Text).length) {
+      offset -= (texts.currentNode as Text).length;
+      if (!texts.nextNode()) break;
+    }
+    return [texts.currentNode, offset];
+  });
+  if (selection!.anchorNode !== anchor || selection!.anchorOffset !== from || selection!.focusNode !== focus || selection!.focusOffset !== to)
+    selection!.setBaseAndExtent(anchor, from, focus, to);
+}
+
 /** Puts the text after every tab in `elements` on its stop. Paragraphs that are not shown yet stay unresolved. */
 export function resolveTabStops(elements: HTMLElement[], checkpoint?: () => void): void {
+  if (elements.length) keepSelection(elements[0].ownerDocument, () => setTabs(elements, checkpoint));
+}
+
+function setTabs(elements: HTMLElement[], checkpoint?: () => void): void {
   const shown = elements.map(element => ({ element, scale: scaleOf(element) })).filter(({ scale }) => scale > 0);
   if (shown.length === 0) return;
   const range = shown[0].element.ownerDocument.createRange();

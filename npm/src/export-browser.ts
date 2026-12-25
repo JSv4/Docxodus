@@ -10,7 +10,7 @@ import limitsContractJson from "./export-resource-limits-v1.json";
 import { assertWellFormedUnicode, canonicalJson } from "./canonical.js";
 import { alignBaselinesToWord, applyUnroundedNormalLineHeights, isPreservedExactLineInk, measureLaidOutBottoms, prepareMixedLineHeights } from "./line-metrics.js";
 import { prepareWordText, paintWordText, createFootnoteTextPreparer, prepareFitText, prepareSectionTextWidths } from "./word-text.js";
-import { resolveTabStops, unresolvedTabs } from "./tab-stops.js";
+import { resolveDocumentTabs } from "./tab-stops.js";
 import { preserveClippedExactRowText } from "./exact-row-text.js";
 import { prepareParagraphBorders, paintParagraphBorders } from "./paragraph-borders.js";
 import { prepareTableBorders, paintTableBorders, refreshTableBorderLayout } from "./table-borders.js";
@@ -3902,7 +3902,7 @@ export async function convertDocxToPaginatedHtml(
           prepareMixedLineHeights(staging, () => checkpointWordText(state));
           applyUnroundedNormalLineHeights(renderDocument.body);
           prepareFitText(renderDocument.body, () => checkpointWordText(state));
-          resolveTabStops(unresolvedTabs(renderDocument.body), () => checkpointWordText(state));
+          resolveDocumentTabs(renderDocument.body, () => checkpointWordText(state));
           prepareWordText(renderDocument.body, () => checkpointWordText(state), 'body');
           prepareParagraphBorders(renderDocument.body);
           prepareTableBorders(renderDocument.body);

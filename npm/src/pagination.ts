@@ -31,7 +31,7 @@ import {
 } from "./markup-balloons.js";
 import { BalloonAppendix } from "./balloon-appendix.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
-import { resolveTabStops, tabbedParagraph, unresolvedTabs } from "./tab-stops.js";
+import { resolveDocumentTabs, resolveTabStops, tabbedParagraph, tabbedParagraphs, unresolvedTabs } from "./tab-stops.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
 
@@ -1250,7 +1250,7 @@ export class PaginationEngine {
       prepareSectionTextWidths(this.stagingElement);
       prepareMixedLineHeights(this.stagingElement, () => this.checkpoint());
       applyUnroundedNormalLineHeights(this.stagingElement);
-      resolveTabStops(unresolvedTabs(this.stagingElement), () => this.checkpoint());
+      resolveDocumentTabs(this.stagingElement, () => this.checkpoint());
     } finally { this.stagingElement.style.cssText = stagingStyle; }
 
     this.sourceClipBoxes = new WeakSet();
@@ -2702,6 +2702,8 @@ export class PaginationEngine {
       });
       fitted.add(table);
     }
+    // The tabs in them were set for wider cells.
+    resolveTabStops([...new Set([...fitted].flatMap(table => tabbedParagraphs(table)))]);
   }
 
   /**
@@ -6657,7 +6659,8 @@ export class PaginationEngine {
     const frameStory = measureContainer.querySelector<HTMLElement>('[data-docx-frame-story]');
     if (frameStory) frameStory.style.height = '';
     if (this.fragmentParagraphs) this.fitOverwideTables(measureContainer, dims);
-    resolveTabStops(unresolvedTabs(measureContainer));
+    // A page's own field values can be wider or narrower than those the tabs were set for.
+    resolveTabStops(tabbedParagraphs(measureContainer));
     this.prepareStoryText?.(measureContainer);
     this.prepareFrameExclusions(measureContainer, dims, physical);
     if (frameStory) {

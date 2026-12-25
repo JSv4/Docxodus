@@ -12,13 +12,13 @@ const TAB = '<span data-docx-tab="left" style="display:inline-block;width:0;heig
 const place = (value: string) => TAB.replace('<span', `<span data-docx-tab-place="${value}"`);
 /** A paragraph with these stops. A tab character stands for a tab. */
 const p = (stops: string, text: string, style = '') =>
-  `<p data-docx-tab-stops="${stops}" style="${style}">${text.replace(/[^\t<>]+(?![^<]*>)/g, run => `<span>${run}</span>`).replaceAll('\t', TAB)}</p>`;
+  `<p data-docx-tab-stops="${stops}" style="${style}">${text.replace(/[^\t<>]+(?![^<]*>)/g, run => `<span>${run}</span>`).split('\t').join(TAB)}</p>`;
 
-async function pages(page: Page, body: string, { scale = 1, header = '' } = {}): Promise<string[]> {
+async function pages(page: Page, body: string, { scale = 1, header = '', columns = 1 } = {}): Promise<string[]> {
   await page.setContent(`<!doctype html><style>#staging,#output{font:10pt/12pt 'Liberation Mono'}p{margin:0;white-space:pre-wrap}td{padding:0}table{border-collapse:collapse}</style>
     <div id="staging"><div id="pagination-hf-registry" style="display:none"><div data-section="0" data-hf-type="header-default">${header}</div></div>
     <section data-section-index="0" data-page-width="420" data-page-height="240" data-content-width="360" data-content-height="180"
-      data-margin-top="30" data-margin-bottom="30" data-margin-left="30" data-margin-right="30" data-header-height="6" data-footer-height="6">${body}</section></div><div id="output"></div>`);
+      data-margin-top="30" data-margin-bottom="30" data-margin-left="30" data-margin-right="30" data-header-height="6" data-footer-height="6" data-cols="${columns}" data-col-gap="40">${body}</section></div><div id="output"></div>`);
   await page.addScriptTag({ path: bundle });
   return page.evaluate(scale => {
     new (window as any).DocxodusPagination.PaginationEngine(document.getElementById('staging'), document.getElementById('output'),
@@ -67,6 +67,28 @@ for (const [name, body, expected] of [
   ['a positional tab whose place is behind the text, on the next line', `<p data-docx-tab-stops="0 720">${filler}${place('margin c')}mid1</p>`, `0:${filler}@0 1:mid1@168`],
 ] as Array<[string, string, string]>) test(`text after a tab: ${name}`, async ({ page }) => {
   expect(await pages(page, body)).toEqual([expected]);
+});
+
+test('in columns, tabs go by the width of a column', async ({ page }) => {
+  const right = `<p data-docx-tab-stops="0 720">a1${place('indent r')}end</p>`;
+  expect(await pages(page, right + p('0 720', `${'x'.repeat(25)}\tb1`) + p('0 720 1200r', 'a1\tb1'), { columns: 2 }))
+    .toEqual([`0:a1@0 0:end@142 1:${'x'.repeat(25)}@0 2:b1@36 0:a1@200 0:b1@248`]);
+});
+
+test('a table made narrower to fit the paper has its tabs set again', async ({ page }) => {
+  const cell = `<td><p data-docx-tab-stops="0 720">a1${place('margin r')}end</p></td>`;
+  expect(await pages(page, `<table style="width:720pt;table-layout:fixed"><tr>${cell}${cell}</tr></table>`))
+    .toEqual(['0:a1@0 0:end@162 0:a1@180 0:end@342']);
+});
+
+test('a header with a longer heading on this page has its tabs set for it', async ({ page }) => {
+  const line = `<p data-docx-tab-stops="0 720 3600c"><span data-field="STYLEREF" data-field-style="H">One</span>${TAB}mid1</p>`;
+  const heading = (text: string, rest = '') => `<p data-paragraph-style="H" data-styleref-text="${text}" ${rest}>${text}</p>`;
+  const found = await pages(page, heading('One') + heading('y'.repeat(40), 'data-page-break-before="true"'), { header: line + line });
+  expect(found[0]).toBe('0:One@0 0:mid1@168 1:One@0 1:mid1@168');
+  expect(found[1]).toBe(`0:${'y'.repeat(40)}@0 0:mid1@252 1:${'y'.repeat(40)}@0 1:mid1@252`);
+  // Two lines leave the body where the page has it. With the first heading's wide tabs the header would take four.
+  expect(await page.locator('#output .page-content').evaluateAll(bodies => bodies.map(body => (body as HTMLElement).offsetTop))).toEqual([40, 40]);
 });
 
 test('a page shown at a scale has its text at the same places', async ({ page }) => {
