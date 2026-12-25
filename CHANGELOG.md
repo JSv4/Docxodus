@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
   - Bookmarks in headers, footers, text boxes and inline custom XML are not covered.
 - In the editor, Enter, typed text or pasted lines over a selection that starts right after a note citation keep the citation where it is (#1958). When the citation ended the first of several selected paragraphs, it went after the typed text or into the new paragraph. What ends the first paragraph now stays there, what starts the text after the selection stays with that text, and Delete leaves the caret after the citation.
   - Text typed beside a note citation is saved on the caret's side of it when the words on the other side were deleted: after deleting the words behind a citation, text typed there was saved before it. `ReplaceTextAtSpan` with a `DeletedTextSide` does the same.
+- `RevisionProcessor.RejectRevisions` removes an inserted paragraph whose mark also carries a pending formatting change. It left an empty paragraph behind, and two paragraphs split by such a mark stayed apart. The same is fixed for a moved paragraph, which left an empty one at its new place, and for an inserted table row whose properties also carry a pending change, which stayed as an empty row. It applies in the body, table cells, headers, footers and notes. `DocxSession.RejectAllRevisions` already gave the right result.
 
 ## [17.3.0] - 2026-12-20
 
