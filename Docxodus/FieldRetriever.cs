@@ -12,83 +12,60 @@ namespace Docxodus
 {
     public class FieldRetriever
     {
+        /// <summary>
+        /// The code of field <paramref name="id"/> in braces, with the code of each field nested in it, in braces too, in
+        /// that field's place; empty when the field has no code. <see cref="AnnotateWithFieldInfo"/> must have run on the
+        /// part, and what it read is what this returns until it runs again.
+        /// </summary>
         public static string InstrText(XElement root, int id)
         {
+            var codes = root.Annotation<FieldCodes>();
+            if (codes == null)
+                root.AddAnnotation(codes = new FieldCodes(root));
+            return codes.GetValueOrDefault(id, "");
+        }
 
-            XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        /// <summary>
+        /// Every field's code, by id. A nested field starts after the field around it, so it has the greater id: read from
+        /// the greatest id down, each code is built once from the codes nested in it.
+        /// </summary>
+        private sealed class FieldCodes : Dictionary<int, string>
+        {
+            internal FieldCodes(XElement root)
+            {
+                var elementsById = root.Annotation<Dictionary<int, List<XElement>>>()
+                    ?? throw new DocxodusException("Internal error");
+                foreach (var id in elementsById.Keys.OrderByDescending(id => id))
+                    this[id] = Code(id, elementsById[id], IsDeletedField(root, id));
+            }
 
-#if false
-            // This is the old code.  Both versions work - the caching version is significantly faster.
-            var relevantElements = root.Descendants()
-                .Where(e =>
+            // AnnotateWithFieldInfo lists under an id the elements of that field's code, each with the stack of the fields
+            // it is in. The entries below the id's are the fields around it, the same for all of them; the ones above are
+            // nested in it.
+            // A deleted field (its begin character is in a w:del or w:moveFrom) keeps its code in w:delInstrText, or in
+            // w:instrText inside a move source; a live field means only its live code (IsCodeText).
+            private string Code(int id, List<XElement> elements, bool deletedField)
+            {
+                var first = elements[0].Annotation<Stack<FieldElementTypeInfo>>()!;
+                var level = first.Count - first.TakeWhile(info => info.Id != id).Count();
+                var code = new StringBuilder("{");
+                var inNested = false;
+                foreach (var element in elements)
                 {
-                    Stack<FieldElementTypeInfo> s = e.Annotation<Stack<FieldElementTypeInfo>>();
-                    if (s != null)
-                        return s.Any(z => z.Id == id &&
-                            z.FieldElementType == FieldElementTypeEnum.InstrText);
-                    return false;
-                })
-                .ToList();
-#else
-            var cachedAnnotationInformation = root.Annotation<Dictionary<int, List<XElement>>>();
-            if (cachedAnnotationInformation == null)
-                throw new DocxodusException("Internal error");
-
-            // it is possible that a field code contains no instr text
-            if (!cachedAnnotationInformation.ContainsKey(id))
-                return "";
-            var relevantElements = cachedAnnotationInformation[id];
-#endif
-
-            // Every element reachable here came from cachedAnnotationInformation, which
-            // AnnotateWithFieldInfo populates only from elements that already carry a non-null
-            // Stack<FieldElementTypeInfo> annotation — so the Annotation<>() calls below are
-            // guaranteed non-null.
-            var groupedSubFields = relevantElements
-                .GroupAdjacent(e =>
-                {
-                    Stack<FieldElementTypeInfo> s = e.Annotation<Stack<FieldElementTypeInfo>>()!;
-                    var stackElement = s.FirstOrDefault(z => z.Id == id);
-                    var elementsBefore = s.TakeWhile(z => z != stackElement);
-                    return elementsBefore.Any();
-                })
-                .ToList();
-
-            // A deleted field (its begin character is in a w:del or w:moveFrom) keeps its code in
-            // w:delInstrText, or in w:instrText inside a move source. A live field means only its
-            // live code: one whose code was edited under tracking holds the old code as
-            // w:delInstrText beside the new code as w:instrText, and the field means the new code.
-            var deletedField = IsDeletedField(root, id);
-
-            var instrText = groupedSubFields
-                .Select(g =>
-                {
-                    if (g.Key == false)
+                    var stack = element.Annotation<Stack<FieldElementTypeInfo>>()!;
+                    if (stack.Count > level)
                     {
-                        return g.Select(e =>
-                        {
-                            Stack<FieldElementTypeInfo> s = e.Annotation<Stack<FieldElementTypeInfo>>()!;
-                            // e is a member of its own stack's grouping, so a stack entry with
-                            // Id == id (namely e's own entry) is guaranteed present.
-                            var stackElement = s.FirstOrDefault(z => z.Id == id)!;
-                            if (stackElement.FieldElementType == FieldElementTypeEnum.InstrText && IsCodeText(e, deletedField))
-                                return e.Value;
-                            return "";
-                        })
-                            .StringConcatenate();
+                        if (!inNested && TryGetValue(stack.ElementAt(stack.Count - level - 1).Id, out var nested))
+                            code.Append(nested);
+                        inNested = true;
+                        continue;
                     }
-                    else
-                    {
-                        Stack<FieldElementTypeInfo> s = g.First().Annotation<Stack<FieldElementTypeInfo>>()!;
-                        var stackElement = s.FirstOrDefault(z => z.Id == id);
-                        var elementBefore = s.TakeWhile(z => z != stackElement).Last();
-                        var subFieldId = elementBefore.Id;
-                        return InstrText(root, subFieldId);
-                    }
-                })
-                .StringConcatenate();
-
-            return "{" + instrText + "}";
+                    inNested = false;
+                    if (IsCodeText(element, deletedField))
+                        code.Append(element.Value);
+                }
+                return code.Append('}').ToString();
+            }
         }
 
         /// <summary>
@@ -240,6 +217,7 @@ namespace Docxodus
             // set so removed nested fields cannot leave stale ids or instruction-cache entries.
             root.RemoveAnnotations<Dictionary<int, List<XElement>>>();
             root.RemoveAnnotations<DeletedFieldIds>();
+            root.RemoveAnnotations<FieldCodes>();
             root.RemoveAnnotations<FieldTypes>();
             foreach (var element in root.DescendantsAndSelf())
                 element.RemoveAnnotations<Stack<FieldElementTypeInfo>>();

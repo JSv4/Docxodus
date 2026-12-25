@@ -507,6 +507,10 @@ internal static class DocxDiffOps
             settings.FormatComparison = fmt.GetInt32() == 1
                 ? DocxDiffFormatComparison.Full
                 : DocxDiffFormatComparison.ModeledOnly;
+        if (root.TryGetProperty("untrackedFormattingSource", out var source) && source.ValueKind == JsonValueKind.Number)
+            settings.UntrackedFormattingSource = source.GetInt32() == 1
+                ? DocxDiffFormattingSource.Revised
+                : DocxDiffFormattingSource.Original;
         if (TryGetBool(root, "compareHeadersFooters", out var compareHf))
             settings.CompareHeadersFooters = compareHf;
         if (TryGetBool(root, "trackBlockFormatChanges", out var trackBlockFmt))

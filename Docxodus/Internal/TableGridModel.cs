@@ -61,7 +61,8 @@ internal static class TableGridModel
     /// table is depends on what the stated grid describes. It describes the table without its
     /// deleted cells, so a row that loses a deleted cell must still fill it. It describes the
     /// table with its inserted cells, so it says nothing about a row without them; there the
-    /// rows that keep every cell are the witness, and with none, nothing is widened. A row that
+    /// rows that keep every cell are the witness, and with none, nothing is widened. An inserted
+    /// row is no witness: it is as wide as the new table, not the old one. A row that
     /// is already whole is left alone, whoever wrote the mark: the property changes resolved
     /// with it (a restored grid, a restored span) already describe the row. A deleted cell whose
     /// own last paragraph mark is tracked as deleted gives its columns to no one, so its row is
@@ -89,7 +90,8 @@ internal static class TableGridModel
         int stated = table?.Element(W.tblGrid)?.Elements(W.gridCol).Count() ?? 0;
         int tableColumns = inserted
             ? (table is null ? Enumerable.Empty<XElement>() : WordprocessingMLUtil.TableRows(table))
-                .Where(r => !WordprocessingMLUtil.RowCells(r).Any(leaving.Contains)).Select(Columns).DefaultIfEmpty(0).Max()
+                .Where(r => !r.Elements(W.trPr).Elements(W.ins).Any() && !WordprocessingMLUtil.RowCells(r).Any(leaving.Contains))
+                .Select(Columns).DefaultIfEmpty(0).Max()
             : stated > 0 ? stated : GridBefore(row) + GridAfter(row) + cells.Sum(Span);
         int missing = tableColumns - Columns(row);
 

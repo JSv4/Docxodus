@@ -1587,6 +1587,49 @@ single author; the leak when the flag is off.
 
 ---
 
+## Tracked changes: the markup Word prints leaves the text's lines alone and replaces its colour
+
+**Status:** Fixed (HTML render, `RevisionPresentation.Word`)
+
+### The corner case
+
+Two properties of a revised run read as if they still applied, and do not when Word prints All Markup:
+
+- **The run's own colour.** Word draws inserted and deleted text in the author's colour and moved text in
+  green, whatever `w:color` the run or its styles set. A deletion inside another author's insertion takes the
+  colour of the deletion's author.
+- **"This paragraph has no text."** A paragraph whose only text is `w:delText` is empty once the change is
+  accepted, but while the deletion is shown it takes exactly the lines its struck text takes, with nothing
+  after it. The same holds when the paragraph also carries a section break, which on an empty paragraph
+  takes no line of its own.
+
+```xml
+<w:p>
+  <w:del w:id="1" w:author="Alice"><w:r>
+    <w:rPr><w:color w:val="0000FF"/></w:rPr><w:delText>Struck words.</w:delText>
+  </w:r></w:del>
+</w:p>
+```
+
+| Renderer | Colour of the words | Lines the paragraph takes |
+|---|---|---|
+| Word (All Markup) | the author's | those of the words |
+| LibreOffice 24.2 (changes shown) | the author's | those of the words |
+| Docxodus before | blue | those of the words and a trailing space, which can wrap |
+| Docxodus | the author's | those of the words |
+
+### Docxodus code
+
+- `Docxodus/WmlToHtmlConverter.cs`: `TakesRevisionColor` drops the run's colour, so it inherits that of the
+  innermost `ins` or `del`; `ParagraphHasInFlowContent` counts shown deleted text. The Docxodus presentation
+  keeps both the run's colour and the placeholder, which the editor types into.
+
+### Tests
+
+`Docxodus.Tests/RevisionPresentationTests.cs`, `npm/tests/export-word-revision-layout.spec.ts`.
+
+---
+
 ## Tracked changes: superseding pending text nests `w:ins > w:del`, and an author's own text just disappears
 
 ### Symptom
@@ -4578,9 +4621,15 @@ Gaps are PDF baseline steps less 16pt.
 body, a header, a footer, or a table cell in one of them (content controls and custom XML are
 transparent; bookmarks and other markup are skipped). No neighbor gives 0, except after the last
 paragraph of a header or footer, where Word keeps the 14pt: the body below an automatic header, and
-an automatic footer's lines, sit exactly where the explicit-280 controls put them. A table gives 14pt. Frames, floating tables and tracked paragraph
+an automatic footer's lines, sit exactly where the explicit-280 controls put them. A table gives 14pt. Frames, floating tables and deleted paragraph
 marks or rows keep their explicit values, as do notes and text boxes. The converter stamps and
 applies the header and footer parts with the main document.
+
+**Inserted paragraph marks and rows.** Word gives a paragraph whose mark is a tracked insertion (`w:ins` or
+`w:moveTo` in `w:pPr/w:rPr`) the same 14pt, and one next to a table whose rows are tracked insertions: the
+paragraph is there whether the insertion is shown or accepted. Both kept the explicit values here,
+which put each new paragraph of a redline 9pt too close to the next. A deleted mark still keeps them: accepting it
+joins the paragraph to the next one, and what Word shows for it has not been measured.
 
 The control row was a renderer bug of its own: the paginated header and footer bands are flex
 columns (the footer's is bottom-anchored), and flex items never collapse their margins, so every
@@ -5118,6 +5167,52 @@ Three differences remain, none part of this fix:
 - Tests: `HtmlConverterBlockSiblingTests`, `HC056_TablePrecededByParagraph_HasNoImplicitTopMargin`,
   `npm/tests/export-table-boundary.spec.ts`; bench cases `tables-boundary-*` (core-v51).
 
+## Tables: space between the cells (`w:tblCellSpacing`), and `outset`/`inset` borders
+
+```xml
+<w:tblPr>
+  <w:tblW w:w="6000" w:type="dxa"/>
+  <w:tblCellSpacing w:w="50" w:type="dxa"/>
+  <w:tblBorders><!-- single, w:sz="6", on all six sides --></w:tblBorders>
+  <w:tblLayout w:type="fixed"/>
+</w:tblPr>
+<w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="3000"/><w:gridCol w:w="1500"/></w:tblGrid>
+```
+
+| Renderer | Between two cells | Borders | Table width |
+|---|---|---|---|
+| Word | 5pt, twice `w:w` | a frame around the table, and a complete box around each cell | 300pt, the grid's total |
+| LibreOffice 24.2 | none | one line shared by neighbours | 300pt |
+| Docxodus before | none | one line shared by neighbours | 300pt |
+| Docxodus | 5pt between rows; the drawn gap is up to a pixel smaller | as Word | 300pt |
+
+`w:w` is the space on *one* side of a cell. Two cells, two rows, and an outer cell and the frame are all twice
+that apart. The space is part of the grid: a middle column's cell is `2 × w:w` narrower than its `w:gridCol`, and
+an outer column gives up another `w:w` and the frame's own width. A CSS column holds only its cells, so
+`CreateColGroup` subtracts the same amounts, and the table keeps its width.
+
+The Chromium the exporter is pinned to drops a fraction of `border-spacing`: 5pt is 6.67 pixels, drawn as 6, and
+every row would sit 0.5pt too high. The converter writes whole pixels and puts the rest in each cell's bottom
+padding, so the rows are as far apart as in Word and the gap itself is under a pixel smaller.
+
+The table's `top`, `left`, `bottom` and `right` borders draw the frame. A cell's box comes from its own
+`w:tcBorders`, else from `insideH` and `insideV`, on the outer sides of the table too. No two cells share a
+border, so none of the rules for conflicting borders apply.
+
+`w:tblCellSpacing` is allowed on the table, its style, and each row's `w:trPr`. HTML has one value for a table,
+so the first row's value counts, else the table's (`Internal/TableCellSpacing.cs`). Rows with different values
+in one table are not reproduced. Zero, negative, `auto` and `pct` values mean no space.
+
+**`outset` and `inset`.** Word draws both as one line as wide as `w:sz` states, so `w:sz="6"` is a 0.75pt line.
+LibreOffice draws two thin lines. Docxodus drew 4.5pt whatever the size, which moved the text of every bordered
+cell; `BorderWidthInPoints` now uses the stated width, as for `single`.
+
+### Tests
+
+`Docxodus.Tests/TableCellSpacingRenderingTests.cs`, `npm/tests/export-table-cell-spacing.spec.ts`.
+
+---
+
 ## Exact table rows: zero uses the content height (issue #1339)
 
 `<w:trHeight w:val="0" w:hRule="exact"/>` is schema-valid, but Word for the web renders it at its
@@ -5370,6 +5465,54 @@ heading as the baseline, and reject would keep the heading that the pending chan
 
 Code: `DocxSession.SplitParagraph`, `TrackSplitOffProperties`, `RemoveMarkOwnedProperties`.
 Tests: `DocxSessionClonedRevisionTests` (RID003, RID004, RID007, RID010, RID011, RID020, RID022).
+
+## A story's last paragraph mark cannot be deleted or inserted
+
+A deleted paragraph mark means that the paragraph's text joins the paragraph after it; an inserted mark means the same
+when it is rejected (ECMA-376 Part 1, 17.13.5.15 and 17.13.5.20). The last mark of a story (the body, a table cell, a
+header, a footer, a note or a text box) has no paragraph after it, so it can do neither. When only one document has the
+last paragraph, a comparison has to put the revision on the mark *before* it. The original ends "Opening line.",
+"Closing line." and the revised document ends "Opening line.":
+
+```xml
+<!-- Before: the last mark is deleted -->
+<w:p><w:r><w:t>Opening line.</w:t></w:r></w:p>
+<w:p>
+  <w:pPr><w:rPr><w:del w:id="1" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>
+  <w:del w:id="2" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Closing line.</w:delText></w:r></w:del>
+</w:p>
+
+<!-- After: the mark between the two paragraphs is deleted -->
+<w:p>
+  <w:pPr><w:rPr><w:del w:id="1" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>
+  <w:r><w:t>Opening line.</w:t></w:r>
+</w:p>
+<w:p>
+  <w:del w:id="2" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Closing line.</w:delText></w:r></w:del>
+</w:p>
+```
+
+Paragraphs left after resolving every change (LibreOffice 24.2; not measured in Word):
+
+| Change at the end of the body or a cell | LibreOffice, before | LibreOffice, after | Docxodus, before and after |
+|---|---|---|---|
+| Last paragraph deleted, accept all | an extra empty paragraph | exactly the revised document | exactly the revised document |
+| Last paragraph added, reject all | an extra empty paragraph | exactly the original | exactly the original |
+| Three paragraphs deleted or added | an extra empty paragraph | exact | exact |
+| A paragraph moved to or from the end | an extra empty paragraph | exact | exact |
+
+The last mark stays live, so its paragraph takes the properties the accepted document's last paragraph has, and records
+the original's last paragraph in `w:pPrChange` and `w:rPrChange` when they differ. Whichever of the two paragraphs an
+application keeps after the join, both documents come back with their own properties.
+
+Unchanged: endings that hold or follow a deleted or added table, which leave an empty paragraph in LibreOffice in either
+form; endings inside a content control, which is not a story of its own; endings whose formatting differs in a way the
+settings do not report (`TrackBlockFormatChanges` off, or a property outside those `ModeledOnly` compares), as the last
+mark could not give it back; comparisons that keep the inputs' own pending changes (`PreserveInputRevisions`); and
+`DocxDiff.Consolidate`.
+
+- Code: `KeepStoriesLastMarks` in `Docxodus/Ir/Diff/IrMarkupRenderer.cs`, a pass over the finished stories.
+- Tests: `OneSidedTail_*` in `Docxodus.Tests/DocxDiffGapArrangementTests.cs`.
 
 ## Merging paragraphs under tracking: the deleted mark and whose properties survive (issue #1313)
 
@@ -6250,7 +6393,9 @@ grid describes:
   removed a column narrows the grid, the cells that stay fill it, and nothing is widened.
 - The grid describes the table *with* its inserted cells, so it says nothing about a row without
   them, and a recorded old grid can fit no row (`RP035` records five columns for a three-column
-  table). Rejected insertions are measured against the rows that keep every cell. When no row does
+  table). Rejected insertions are measured against the rows that keep every cell and were there
+  before: an inserted row has the new table's columns, so in a comparison that added a column and a
+  row it would stretch a cell of every other row. When no such row is left
   (a whole inserted column, a different inserted cell in every row, a table of one row) nothing is
   widened. That is also what makes rejection reversible for a comparison that inserted a cell into
   a row already short of the grid: the original row comes back (the redline reversibility proof
@@ -8865,6 +9010,11 @@ differs. Copying Word's untracked adoption would make Reject All return the revi
 which breaks the guarantee that rejecting every change gives back the original. Where the definitions
 differ, Word tracks the change too, and the two outputs agree.
 
+`DocxDiffSettings.UntrackedFormattingSource = Revised` asks for Word's rule instead: the result takes the
+revised document's `w:docDefaults` and records nothing for them. It is also the way to an accepted view that
+looks like the revised document when the difference cannot be recorded on the styles: fonts that come from a
+theme, a changed theme, or a table style's borders and shading.
+
 Opening Docxodus's redlines in Word showed one real defect. Word's Reject All restores a style
 from its `w:pPrChange` and `w:rPrChange` together, and a style with only a `w:pPrChange` has its
 run properties reset to Word's built-ins. After Reject All, Word had written
@@ -9091,6 +9241,22 @@ advances. When Word condenses a line, only that
 line's ordinary spaces narrow, by the overflow the browser measures for it; HTML still lays out and
 paints the paragraph. Public PDF regressions pin each placement with its left-aligned and mode-14
 controls.
+
+Word chooses these lines per paragraph, from the paragraph's own words and band. Nothing about the
+rest of the document, or about how a word is marked, takes a paragraph out of the rule. The same text
+and column, with a few more of the things a contract holds:
+
+| Justified paragraph, mode 15 | The rule's line 1 | LibreOffice 24.2 | Docxodus before | After |
+| --- | --- | --- | --- | --- |
+| A picture or shape anywhere in the document | `pier as` | `pier as` | `pier` | `pier as` |
+| Curly quotation marks, a dash or an ellipsis in it | `pier as` | `pier as` | `pier` | `pier as` |
+| A tracked change, a comment, a note reference, capitals or letter spacing in it | `pier as` | `pier as` | `pier` | `pier as` |
+| The number and its tab typed as text, 0.5in hanging indent | `northern` | `northern` | `our` | `northern` |
+| In a section of two columns, or in a footnote | as in the body | as in the body | not condensed | as in the body |
+
+A line can also end inside a word, after a hyphen or a dash. The pieces of such a word are separate
+words without a gap between them, so a break there costs what its line's gaps cost. The browser's own
+line breaker says where those places are: it breaks after a slash too, where Word does not.
 
 ## Line grids: at-least lines, running stories and tracked changes (#1551)
 
