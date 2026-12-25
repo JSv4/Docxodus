@@ -1037,15 +1037,15 @@ function restoreUse(use: TextFaceUse): void {
 }
 
 /**
- * The `@font-face` descriptors that give a substitute the declared family's line box and average
- * width. `size-adjust` scales the overrides too, so they are divided by it.
+ * The `@font-face` descriptors that give a substitute the line box and average width of the family it stands in for:
+ * the first of the request's families that has it as a substitute. `size-adjust` scales the overrides too, so they are
+ * divided by it.
  */
-function substituteAdjustment(outcome: FontResolverOutcome): string {
-  if (outcome.status !== "substituted" || !outcome.requestedFamily || !outcome.resolvedFamily) return "";
-  const requested = fontFamilyKey(outcome.requestedFamily);
+function substituteAdjustment(outcome: FontResolverOutcome, families: readonly string[]): string {
+  if (outcome.status !== "substituted" || !outcome.resolvedFamily) return "";
   const resolved = fontFamilyKey(outcome.resolvedFamily);
-  const entry = FONT_SUBSTITUTION_CONTRACT.find((candidate) =>
-    fontFamilyKey(candidate.family) === requested && fontFamilyKey(candidate.substitute) === resolved);
+  const entry = families.map((family) => FONT_SUBSTITUTION_CONTRACT.find((candidate) =>
+    fontFamilyKey(candidate.family) === fontFamilyKey(family) && fontFamilyKey(candidate.substitute) === resolved)).find(Boolean);
   if (!entry) return "";
   const scale = entry.widthScale ?? 1;
   const percent = (value: number): string => `${Number((value * 100).toFixed(4))}%`;
@@ -1266,11 +1266,14 @@ async function configuredFonts(
     .filter((outcome) => outcome.faceId && successfulFaces.has(outcome.faceId))
     .map((outcome) => outcome.requestId));
   const syntheticByRequest = new Map<string, string>();
+  const familiesByRequest = new Map(inventory.requests.map((request) => [request.id, request.familyStack]));
+  const adjustmentOf = (outcome: FontResolverOutcome): string => substituteAdjustment(outcome,
+    [outcome.requestedFamily ?? "", ...familiesByRequest.get(outcome.requestId)!]);
   // One face can stand in for several families, each with its own line box and width.
   const syntheticByFace = new Map<string, string>();
   for (const outcome of validated.response.outcomes) {
     if (!outcome.faceId || !successfulFaces.has(outcome.faceId)) continue;
-    const adjustment = substituteAdjustment(outcome);
+    const adjustment = adjustmentOf(outcome);
     const key = `${outcome.faceId}\u0000${adjustment}`;
     let synthetic = syntheticByFace.get(key);
     if (!synthetic) {
@@ -1293,7 +1296,7 @@ async function configuredFonts(
       const mapping = `${synthetic}\u0000${face.id}`;
       if (installedMappings.has(mapping)) continue;
       installedMappings.add(mapping);
-      rules.push(faceRule(synthetic, face, substituteAdjustment(outcome)));
+      rules.push(faceRule(synthetic, face, adjustmentOf(outcome)));
     }
     style.textContent = rules.sort(compareText).join("\n");
   };

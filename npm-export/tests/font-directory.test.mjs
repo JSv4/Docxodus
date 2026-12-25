@@ -84,7 +84,7 @@ function storedZip(entries) {
 
 // Requests "Docxodus Canvas Mono" — the exact family the fixture webfont declares — so a
 // correctly-wired resolver resolves it exactly rather than falling through to substitution.
-function generateFontDirectoryDocx(family = "Docxodus Canvas Mono", text = "Configured font round trip.") {
+function generateFontDirectoryDocx(family = "Docxodus Canvas Mono", text = "Configured font round trip.", alternates = {}) {
   const paragraphs = [family].flat().map(name =>
     `<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="${name}" w:hAnsi="${name}"/><w:sz w:val="48"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`).join("");
   return storedZip([
@@ -95,6 +95,7 @@ function generateFontDirectoryDocx(family = "Docxodus Canvas Mono", text = "Conf
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>
 </Types>`),
     },
     {
@@ -103,6 +104,19 @@ function generateFontDirectoryDocx(family = "Docxodus Canvas Mono", text = "Conf
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="${R_NS}/officeDocument" Target="word/document.xml"/>
 </Relationships>`),
+    },
+    {
+      name: "word/_rels/document.xml.rels",
+      data: xml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="${R_NS}/fontTable" Target="fontTable.xml"/>
+</Relationships>`),
+    },
+    {
+      name: "word/fontTable.xml",
+      data: xml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:fonts xmlns:w="${W_NS}">${Object.entries(alternates).map(([name, alternate]) =>
+  `<w:font w:name="${name}"><w:altName w:val="${alternate}"/></w:font>`).join("")}</w:fonts>`),
     },
     {
       name: "word/document.xml",
@@ -262,9 +276,10 @@ describe("fontDirectories end to end", { concurrency: false }, () => {
     const context = await browser.newContext();
     try {
       await writeFile(join(directory, "carlito.ttf"), await readFile(join(here, "fixtures/synthetic-carlito.ttf")));
-      // One face stands in for all three: Calibri has its widths and line box, the others have neither.
-      const families = ["Calibri", "Segoe UI", "Century Gothic"];
-      const result = await renderDocxArtifacts(generateFontDirectoryDocx(families, "ALDER BIRCH CEDAR"), {
+      // One face stands in for all four: Calibri has its widths and line box, Segoe UI and Century Gothic have neither.
+      // Alder Plain is unknown, and the document names Segoe UI as its alternate.
+      const families = ["Calibri", "Segoe UI", "Century Gothic", "Alder Plain"];
+      const result = await renderDocxArtifacts(generateFontDirectoryDocx(families, "ALDER BIRCH CEDAR", { "Alder Plain": "Segoe UI" }), {
         ...baseOptions, browser, outputs: ["html", "pdf"], fontDirectories: [directory],
       });
       assert.ok(result.pdf.length > 0);
@@ -274,7 +289,7 @@ describe("fontDirectories end to end", { concurrency: false }, () => {
       const page = await context.newPage();
       await page.setContent(result.html);
       await page.evaluate(() => document.fonts.ready);
-      const [calibri, segoe, gothic] = await page.evaluate(() =>
+      const [calibri, segoe, gothic, alternate] = await page.evaluate(() =>
         [...document.querySelectorAll(".page-box p")].map(paragraph => {
           const size = 32; // 24 pt
           const words = [...paragraph.querySelectorAll("tspan")].map(word => word.getBoundingClientRect());
@@ -286,7 +301,9 @@ describe("fontDirectories end to end", { concurrency: false }, () => {
       const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 0.01, `${label}: ${actual}, not ${expected}`);
       near(segoe.line, (2210 + 514) / 2048, "Segoe UI line height");
       near(gothic.line, (2060 + 451) / 2048, "Century Gothic line height");
+      near(alternate.line, segoe.line, "line height by the alternate family");
       near(segoe.width / calibri.width, 1.082, "Segoe UI width");
+      near(alternate.width, segoe.width, "width by the alternate family");
       near(gothic.width / calibri.width, 1.178, "Century Gothic width");
     } finally {
       await context.close();

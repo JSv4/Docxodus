@@ -436,6 +436,25 @@ describe("verified Node font runtime", () => {
     );
   });
 
+  test("prefers the document's own alternate family to an approximation, not to a face with the same widths", async () => {
+    const { directory } = await fontDirectory();
+    const bytes = await readFile(fixture);
+    await writeFile(join(directory, "face.woff2"), bytes);
+    const { faces: [face], ...catalog } = await discoverFontCatalog(
+      [directory], [attestation(digest(bytes))], DEFAULT_EXPORT_RESOURCE_LIMITS);
+    const resolve = (familyStack, ...families) => resolveCatalogRequests({
+      ...catalog,
+      faces: families.map((family, index) => ({ ...face, id: `f${index}`, family, familyKey: family.toLowerCase() })),
+    }, [request({ familyStack, familyKinds: familyStack.map(() => "named") }).requests[0]]).outcomes[0].resolvedFamily;
+
+    // Caladea only approximates Georgia. Gelasio has its widths, and Liberation Serif those of Times New Roman.
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea", "Times New Roman"), "Times New Roman");
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea", "Liberation Serif"), "Liberation Serif");
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea", "Gelasio", "Times New Roman"), "Gelasio");
+    assert.equal(resolve(["Georgia", "Times New Roman"], "Caladea"), "Caladea");
+    assert.equal(resolve(["Alder Plain", "Segoe UI"], "Carlito"), "Carlito");
+  });
+
   test("lists each substitute once per family and never scales one without its line box", () => {
     const pairs = FONT_SUBSTITUTION_CONTRACT.map(({ family, substitute }) => `${family}>${substitute}`);
     assert.equal(new Set(pairs).size, pairs.length);

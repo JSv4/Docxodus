@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- `@docxodus/export` knows free substitutes for more of the fonts Office documents name: Aptos and its variants, Verdana, Tahoma, Trebuchet MS, Segoe UI, Georgia, Century Gothic, Arial Narrow, Palatino Linotype, Book Antiqua, Bookman Old Style, Century Schoolbook, Helvetica, Times and Courier. They were reported missing and set in the browser's generic font. A substitute whose letters are wider or narrower is scaled so that average text is as wide as in the document's font. The substitution contract digest changes with the table.
+- `@docxodus/export` knows free substitutes for more of the fonts Office documents name: Aptos and its variants, Verdana, Tahoma, Trebuchet MS, Segoe UI, Georgia, Century Gothic, Arial Narrow, Palatino Linotype, Book Antiqua, Bookman Old Style, Century Schoolbook, Helvetica, Times and Courier. They were reported missing and set in the browser's generic font. Most substitutes whose letters are wider or narrower are scaled so that average text is as wide as in the document's font. A family the document names as the font's alternate is preferred to such an approximation. The substitution contract digest changes with the table.
 
 ### Fixed
 

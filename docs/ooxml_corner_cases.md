@@ -10531,9 +10531,15 @@ fonts; LibreOffice took whatever fontconfig gave it.
 | Calibri, Arial | 13.43, 12.65 | the same | the same | the same: Carlito and Liberation Sans share the original's line box |
 
 The substitution table states the declared font's line box where the substitute's differs, and the export writes it into
-the substitute's `@font-face` rule. Letter widths cannot be copied that way. For a pair that does not share them, the
-table scales the substitute so that lines of English text are as wide on average; single lines still differ by about 1%,
-so some paragraphs break elsewhere, and the report says so with `font_metric_mismatch`.
+the substitute's `@font-face` rule. Letter widths cannot be copied that way. For most pairs that do not share them, the
+table scales the substitute so that lines of English text are as wide on average. A few similar designs are used as they
+are: Calibri Light in Carlito, Century Gothic in URW Gothic, Book Antiqua in P052, Aptos Mono in Liberation Mono and
+Verdana in DejaVu Sans. Single lines still differ, so some paragraphs break elsewhere, and the report says so with
+`font_metric_mismatch`.
+
+A missing font can have an alternate in the font table (`w:altName`, ECMA-376 Part 1, 17.8.3.1). Faces with the missing
+font's own widths come first, then the alternate and faces with its widths, then the approximations. A face reached
+through the alternate gets the alternate's line height and width.
 
 Code: `FONT_SUBSTITUTION_CONTRACT` in `npm/src/font-contract.ts`, `substituteAdjustment` in `npm/src/font-runtime.ts`.
 Tests: `npm-export/tests/font-directory.test.mjs` ("text in a substitute keeps…"), `npm-export/tests/fonts.test.mjs`.

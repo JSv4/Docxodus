@@ -172,9 +172,12 @@ local fonts are on:
 | Palatino Linotype, Bookman Old Style, Century Schoolbook | P052, URW Bookman, C059 (metric-compatible) | the generic family |
 | Book Antiqua | P052 | the generic family |
 
-A substitute keeps the declared font's line height where the two differ, so lines and pages stay
-where the document's own font would put them. A *scaled* substitute is also sized so that average
-English text is as wide as in the declared font; single lines can still break elsewhere.
+A substitute keeps the declared font's line height where the two differ. A *scaled* substitute is also
+sized so that average English text is as wide as in the declared font. Single lines can still break
+elsewhere, and a paragraph that gets a line more or less moves what follows it.
+
+An alternate that the document's font table names for a missing font (`w:altName`) is tried after the
+metric-compatible faces and before the other substitutes above.
 
 Install the packages and hand the exporter their directories:
 

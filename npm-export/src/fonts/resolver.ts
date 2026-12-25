@@ -232,13 +232,14 @@ interface Selection {
 
 function* familyCandidates(request: FontRequest): Generator<Omit<Selection, "face"> & { family: string }> {
   const primary = request.familyStack[0];
-  for (const [index, family] of request.familyStack.entries()) {
+  // The families the document names, and faces with their widths, come before any approximation of the first one.
+  for (const metricCompatible of [true, false]) for (const [index, family] of request.familyStack.entries()) {
     if (request.familyKinds[index] === "generic") continue;
-    yield { family, requestedFamily: primary, substituted: index !== 0, metricCompatible: index === 0 };
+    if (metricCompatible) yield { family, requestedFamily: primary, substituted: index !== 0, metricCompatible: index === 0 };
     for (const substitution of FONT_SUBSTITUTION_CONTRACT) {
-      if (fontFamilyKey(substitution.family) !== fontFamilyKey(family)) continue;
+      if (substitution.metricCompatible !== metricCompatible || fontFamilyKey(substitution.family) !== fontFamilyKey(family)) continue;
       yield { family: substitution.substitute, requestedFamily: primary,
-        substituted: true, metricCompatible: index === 0 && substitution.metricCompatible };
+        substituted: true, metricCompatible: index === 0 && metricCompatible };
     }
   }
 }
