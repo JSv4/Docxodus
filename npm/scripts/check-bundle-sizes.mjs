@@ -395,7 +395,8 @@ const budgetsKiB = {
   // exhausted (by 2 bytes); round it to the next 0.1 KiB.
   // Scroll offsets after re-pagination (#1863): see the editor budget.
   // Opening in page view (#1868, above).
-  'pagination.bundle.js': 57.4,
+  // Facing pages (above) bring the paginator to 58,792 bytes, just over the old gate; round it up by 0.1 KiB.
+  'pagination.bundle.js': 57.5,
   'session.bundle.js': 9,
   'docxodus.worker.js': 6,
   'worker-proxy.bundle.js': 4,

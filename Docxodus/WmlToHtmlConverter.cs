@@ -11396,6 +11396,7 @@ namespace Docxodus
         private class SectionAnnotation
         {
             public XElement? SectionElement;
+            public XElement? DocumentSettings;
         }
 
         /// <summary>
@@ -11530,7 +11531,9 @@ namespace Docxodus
             }
 
             var reverseDescendants = xd.Descendants().Reverse().ToList();
+            var documentSettings = SettingsRoot(wordDoc);
             var currentSection = InitializeSectionAnnotation(reverseDescendants);
+            currentSection.DocumentSettings = documentSettings;
 
             foreach (var d in reverseDescendants)
             {
@@ -11541,7 +11544,8 @@ namespace Docxodus
 
                     currentSection = new SectionAnnotation()
                     {
-                        SectionElement = d
+                        SectionElement = d,
+                        DocumentSettings = documentSettings
                     };
                 }
                 else
@@ -14340,8 +14344,8 @@ namespace Docxodus
             var extentEmu = (long?)anchor.Elements(WP.extent)
                 .Attributes(NoNamespace.cx).FirstOrDefault() ?? 0L;
 
-            var sectPr = anchor.Annotation<SectionAnnotation>()?.SectionElement;
-            var dims = PageDimensions.FromSectionProperties(sectPr);
+            var section = anchor.Annotation<SectionAnnotation>();
+            var dims = PageDimensions.FromSectionProperties(section?.SectionElement, section?.DocumentSettings);
             var referencePt = (string?)positionH?.Attribute(NoNamespace.relativeFrom) == "page"
                 ? dims.PageWidthPt
                 : dims.ContentWidthPt;
