@@ -291,9 +291,9 @@ const budgetsKiB = {
   // Measured 180.479/180.478/159.387 KiB for embed/IIFE/editor.
   // A citation kept in place beside a replaced selection (#1958) adds 53/64/65 gzip bytes over that: 180.530/180.540/
   // 159.448 KiB. Round these three up to the next 0.1 KiB.
-  // Placing floating tables and the text around them adds 1.17/1.17/1.23/1.07 KiB to embed/IIFE/editor/pagination:
-  // 186060/186067/164537/59849 gzip bytes. Round these four gates up to the next 0.1 KiB.
-  'embed.bundle.js': 181.8,
+  // Placing floating tables and the text around them adds 1.29/1.30/1.35/1.17 KiB to embed/IIFE/editor/pagination:
+  // 186183/186195/164656/59958 gzip bytes. Round these four gates up to the next 0.1 KiB.
+  'embed.bundle.js': 181.9,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -342,7 +342,7 @@ const budgetsKiB = {
   // Placeholder and authored spaces (#1940, above).
   // A citation kept in place beside a replaced selection (#1958, above).
   // Floating tables (above).
-  'embed.iife.js': 181.8,
+  'embed.iife.js': 181.9,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -396,7 +396,7 @@ const budgetsKiB = {
   // Scroll offsets after re-pagination (#1863): see the editor budget.
   // Opening in page view (#1868, above).
   // Floating tables (above).
-  'pagination.bundle.js': 58.5,
+  'pagination.bundle.js': 58.6,
   'session.bundle.js': 9,
   'docxodus.worker.js': 6,
   'worker-proxy.bundle.js': 4,

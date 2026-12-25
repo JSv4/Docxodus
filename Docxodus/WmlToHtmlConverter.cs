@@ -6983,8 +6983,11 @@ namespace Docxodus
                 ? (twips - 1m) / 20m : 0m;
             void Stamp(string axis, XName anchor, string anchorDefault, XName alignment, decimal offset)
             {
-                box.SetAttributeValue("data-docx-table-" + axis + "-anchor", (string?)position.Attribute(anchor) ?? anchorDefault);
-                if ((string?)position.Attribute(alignment) is { } align and not "inline"
+                // "In line with the surrounding text" is where the file has the table.
+                var inline = (string?)position.Attribute(alignment) == "inline";
+                box.SetAttributeValue("data-docx-table-" + axis + "-anchor", inline ? "text" : (string?)position.Attribute(anchor) ?? anchorDefault);
+                if (inline) return;
+                if ((string?)position.Attribute(alignment) is { } align
                     && (axis == "h" || (string?)position.Attribute(anchor) != "text"))
                     box.SetAttributeValue("data-docx-table-" + axis + "-align", align);
                 else if (offset != 0m)

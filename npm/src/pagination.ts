@@ -2480,12 +2480,14 @@ export class PaginationEngine {
     for (const box of Array.from(story.querySelectorAll<HTMLElement>(':scope > [data-docx-table-h-anchor]'))) {
       const { docxTableHAnchor: anchor, docxTableHAlign: align, docxTableHOffset: offset } = box.dataset;
       let start = 0, size = '100%';
-      if (anchor !== 'text') {
+      // A column does not know where on the page it stands, so there a table keeps to its text.
+      const column = anchor !== 'text' && story.dataset.paginationColumns === 'true';
+      if (anchor !== 'text' && !column) {
         const frame = this.horizontalAnchorReference(anchor!, dims, 1, { staticLeft: 0, paragraphLeft: 0, paragraphWidth: 0 });
         start = frame.start - dims.marginLeft;
         size = `${frame.size}pt`;
       }
-      box.style.marginLeft = `${start + Number(offset ?? 0)}pt`;
+      box.style.marginLeft = `${start + Number(column ? 0 : offset ?? 0)}pt`;
       if (!align) continue;
       box.style.width = size;
       box.style.display = 'flex';
@@ -2880,6 +2882,7 @@ export class PaginationEngine {
       for (const child of slice) {
         container.appendChild(child.cloneNode(true));
       }
+      this.alignFloatingTables(container, dims);
       if (sequential) this.liftColumnSpaceBefore(container, dims);
       return container;
     };
@@ -7110,8 +7113,9 @@ export class PaginationEngine {
         }
         // Text that is in a table's place goes behind it: the page starts over with its tables first. Notes
         // and sections that share the page tie the text to where it is; there the table follows it.
-        const restart = currentContent.length > 0 && !pageHasNotes() && blocks[pageStart].sectionIndex === section
-          && tables.some(block => tableTops.get(block)!.top < flowTop - prevMarginBottomPt - 0.05);
+        const restart = currentContent.length > 0 && !pageHasNotes() && !currentPageHasFootnoteReference && blocks[pageStart].sectionIndex === section
+          && tables.some(block => tableTops.get(block)!.top < flowTop - prevMarginBottomPt - 0.05
+            + (block.element.dataset.docxTableVAnchor === 'text' ? 0 : Number(block.element.dataset.docxTableAbove ?? 0)));
         let start = index;
         if (restart) {
           start = pageStart;
@@ -7131,9 +7135,11 @@ export class PaginationEngine {
       const element = table.element.cloneNode(true) as HTMLElement;
       delete element.dataset.docxTableVAnchor;
       const { bodyTop, bodyHeight } = this.getPageBands(dimensionsFor(), pageSectionIndex, pageInSection(), displayedPageNumber(), pageNumber);
-      if (place.page === pageNumber && (place.top + table.heightPt <= 0.05 || place.top >= bodyHeight - 0.05)
-        && bodyTop + place.top + table.heightPt <= dimensionsFor().pageHeight + 0.05) {
-        // Wholly in the page's top or bottom margin, a table takes no room from the text.
+      const inMargin = place.top + table.heightPt <= 0.05 || place.top >= bodyHeight - 0.05;
+      // Wholly in the page's top or bottom margin, a table takes no room from the text. One that cites a note stays
+      // in the text, where the note's room is counted.
+      if (place.page === pageNumber && inMargin && bodyTop + place.top + table.heightPt <= dimensionsFor().pageHeight + 0.05
+        && this.extractFootnoteRefs(table.element).length === 0) {
         element.style.position = 'absolute';
         element.style.top = `${place.top}pt`;
         element.style.width ||= '100%';
@@ -7143,7 +7149,7 @@ export class PaginationEngine {
         blocks.splice(index, 1);
         return index;
       }
-      const gap = place.page === pageNumber && place.top < bodyHeight ? place.top - flowTop : 0;
+      const gap = place.page === pageNumber && !inMargin ? place.top - flowTop : 0;
       const room = gap - Number(table.element.dataset.docxTableAbove ?? 0);
       if (next && room > 0 && !next.pageBreakBefore && next.element.dataset.paginationColumns !== 'true') {
         const [above, ...rest] = nextFits(room, true) ?? [];
@@ -8803,7 +8809,12 @@ export class PaginationEngine {
     // So does a floating table whose place is above the body band.
     if (contentArea.querySelector('[data-docx-table-in-margin]') || (!notesEl || notesEl.getBoundingClientRect().height === 0)
       && Array.from(contentArea.querySelectorAll(`[${OVERSIZED_BLOCK_ATTRIBUTE}]`))
-        .some(block => findOversizedExactRow(block))) contentArea.style.overflowY = "visible";
+        .some(block => findOversizedExactRow(block))) {
+      contentArea.style.overflowY = "visible";
+      // The notes stay clear of the text all the same, unless the table is in the bottom margin itself.
+      if (contentArea.style.height !== `${contentAreaHeight}pt` && !Array.from(contentArea.children).some(child =>
+        (child as HTMLElement).dataset.docxTableInMargin && (child as HTMLElement).offsetTop > 0)) contentArea.style.clipPath = 'inset(-9999px -9999px 0)';
+    }
 
     // Paint offsets must follow range fragmentation: positioned runs are deliberately excluded
     // from that structural algorithm, even though these offsets leave every line box unchanged.

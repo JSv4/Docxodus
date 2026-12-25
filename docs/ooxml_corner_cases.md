@@ -10545,12 +10545,13 @@ points from the paper's top, or left edges for the horizontal rows:
 
 Word was not measured for this table. LibreOffice is no guide for a table placed in the bottom margin: it hung on one
 such file and spread the rows of others over three pages. The export prints a table that lies wholly in the top or bottom
-margin there, and it takes no room from the text; two given the same place there overprint, which `w:tblOverlap` allows
-unless it says `never`. One that starts in the body splits at the body's end.
+margin there, and it takes no room from the text. One that cites a note stays in the text instead, where the note's room
+is counted. One that starts in the body splits at the body's end.
 
 **Not covered.** Text never stands beside a floating table, as it does in Word where at least an inch is free there; it
-goes on below. A table in a cell, in several columns, or before a note already on its page stays in the order of the file,
-as do the vertical place of a table in a header or footer, and all tables in continuous HTML and the page view.
+goes on below. `w:tblOverlap="never"` is not read: in the body tables never overlap, but two given the same place in a
+margin overprint. A table in a cell, in several columns, with `w:tblpYSpec="inline"`, or after a note cited on its page
+stays in the order of the file, as do the vertical place of a table in a header or footer, and all tables in continuous HTML and the page view.
 
 Code: `FloatingTablePosition` and `StampFloatingTablePosition` in `Docxodus/WmlToHtmlConverter.cs`,
 `alignFloatingTables` and `placeFloatingTable` in `npm/src/pagination.ts`. Tests: `FloatingTablePositionTests`,

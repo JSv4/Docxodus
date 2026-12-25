@@ -17,12 +17,12 @@ const table = (place: Place, rows = 2, name = 't') => `<div align="left" data-do
     .filter(key => place[key] !== undefined).map(key => `data-docx-table-${key.replace(/^([hv])(.)/, (_, axis, first) => `${axis}-${first.toLowerCase()}`)}="${place[key]}"`).join(' ')}>
   <table data-docx-fixed-width="true" style="${place.style ?? 'width:180pt'}">${Array.from({ length: rows }, (_, i) => `<tr><td>${name}${i + 1}</td></tr>`).join('')}</table></div>`;
 
-async function layout(page: import('@playwright/test').Page, body: string, fragmentParagraphs = true) {
+async function layout(page: import('@playwright/test').Page, body: string, fragmentParagraphs = true, attributes = '') {
   await page.setContent(`<!doctype html><style>#staging,#output{font:10pt/12pt 'Courier New'}p{margin:0}table{border-collapse:collapse}td{padding:0}</style>
     <div id="staging"><div id="pagination-footnote-registry" style="display:none"><div class="footnote-item" data-footnote-id="f1">
       <span class="footnote-number">1</span><div class="footnote-content"><p>note</p></div></div></div>
     <section data-section-index="0" data-page-width="228" data-page-height="240" data-content-width="180" data-content-height="192"
-      data-margin-top="24" data-margin-bottom="24" data-margin-left="24" data-margin-right="24">${body}</section></div><div id="output"></div>`);
+      data-margin-top="24" data-margin-bottom="24" data-margin-left="24" data-margin-right="24" ${attributes}>${body}</section></div><div id="output"></div>`);
   await page.addScriptTag({ path: bundle });
   return page.evaluate(fragment => {
     new (window as any).DocxodusPagination.PaginationEngine(document.getElementById('staging'), document.getElementById('output'),
@@ -74,11 +74,36 @@ for (const [name, body, expected] of [
     ['0:a1 1:b1 2:u1 3:b2 4:b3 5:b4 6:t1 7:t2 8:b5']],
   ['twice, the second above text and the first', p('a', 4) + table({ v: 'margin', vOffset: 72 }) + p('b') + table({ v: 'margin', vOffset: 12 }, 1, 'u') + p('c'),
     ['0:a1 1:u1 2:a2 3:a3 4:a4 5:b1 6:t1 7:t2 8:c1']],
+  ['on the page, whose distance above reaches the text before it', p('a') + table({ v: 'margin', vOffset: 18, above: 9 }) + p('b'), ['1.5:t1 2.5:t2 3.5:a1 4.5:b1']],
+  ['after a tall paragraph whose note waits for the next page',
+    '<p data-keep-lines="true" style="line-height:90pt">b1<br>b2<sup data-footnote-id="f1" style="line-height:0">1</sup></p>' + table({ v: 'margin', vOffset: 12 }) + p('c'), ['3.2:b1 10.7:b2 15:t1', '0:t2 1:c1']],
   ['beside a note, which ties the text to the page', p('a', 3) + '<p>b1<sup data-footnote-id="f1" style="line-height:0">1</sup></p>' + table({ v: 'margin', vOffset: 12 }) + p('c'),
     ['0:a1 1:a2 2:a3 3:b1 4:t1 5:t2 6:c1']],
 ] as Array<[string, string, string[]]>) test(`a floating table ${name}`, async ({ page }) => {
   expect(lines(await layout(page, body))).toEqual(expected);
 });
+
+const cite = '<sup data-footnote-id="f1" style="line-height:0">1</sup>';
+test('a table in the margin that cites a note stays in the text, and its note is printed', async ({ page }) => {
+  const box = table({ v: 'page', vAlign: 'bottom' }).replace('t2</td>', `t2${cite}</td>`);
+  expect(lines(await layout(page, p('a') + box + p('b')))).toEqual(['0:a1 1:t1 2:t2 3:b1']);
+  await expect(page.locator('#output .page-footnotes')).toContainText('note');
+});
+
+test('a note is kept clear of a body that a table in the margin opens', async ({ page }) => {
+  await layout(page, table({ v: 'page', vOffset: 0 }) + `<p>a1${cite}</p><p style="height:0"><span style="display:block;height:400px">tall</span></p>`);
+  expect(await page.evaluate(() => {
+    const note = document.querySelector('#output .page-footnotes')!.getBoundingClientRect(), tall = document.querySelector('#output .page-content span')!;
+    const hits = (y: number) => document.elementsFromPoint(note.left + 5, y).includes(tall);
+    return { beside: hits(note.top - 5), over: hits(note.top + 5), table: document.elementsFromPoint(note.left + 5, document.querySelector('#output td')!.getBoundingClientRect().top + 3).some(e => e.localName === 'td') };
+  })).toEqual({ beside: true, over: false, table: true });
+});
+
+for (const [place, x] of [[{ hOffset: 9 }, 33], [{ hAlign: 'right' }, 44], [{ h: 'page', hOffset: 90 }, 24]] as const)
+  test(`a table in a column keeps its side and its distance from the text (${JSON.stringify(place)})`, async ({ page }) => {
+    const pages = await layout(page, p('a') + table({ style: 'width:60pt', ...place }) + p('b'), true, 'data-cols="2" data-col-gap="20"');
+    expect(pages[0].find(line => line.text === 't1')!.x).toBe(x);
+  });
 
 test('the page view keeps the order of the document', async ({ page }) => {
   expect(lines(await layout(page, p('a') + table({ v: 'page', vOffset: 96 }) + p('b'), false))).toEqual(['0:a1 1:t1 2:t2 3:b1']);

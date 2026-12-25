@@ -51,6 +51,7 @@ public class FloatingTablePositionTests
     [InlineData("w:vertAnchor=\"text\" w:horzAnchor=\"margin\" w:tblpY=\"1\"", "h-anchor=margin v-anchor=text")]
     [InlineData("w:vertAnchor=\"page\" w:horzAnchor=\"page\" w:tblpXSpec=\"center\" w:tblpYSpec=\"bottom\" w:tblpX=\"99\"", "h-anchor=page h-align=center v-anchor=page v-align=bottom")]
     [InlineData("w:vertAnchor=\"text\" w:tblpYSpec=\"bottom\" w:tblpY=\"41\"", "h-anchor=text v-anchor=text v-offset=2")]
+    [InlineData("w:vertAnchor=\"page\" w:tblpYSpec=\"inline\" w:tblpY=\"41\"", "h-anchor=text v-anchor=text")]
     [InlineData("w:vertAnchor=\"text\" w:topFromText=\"120\" w:tblpY=\"-199\"", "h-anchor=text v-anchor=text v-offset=-10 above=6")]
     public void AFloatingTableStatesItsAnchorsAndOffsets(string attributes, string expected) =>
         Assert.Equal(expected, Place(Convert(Table($"<w:tblpPr {attributes}/>"))));
