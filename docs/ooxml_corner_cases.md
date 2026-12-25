@@ -9092,6 +9092,22 @@ line's ordinary spaces narrow, by the overflow the browser measures for it; HTML
 paints the paragraph. Public PDF regressions pin each placement with its left-aligned and mode-14
 controls.
 
+Word chooses these lines per paragraph, from the paragraph's own words and band. Nothing about the
+rest of the document, or about how a word is marked, takes a paragraph out of the rule. The same text
+and column, with a few more of the things a contract holds:
+
+| Justified paragraph, mode 15 | The rule's line 1 | LibreOffice 24.2 | Docxodus before | After |
+| --- | --- | --- | --- | --- |
+| A picture or shape anywhere in the document | `pier as` | `pier as` | `pier` | `pier as` |
+| Curly quotation marks, a dash or an ellipsis in it | `pier as` | `pier as` | `pier` | `pier as` |
+| A tracked change, a comment, a note reference, capitals or letter spacing in it | `pier as` | `pier as` | `pier` | `pier as` |
+| The number and its tab typed as text, 0.5in hanging indent | `northern` | `northern` | `our` | `northern` |
+| In a section of two columns, or in a footnote | as in the body | as in the body | not condensed | as in the body |
+
+A line can also end inside a word, after a hyphen or a dash. The pieces of such a word are separate
+words without a gap between them, so a break there costs what its line's gaps cost. The browser's own
+line breaker says where those places are: it breaks after a slash too, where Word does not.
+
 ## Line grids: at-least lines, running stories and tracked changes (#1551)
 
 Measured from Word 2024's own PDF export (`ExportAsFixedFormat`, the final view and the inline

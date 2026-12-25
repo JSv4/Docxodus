@@ -172,3 +172,92 @@ test('a condensed line keeps the Word baseline of its uniform runs under an enla
   expect(result[0].tops).toEqual(result[1].tops);
   expect(result[0].tops[0]).not.toBe('auto');
 });
+
+/** The words of each line of `#target`, in a document that also holds `rest`. */
+async function justifiedRows(page: import('@playwright/test').Page, content: string, rest = '', align = 'justify'): Promise<string[]> {
+  await page.setContent(`<style>p{font:12pt/normal 'Liberation Serif';margin:0;--docx-auto-line-spacing:1}
+    span{white-space:pre-wrap}</style><main data-docx-compatibility-mode="15" style="width:468pt">
+    ${rest}<p id="target" style="text-align:${align}">${content}</p></main>`);
+  await page.addScriptTag({ content: metrics });
+  await page.addScriptTag({ content: wordTextScript });
+  return page.evaluate(async () => {
+    await document.fonts.ready;
+    const api = window as any, root = document.querySelector('main')!, target = document.getElementById('target')!;
+    const text = target.textContent;
+    api.applyUnroundedNormalLineHeights(root);
+    api.prepareWordText(root);
+    if (target.textContent !== text) throw new Error('the text changed');
+    const lines: string[] = [];
+    let last: DOMRect | undefined;
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let node = walker.nextNode(); node; node = walker.nextNode())
+      for (let index = 0; index < node.textContent!.length; index++) {
+        range.setStart(node, index); range.setEnd(node, index + 1);
+        const box = range.getBoundingClientRect();
+        if (node.textContent![index] !== ' ') {
+          if (!last || box.left < last.left) lines.push('');
+          last = box;
+        }
+        lines[lines.length - 1] += node.textContent![index];
+      }
+    return lines.map(line => line.trimEnd());
+  });
+}
+
+const span = (text: string, style = '') => `<span${style && ` style="${style}"`}>${text}</span>`;
+const at = justified.indexOf('gulls'), second = justified.slice(at + 5);
+for (const [name, word] of Object.entries({
+  'a tracked insertion': `<ins data-revision-id="1">${span('gulls')}</ins>`,
+  'a commented word': span(span('gulls'), 'background-color:#fff3cd').replace('<span', '<span data-comment-id="0"'),
+  'a comment mark with a margin': `${span('gulls')}<a href="#comment-1" style="margin-left:2px">[1]</a>`,
+  'a note reference': `${span('gulls')}<sup style="font-size:65%;line-height:0"><a href="#note">1</a></sup>`,
+  'small capitals': span('gulls', 'font-variant-caps:small-caps'),
+  'capitals': span('gulls', 'text-transform:uppercase'),
+  'curly quotation marks': span('\u201cgulls\u201d', 'font-weight:bold'),
+})) for (const align of ['justify', 'left']) {
+  test(`${name} on line 2 leaves line 1 of ${align === 'left' ? 'left-aligned' : 'justified'} text as it was`, async ({ page }) => {
+    const rows = await justifiedRows(page, span(justified.slice(0, at)) + word + span(second), '', align);
+    expect(rows[0]).toMatch(align === 'justify' ? /pier as$/ : /pier$/);
+    expect(rows).toHaveLength(2);
+  });
+}
+
+test('the margins of an inline element count as part of its line', async ({ page }) => {
+  const word = justified.indexOf('harbor');
+  const marked = (style: string) => span(justified.slice(0, word)) + span('harbor', style) + span(justified.slice(word + 6));
+  for (const style of ['margin-left:1px', 'padding-right:1px'])
+    expect((await justifiedRows(page, marked(style)))[0]).toMatch(/pier as$/);
+  for (const style of ['margin-left:6px', 'border-right:6px solid', 'padding:0 3px'])
+    expect((await justifiedRows(page, marked(style)))[0]).toMatch(/pier$/); // Condensing now costs more than expanding.
+});
+
+for (const [name, runs] of Object.entries({
+  'one run': (text: string) => span(text),
+  'several runs': (text: string) => span(text.slice(0, 20)) + span(text.slice(20, 25), 'font-style:italic') + span(text.slice(25)),
+})) {
+  test(`a line of ${name} is condensed up to a hyphen, and not through a no-break hyphen`, async ({ page }) => {
+    const hyphened = (hyphen: string) => justified.replace('pier as', `pier a${hyphen}glow as`);
+    const rows = await justifiedRows(page, runs(hyphened('-')));
+    expect(rows[0]).toMatch(/pier a-$/);
+    expect(rows[1]).toMatch(/^glow as the gulls/);
+    expect((await justifiedRows(page, runs(hyphened('\u2011'))))[0]).toMatch(/pier$/);
+    // At natural spacing the part before the hyphen does not fit.
+    expect((await justifiedRows(page, runs(hyphened('-')), '', 'left'))[0]).toMatch(/pier$/);
+  });
+}
+
+test('a picture beside a paragraph keeps its lines, and one elsewhere does not matter', async ({ page }) => {
+  const mixed = span(justified.slice(0, 13)) + span('the', 'font-weight:bold') + span(justified.slice(16));
+  const picture = (style: string) => `<div style="${style}"><img alt="" width="60" height="10"></div>`;
+  for (const content of [mixed, span(justified)]) {
+    expect((await justifiedRows(page, content, picture('')))[0]).toMatch(/pier as$/);
+    const beside = await justifiedRows(page, content, picture('float:right;height:60px'));
+    expect(beside[0]).toMatch(/our$/);
+    expect(await page.locator('[data-docx-condensed-line], [data-docx-word-line]').count()).toBe(0);
+  }
+});
+
+test('hidden justified text is left alone', async ({ page }) => {
+  const hidden = `<div style="display:none"><p style="text-align:justify">${span('Hidden ') + span(justified, 'font-weight:bold')}</p></div>`;
+  expect((await justifiedRows(page, span(justified.slice(0, 13)) + span(justified.slice(13)), hidden))[0]).toMatch(/pier as$/);
+});

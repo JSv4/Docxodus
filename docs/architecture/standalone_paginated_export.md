@@ -1679,12 +1679,14 @@ Hard breaks, tabs, bidi, pictures and columns retain their existing layout; mixe
 HTML-painted line choices described below. Eligibility
 is paragraph-local: neighboring rich text, tables, lists, links or different line-spacing rules
 do not change an otherwise eligible paragraph's fitting, kerning or paint policy. Exact paragraphs
-retain HTML paint; automatic paragraphs retain the vector painter. Notes, comments, textboxes
-and frames remain excluded, and table/list contents keep HTML paint, while ordinary running-story paragraphs still
+retain HTML paint; automatic paragraphs retain the vector painter. Comments, textboxes
+and frames remain excluded, and table/list/note contents keep HTML paint, while ordinary running-story paragraphs still
 qualify. The vector keeps the positioned paint phase of baseline-adjusted HTML runs, preserving
 PDF text order around tables and other unprepared content. Graphics, wrapping frames and unsupported
-picture flow retain the document-level guard
-because they can change the available line intervals of neighboring paragraphs.
+picture flow anywhere in the document keep the vector painter off, because they can change the
+available line intervals of neighboring paragraphs. Justified paragraphs still get Word's line
+choices there: all their lines but the last fill the band, so a paragraph whose lines are narrower
+stands beside a float and is left alone.
 `TestFiles/ExactJustificationFlow/word-observations.json` pins the native legacy/modern boundary.
 
 Auto-spacing retains the resolved font height's precision through the spacing multiple. The
@@ -1708,10 +1710,20 @@ When Word condenses a line, that line's text segments are wrapped in
 `[data-docx-condensed-line]` spans whose negative `word-spacing` removes exactly the overflow the
 browser measures for the line unwrapped (plus 1/16 px); the browser still justifies it, so glyphs,
 run elements and source text are untouched. The change commits only if every resulting line
-matches Word's inventory, and is otherwise undone. Inline fields, comment anchors, tabs, pictures,
-breaks, character scaling, letter or word spacing, raised text, columns and graphics retain the
-existing flow; left-aligned text and compatibility modes below 15 without `w:wpJustification`
-never condense.
+matches Word's inventory, and is otherwise undone.
+
+Tracked changes, comment anchors, note references, raised text, letter spacing and capitals inside
+the paragraph only change the advance of their own words, and an inline element's margins, borders and
+padding count with the word they touch. Text before the last tab or inline box at
+the paragraph's start (a typed number, for example) only narrows the first line, unless it holds a
+space, which justification would stretch too. A word with a hyphen or a dash is split where the
+browser can break it, found by laying the paragraphs out once without any width. Paragraphs in
+several columns take the width of one column, and footnote paragraphs go through the same step on
+every measured and final copy of their note, so all copies have the same lines.
+
+Page and style-reference fields, tabs, pictures and breaks after the first word, character scaling,
+word spacing, right-to-left and East Asian text retain the existing flow; left-aligned text and
+compatibility modes below 15 without `w:wpJustification` never condense.
 
 The converter retains resolved `w:w` percentages as `--docx-character-scale`, including an explicit
 100% reset of inherited formatting. For plain automatically spaced body paragraphs, resolved fixed-width cells and running
