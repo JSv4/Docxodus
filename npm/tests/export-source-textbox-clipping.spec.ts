@@ -50,7 +50,7 @@ test('strict export rejects nonblank authored clipping with a source diagnostic'
 test('an implicit fixed box does not claim explicit no-autofit provenance', async ({ browser }) => {
   test.setTimeout(120_000);
   await expect(renderDocxArtifacts(sourceTextboxClipDocx('drawing', 'implicit'), {
-    browser, outputs: ['pdf'], reviewProfile: 'final', commentProfile: 'hidden',
+    browser, outputs: ['pdf'], reviewProfile: 'final', commentProfile: 'hidden', unsupportedContent: 'strict',
   })).rejects.toThrow(/has no measurable fragment/);
 });
 
@@ -78,7 +78,7 @@ test(`an implicit ${paragraphRelative ? 'paragraph-relative' : 'page-relative'} 
 for (const fit of ['overflow', 'ellipsis'] as const) test(`explicit ${fit} does not certify unsupported internal clipping`, async ({ browser }) => {
   test.setTimeout(120_000);
   await expect(renderDocxArtifacts(sourceTextboxClipDocx('drawing', fit), {
-    browser, outputs: ['pdf'], reviewProfile: 'final', commentProfile: 'hidden',
+    browser, outputs: ['pdf'], reviewProfile: 'final', commentProfile: 'hidden', unsupportedContent: 'strict',
   })).rejects.toThrow(/has no measurable fragment/);
 });
 

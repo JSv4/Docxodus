@@ -12,8 +12,10 @@ for (const placement of ['edge', 'onpage', 'outside'] as const) {
     test.setTimeout(120000);
     const bytes = textboxFitDocx(inherited ? 'implicit' : fit, placement, inherited ? fit : undefined);
     writeFileSync(testInfo.outputPath('birch-fit.docx'), bytes);
-    const render = renderDocxArtifacts(bytes, { browser, outputs: ['html', 'pdf'], reviewProfile: 'markup', commentProfile: 'hidden', timeoutMs: 120000 });
-    if ((placement !== 'onpage' && fit === 'shrink') || (placement === 'edge' && fit === 'auto')) {
+    const unplaced = (placement !== 'onpage' && fit === 'shrink') || (placement === 'edge' && fit === 'auto');
+    const render = renderDocxArtifacts(bytes, { browser, outputs: ['html', 'pdf'], reviewProfile: 'markup', commentProfile: 'hidden', timeoutMs: 120000,
+      unsupportedContent: unplaced ? 'strict' : 'warn' });
+    if (unplaced) {
       await expect(render).rejects.toThrow(/has no measurable fragment/);
       return;
     }

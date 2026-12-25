@@ -212,7 +212,7 @@ w:noBreakHyphen ──► "-" (text)
 
 **With `FabricateCssClasses = true` (default):**
 - Groups elements with identical styles
-- Generates CSS class names (e.g., `pt-000001`, or `pt-StyleName` if available)
+- Generates CSS class names (e.g., `pt-000001`, or `pt-` and the style id if there is one, with `_` for each character of the id that a CSS name cannot hold)
 - Adds `class` attribute to elements
 - Creates `<style>` block in `<head>`
 

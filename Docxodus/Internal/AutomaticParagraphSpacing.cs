@@ -77,7 +77,7 @@ internal sealed class AutomaticParagraphSpacing
             return !before && Story(paragraph)?.Name is { } story && (story == W.hdr || story == W.ftr) ? "280" : "0";
         if (neighbor.Name == W.tbl)
             return neighbor.Element(W.tblPr)?.Element(W.tblpPr) == null
-                && !neighbor.Descendants(W.trPr).Elements().Any(e => e.Name == W.ins || e.Name == W.del) ? "280" : "-";
+                && !neighbor.Descendants(W.trPr).Elements(W.del).Any() ? "280" : "-";
         if (!Facts(neighbor).Eligible) return "-";
         return Facts(paragraph).List is { } id && id == Facts(neighbor).List ? "0" : "280";
     }
@@ -143,12 +143,12 @@ internal sealed class AutomaticParagraphSpacing
         var item = paragraph.Annotation<ListItemRetriever.ListItemInfo>();
         var list = item is { IsListItem: true, IsZeroNumId: false } && item.NumId > 0 ? item : null;
         var levelProperties = list?.Lvl(ListItemRetriever.GetParagraphLevel(paragraph))?.Element(W.pPr);
-        // Borders and section breaks keep the automatic gap. Frames sit outside the text flow,
-        // and a tracked paragraph mark joins or splits paragraphs, so neither has one neighbor.
+        // Borders and section breaks keep the automatic gap, and so does an inserted paragraph mark: it ends its
+        // paragraph whether the insertion is shown or accepted. Frames sit outside the text flow, and a deleted
+        // mark joins two paragraphs once accepted, so neither has one neighbor.
         var mark = paragraph.Element(W.pPr)?.Element(W.rPr);
-        var revised = mark?.Elements().Any(e => e.Name == W.ins || e.Name == W.del
-            || e.Name == W.moveFrom || e.Name == W.moveTo) == true;
-        facts = (!revised && properties?.Element(W.framePr) == null && levelProperties?.Element(W.framePr) == null,
+        var deleted = mark?.Elements().Any(e => e.Name == W.del || e.Name == W.moveFrom) == true;
+        facts = (!deleted && properties?.Element(W.framePr) == null && levelProperties?.Element(W.framePr) == null,
             list?.NumId);
         _facts.Add(paragraph, facts);
         return facts;
