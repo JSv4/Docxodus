@@ -701,7 +701,7 @@ const EXACT_INK_ATTRIBUTE = "data-docx-exact-ink";
  * inline text whose paragraph fits its band and whose ink cannot enter a running story or leave
  * the paper. Block geometry and pagination budgets remain unchanged.
  */
-export function preserveExactLineInk(content: HTMLElement, topLimit: number, bottomLimit: number, paper: DOMRect): void {
+export function preserveExactLineInk(content: HTMLElement, topLimit: number, bottomLimit: number, paper: DOMRect, openTop = false): void {
   const view = content.ownerDocument.defaultView;
   if (!view) return;
   const band = content.getBoundingClientRect();
@@ -732,7 +732,7 @@ export function preserveExactLineInk(content: HTMLElement, topLimit: number, bot
     below = Math.max(below, bottom - band.bottom);
   }
   if (above > 0 || below > 0) {
-    const up = Math.ceil(above / scale * 64) / 64;
+    const up = openTop ? 9999 : Math.ceil(above / scale * 64) / 64;
     const down = Math.ceil(below / scale * 64) / 64;
     // overflow-clip-margin is ignored by Chromium when the other axis stays visible. A pixel
     // inset clips each vertical edge independently and keeps horizontal clipping at the paper.

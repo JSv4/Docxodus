@@ -1241,6 +1241,36 @@ public class IrBlockAlignerTests
     }
 
     [Fact]
+    public void Scoring_a_block_against_many_gives_the_score_of_each_pair()
+    {
+        // Few words, so that paragraphs share some, repeat some and differ in the case of others.
+        string[] words = { "the", "The", "of", "goods", "Goods", "price", "12", "2024", "party.", "(a)" };
+        var random = new Random(7);
+        string Paragraph() => string.Join(" ", Enumerable.Range(0, random.Next(0, 9)).Select(_ => words[random.Next(words.Length)]));
+        string Body() => string.Concat(Enumerable.Range(0, 60).Select(i => i % 10 == 9
+            ? $"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>{Paragraph()}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+            : $"<w:p><w:r><w:t>{Paragraph()}</w:t></w:r></w:p>")) + "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+        IrNodeList<IrBlock> left = FromXml(Body()).Body.Blocks, right = FromXml(Body()).Body.Blocks;
+        var similarity = new IrBlockSimilarity(Default);
+        var against = similarity.ScoresAgainst(right);
+
+        foreach (var block in left)
+        {
+            var scores = against.Of(block);
+            for (int j = 0; j < right.Count; j++)
+            {
+                Assert.Equal(similarity.Score(block, right[j]), scores[j]);
+                if (block is IrParagraph l && right[j] is IrParagraph r)
+                    Assert.Equal(ContentWords(l).Overlaps(ContentWords(r)), against.SharesContentWord(j));
+            }
+        }
+
+        static HashSet<string> ContentWords(IrParagraph paragraph) => new(IrDiffTokenizer.Tokenize(paragraph, Default)
+            .Where(t => t.Kind == IrDiffTokenKind.Word && t.Text.Any(char.IsLetter) && !IrBlockAligner.IsFunctionWordKey(t.MatchKey))
+            .Select(t => t.Text), StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Cross_gap_equal_scores_go_to_the_smallest_left_then_right_index()
     {
         // The deleted paragraph is one word away from BOTH inserted paragraphs, and both deleted paragraphs

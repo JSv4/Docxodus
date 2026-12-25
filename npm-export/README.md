@@ -121,6 +121,11 @@ name=integer`, repeatable `--font-directory`, `--font-license-attestations`, and
 `--environment-attestation`. Artifact bytes are never written to stdout. Existing destinations,
 input aliases, and duplicate destinations are rejected; the CLI never overwrites a file.
 
+A block that no page can hold, or that the layout shows no part of, does not stop the export. The
+report names it in a `page_content_clipped` or `source_content_unplaced` warning, the CLI prints
+the warning, and the output is incomplete there. `--unsupported-content strict` refuses such a
+document instead.
+
 ## Runtime boundaries
 
 - Repeatable `--font-directory` (API: `fontDirectories`) supplies verified fonts: each file is
@@ -145,17 +150,39 @@ cause chain to stderr, which is where a Chromium launch diagnostic becomes reada
 ## Reproducible font configuration
 
 Layout depends on fonts, so a reproducible render pins them. The supported configuration is the
-license-safe metric-substitute set the visual-parity gates run under (the shared contract in
-`docxodus`'s `font-contract` module; rationale in `npm/tests/visual-parity/README.md`):
+license-safe substitute set below (the shared contract in `docxodus`'s `font-contract` module). The
+visual-parity gates run under its first rows; `npm/tests/visual-parity/README.md` says why:
 
 | Declared family | Substitute | Debian package | Metric-compatible |
 |---|---|---|---|
 | Calibri | Carlito | fonts-crosextra-carlito | yes |
 | Calibri Light | Carlito | fonts-crosextra-carlito | no — documented approximation |
 | Cambria | Caladea | fonts-crosextra-caladea | yes |
-| Times New Roman | Liberation Serif | fonts-liberation2 | yes |
-| Arial | Liberation Sans | fonts-liberation2 | yes |
-| Courier New | Liberation Mono | fonts-liberation2 | yes |
+| Times New Roman, Times | Liberation Serif | fonts-liberation2 | yes |
+| Arial, Helvetica | Liberation Sans | fonts-liberation2 | yes |
+| Courier New, Courier | Liberation Mono | fonts-liberation2 | yes |
+| Aptos, Aptos Display, Aptos Narrow, Tahoma, Trebuchet MS | Liberation Sans, scaled | fonts-liberation2 | no |
+| Aptos Serif / Aptos Mono | Liberation Serif, scaled / Liberation Mono | fonts-liberation2 | no |
+
+These families have a closer free substitute, which is used when its directory is configured or
+local fonts are on:
+
+| Declared family | First choice | Otherwise |
+|---|---|---|
+| Arial Narrow | Liberation Sans Narrow (metric-compatible) | Liberation Sans, scaled |
+| Georgia | Gelasio (metric-compatible) | Caladea, scaled |
+| Segoe UI | Selawik (metric-compatible) | Carlito, scaled |
+| Century Gothic | URW Gothic | Carlito, scaled |
+| Verdana | DejaVu Sans | Liberation Sans, scaled |
+| Palatino Linotype, Bookman Old Style, Century Schoolbook | P052, URW Bookman, C059 (metric-compatible) | the generic family |
+| Book Antiqua | P052 | the generic family |
+
+A substitute keeps the declared font's line height where the two differ. A *scaled* substitute is also
+sized so that average English text is as wide as in the declared font. Single lines can still break
+elsewhere, and a paragraph that gets a line more or less moves what follows it.
+
+An alternate that the document's font table names for a missing font (`w:altName`) is tried after the
+metric-compatible faces and before the other substitutes above.
 
 Install the packages and hand the exporter their directories:
 

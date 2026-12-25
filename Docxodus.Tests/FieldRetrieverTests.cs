@@ -41,6 +41,31 @@ public class FieldRetrieverTests
     }
 
     [Fact]
+    public void InstrText_HoldsEachNestedCodeInItsPlace()
+    {
+        static string Mark(string type) => $"<w:r><w:fldChar w:fldCharType='{type}'/></w:r>";
+        static string Code(string text) => $"<w:r><w:instrText>{text}</w:instrText></w:r>";
+        using var stream = new MemoryStream();
+        using var document = WordprocessingDocument.Create(stream,
+            DocumentFormat.OpenXml.WordprocessingDocumentType.Document);
+        var main = document.AddMainDocumentPart();
+        // Ids go by the order fields begin in: 1 the IF, 2 its PAGE, 3 the empty field, 4 the comparison's right side
+        // with 5 inside it, and 6 a field in the IF's result. Nothing after a separator is code.
+        main.PutXDocument(XDocument.Parse("<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body><w:p>" +
+            Mark("begin") + Code("IF ") + Mark("begin") + Code("PAGE") + Mark("end") + Code(" = ") + Mark("begin") + Mark("end") +
+            Code("1") + Mark("begin") + Code("= 1 + ") + Mark("begin") + Code("SEQ a") + Mark("separate") + Code("stray") + Mark("end") + Mark("end") +
+            Code(" yes") + Mark("separate") + Mark("begin") + Code("DATE") + Mark("end") + "<w:r><w:t>shown</w:t></w:r>" + Mark("end") +
+            "</w:p></w:body></w:document>"));
+
+        FieldRetriever.AnnotateWithFieldInfo(main);
+
+        var root = main.GetXDocument().Root!;
+        Assert.Equal(
+            new[] { "{IF {PAGE} = {}1{= 1 + {SEQ a}} yes}", "{PAGE}", "{}", "{= 1 + {SEQ a}}", "{SEQ a}", "{DATE}", "" },
+            Enumerable.Range(1, 7).Select(id => FieldRetriever.InstrText(root, id)));
+    }
+
+    [Fact]
     public void IsFieldResultTracksTocAcrossParagraphsWithoutLeakingPastEnd()
     {
         using var stream = new MemoryStream();

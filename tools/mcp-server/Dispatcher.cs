@@ -1010,6 +1010,8 @@ internal static partial class Dispatcher
         var settings = DocxDiffOps.FrontDoorSettings(revisedPath is null ? null : OptStr(args, "author"), caseInsensitive: false);
         if (OptInt(args, "minimumAnchorWordCount") is { } minimum)
             settings.MinimumAnchorWordCount = minimum;
+        if (OptStr(args, "untrackedFormattingSource") is "revised")
+            settings.UntrackedFormattingSource = DocxDiffFormattingSource.Revised;
         if (hasMany && OptStr(args, "mode") is "fan_out")
             return CompareFanOut(store, args, baseline, revisedPaths, settings);
 

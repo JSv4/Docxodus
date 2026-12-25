@@ -31,6 +31,7 @@ import {
 } from "./markup-balloons.js";
 import { BalloonAppendix } from "./balloon-appendix.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
+import { drawPageBorders } from "./page-borders.js";
 import { resolveDocumentTabs, resolveTabStops, tabbedParagraph, tabbedParagraphs, unresolvedTabs } from "./tab-stops.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
@@ -997,6 +998,7 @@ export class PaginationEngine {
   private footnoteRegistry: FootnoteRegistry;
   private footnoteSeparator: HTMLElement | null = null;
   private footnoteContinuationSeparator: HTMLElement | null = null;
+  private readonly borderedSections = new Map<number, HTMLElement>();
   private commentMarginRegistry: Map<string, HTMLElement>;
   private commentReturnLinks: Array<{
     href: string;
@@ -1010,6 +1012,9 @@ export class PaginationEngine {
   /** Per-section `w:pgNumType` (start / format), read off the section wrappers. */
   private pageNumbering: Map<number, SectionPageNumbering> = new Map();
   private bodySectionDimensions = new Map<number, PageDimensions>();
+  private mirrorMargins = false;
+  /** The section's own dimensions, for each page whose side margins traded places. */
+  private readonly mirroredPages = new WeakMap<PageDimensions, PageDimensions>();
   private lastPages: PageInfo[] = [];
   private expectedPageMapAnchorIds: Set<string> = new Set();
   private sourceClipBoxes = new WeakSet<HTMLElement>();
@@ -1018,6 +1023,7 @@ export class PaginationEngine {
   private initiallyClippedText = new Map<string, { boxId: string; text: string; placement?: number[]; host?: { id: string; bounds: number[] } }>();
   private sourceTextPlacement = new Map<string, { identity: string; bounds: number[] }>();
   private lastClippedTextAnchors: string[] = [];
+  private lastUnplacedAnchors: string[] = [];
   private lastClippedTableContentAnchors: string[] = [];
   private linkedTextBoxOverflowAnchors: string[] = [];
   private state: "ready" | "running" | "complete" | "failed" = "ready";
@@ -1283,6 +1289,7 @@ export class PaginationEngine {
     this.footnoteLayoutLikeWord8 =
       this.stagingElement.dataset.footnoteLayoutLikeWord8 === "true";
     this.compatibilityMode = Number(this.stagingElement.dataset.docxCompatibilityMode);
+    this.mirrorMargins = this.stagingElement.dataset.docxMirrorMargins === "true";
 
     // Find all section containers
     const sections = this.stagingElement.querySelectorAll<HTMLElement>(
@@ -1304,6 +1311,7 @@ export class PaginationEngine {
     const referencedCommentIds = new Set<string>();
     for (const section of sectionsToProcess) {
       this.checkpoint();
+      if (section.dataset.pageBorders) this.borderedSections.set(Number(section.dataset.sectionIndex), section);
       this.prepareSourceTextBoxSizes(section, parseSectionDimensions(section));
       this.collectExpectedSourceAnchors(section, this.expectedPageMapAnchorIds, true);
       for (const reference of Array.from(section.querySelectorAll<HTMLElement>("[data-footnote-id]"))) {
@@ -1620,11 +1628,10 @@ export class PaginationEngine {
       this.checkpoint();
       const body = page.element.querySelector<HTMLElement>(`.${this.cssPrefix}content`)!;
       const onPage: RunningStyleContext = new Map();
-      const ids = new Set<string>();
-      for (const element of Array.from(body.querySelectorAll<HTMLElement>('[data-styleref-source]'))) {
-        const id = element.dataset.stylerefSource!;
-        if (ids.has(id)) continue;
-        ids.add(id);
+      // Tables in the margins are in a layer of their own. The ids follow the document's order.
+      const ids = new Set(Array.from(page.element.querySelectorAll<HTMLElement>(`.${this.cssPrefix}content [data-styleref-source]`),
+        element => element.dataset.stylerefSource!).sort((a, b) => Number(a) - Number(b)));
+      for (const id of ids) {
         const source = this.runningStyleSources[Number(id)];
         if (!source) continue;
         const match = onPage.get(source.style);
@@ -1658,7 +1665,7 @@ export class PaginationEngine {
     if (this.runningStyleSources.length === 0
       && ![headerSource, footerSource].some(source => source?.querySelector('[data-docx-frame-exclusion]'))) return undefined;
     const pageKey = this.runningStylePageKey(sectionIndex, pageInSection, displayed);
-    const key = `${pageKey}:${dims.contentWidth}:${physical}`;
+    const key = `${pageKey}:${dims.contentWidth}:${dims.marginLeft}:${physical}`;
     const cached = this.preparedRunningStories.get(key);
     if (cached) return cached;
     const context = this.runningStyleContexts.get(pageKey) ?? this.runningStyleDefaults;
@@ -1728,8 +1735,9 @@ export class PaginationEngine {
   private appendBlankPage(appended: PageInfo[]): PageInfo {
     const last = this.lastPages[this.lastPages.length - 1];
     const number = (key: string, fallback: number) => Number.parseInt(last.element.dataset[key] ?? "", 10) || fallback;
-    const page = this.createPage(last.dimensions, last.pageNumber + 1, last.sectionIndex,
-      number("displayedPageNumber", last.pageNumber) + 1, [], number("pageInSection", 1) + 1, [], 0, null, undefined, true);
+    const displayed = number("displayedPageNumber", last.pageNumber) + 1;
+    const page = this.createPage(this.facing(last.dimensions, displayed), last.pageNumber + 1, last.sectionIndex,
+      displayed, [], number("pageInSection", 1) + 1, [], 0, null, undefined, true);
     page.element.dataset.balloonAppendix = "true";
     this.lastPages.push(page);
     appended.push(page);
@@ -1751,10 +1759,13 @@ export class PaginationEngine {
   /**
    * Materialize the last completed browser layout as portable page-relative point geometry.
    * The caller supplies both invalidation tokens; this engine never guesses a document version
-   * or renderer fingerprint.
+   * or renderer fingerprint. A source block the layout gave no position is an error, unless
+   * `allowUnplaced` is set: then {@link getUnplacedAnchors} names it and the caller must report it.
    */
-  materializePageMap(documentVersion: number, rendererFingerprint: string): PageMap {
+  materializePageMap(documentVersion: number, rendererFingerprint: string,
+    { allowUnplaced = false }: { allowUnplaced?: boolean } = {}): PageMap {
     this.lastClippedTableContentAnchors = [];
+    this.lastUnplacedAnchors = [];
     if (!Number.isSafeInteger(documentVersion) || documentVersion < 0) {
       throw new Error("documentVersion must be a non-negative safe integer");
     }
@@ -1820,7 +1831,10 @@ export class PaginationEngine {
           // A source-sized zero-font blank line has no painted substrate. A visible run or a
           // line with authored height still has geometry and must remain in the map.
           const collapsedBlankLine = rect.height === 0 && style.fontSize === "0px" && rendersOnlyItsLine(element);
-          if (collapsedBlankLine || clippedAwayByExactRow(element, rect) || blankLineClippedByTextBox(this.view, element, rect, sourceFrame.paper))
+          // A row whose every column continues a merge from above holds nothing and takes no height.
+          const continuedRow = rect.height === 0 && element instanceof this.view.HTMLTableRowElement
+            && Array.from(element.cells).every(cell => !cell.hasChildNodes());
+          if (collapsedBlankLine || continuedRow || clippedAwayByExactRow(element, rect) || blankLineClippedByTextBox(this.view, element, rect, sourceFrame.paper))
             unpaintedAnchorIds.add(anchorId);
           else if (this.isInitiallyClippedText(element, sourceFrame, page.element, partialTextBoxInk)
             || hiddenPastLinkedStoryEnd(element, rect) || this.hiddenByPaper(element, rect, sourceFrame)) {
@@ -1862,11 +1876,12 @@ export class PaginationEngine {
       this.collectClippedTableContent(sourceFrame.element, sourceFrame.paper, clippedTableTextAnchorIds);
     }
 
-    const missingAnchor = Array.from(requiredAnchorIds)
-      .find((id) => !measuredAnchorIds.has(id) && !unpaintedAnchorIds.has(id));
-    if (missingAnchor) {
-      throw new Error(`source anchor ${missingAnchor} has no measurable fragment in the paginated layout`);
+    const unplaced = Array.from(requiredAnchorIds)
+      .filter((id) => !measuredAnchorIds.has(id) && !unpaintedAnchorIds.has(id));
+    if (unplaced.length > 0 && !(allowUnplaced && fragments.length > 0)) {
+      throw new Error(`source anchor ${unplaced[0]} has no measurable fragment in the paginated layout`);
     }
+    this.lastUnplacedAnchors = unplaced;
     this.lastClippedTextAnchors = Array.from(clippedTextAnchorIds).filter(id => !measuredAnchorIds.has(id));
     this.lastClippedTableContentAnchors = Array.from(clippedTableTextAnchorIds);
 
@@ -1962,6 +1977,11 @@ export class PaginationEngine {
   /** Source paragraphs intentionally unpainted by their authored box or placement, after final mapping. */
   getSourceClippedTextAnchors(): readonly string[] {
     return [...this.lastClippedTextAnchors];
+  }
+
+  /** Source blocks the last PageMap, made with `allowUnplaced`, could not find on any page. */
+  getUnplacedAnchors(): readonly string[] {
+    return [...this.lastUnplacedAnchors];
   }
 
   /** Source text or visuals cut by the paper edge in an authored fixed-width table. */
@@ -2410,6 +2430,7 @@ export class PaginationEngine {
     pictureBodyHeight = this.smallestEffectiveContentHeight(dims, sectionIndex),
   ): MeasuredBlock[] {
     const blocks: MeasuredBlock[] = [];
+    this.alignFloatingTables(section, dims, this.fragmentParagraphs);
     if (this.fragmentParagraphs) {
       this.fitOverwideTables(section, dims);
       this.fitOversizedPictures(section, dims, sectionIndex, pictureBodyHeight);
@@ -2481,6 +2502,33 @@ export class PaginationEngine {
     }
 
     return blocks;
+  }
+
+  /**
+   * Give each floating table its stated horizontal place. The box spans the frame it is aligned in, so that
+   * a table wider than that frame reaches over both edges. {@link flowToPages} places it vertically in the body
+   * of a page; anywhere else it stays in the order of the text, below its distance from the text above.
+   */
+  private alignFloatingTables(story: HTMLElement, dims: PageDimensions, placed = false): void {
+    for (const box of Array.from(story.querySelectorAll<HTMLElement>(':scope > [data-docx-table-h-anchor]'))) {
+      const { docxTableHAnchor: anchor, docxTableHAlign: align, docxTableHOffset: offset } = box.dataset;
+      let start = 0, size = '100%';
+      // A column does not know where on the page it stands, so there a table keeps to its text.
+      const column = anchor !== 'text' && story.dataset.paginationColumns === 'true';
+      if (anchor !== 'text' && !column) {
+        const frame = this.horizontalAnchorReference(anchor!, dims, 1, { staticLeft: 0, paragraphLeft: 0, paragraphWidth: 0 });
+        start = frame.start - dims.marginLeft;
+        size = `${frame.size}pt`;
+      }
+      box.style.marginLeft = `${start + Number(column ? 0 : offset ?? 0)}pt`;
+      if (!placed) box.style.marginTop = `${box.dataset.docxTableAbove ?? 0}pt`;
+      if (!align) continue;
+      box.style.width = size;
+      box.style.display = 'flex';
+      box.style.justifyContent = align === 'center' ? 'center' : align === 'right' || align === 'outside' ? 'right' : 'left';
+      const table = box.lastElementChild as HTMLElement;
+      if (table.dataset.docxFixedWidth === 'true') table.style.flexShrink = '0';
+    }
   }
 
   /** Only converter comment shells may be split recursively; retain custom HTML intact. */
@@ -2870,6 +2918,7 @@ export class PaginationEngine {
       for (const child of slice) {
         container.appendChild(child.cloneNode(true));
       }
+      this.alignFloatingTables(container, dims);
       if (sequential) this.liftColumnSpaceBefore(container, dims);
       return container;
     };
@@ -3316,7 +3365,20 @@ export class PaginationEngine {
   private horizontalSectionDimensions(element: HTMLElement, page: PageDimensions): PageDimensions {
     const section = element.closest<HTMLElement>('[data-pagination-section]')?.dataset.paginationSection;
     const dims = section === undefined ? undefined : this.bodySectionDimensions.get(Number(section));
-    return dims ?? page;
+    return dims ? this.mirroredPages.has(page) ? this.mirrored(dims) : dims : page;
+  }
+
+  /** The margins of an even page when pages face each other: the inside and outside trade places. */
+  private mirrored(dims: PageDimensions): PageDimensions {
+    const page = { ...dims, marginLeft: dims.marginRight, marginRight: dims.marginLeft };
+    this.mirroredPages.set(page, dims);
+    return page;
+  }
+
+  /** The dimensions of a page with this printed number, from its section's or from those of another page of it. */
+  private facing(dims: PageDimensions, displayed: number): PageDimensions {
+    const own = this.mirroredPages.get(dims) ?? dims;
+    return this.mirrorMargins && displayed % 2 === 0 ? this.mirrored(own) : own;
   }
 
   /** Use the same ordinary block containers for physical pages and fragment measurement prefixes. */
@@ -3532,11 +3594,6 @@ export class PaginationEngine {
     }
 
     if (this.fragmentParagraphs) {
-      const recovered = this.recoverOversizedMergedGroups(wrapper, table, body, rows,
-        dims, sectionIndex, maximumFragmentHeight);
-      if (recovered) return this.trySplitSimpleOversizedTable({ ...block, element: recovered },
-        dims, sectionIndex, repeatHeaderRows);
-
       // Body cells and note cells have the same block structure. Continue their paragraphs and
       // nested tables through the shared fragmenter before treating a whole cell as indivisible.
       // A carried table is detached, so restore its styled measurement context for the layout gate.
@@ -3548,6 +3605,9 @@ export class PaginationEngine {
         this.stagingElement.appendChild(host);
       }
       try {
+        const recovered = this.recoverOversizedMergedGroups(candidate, maximumFragmentHeight);
+        if (recovered) return this.trySplitSimpleOversizedTable({ ...block, element: recovered },
+          dims, sectionIndex, repeatHeaderRows);
         const split = this.splitTableContent(candidate, head =>
           this.measureElement(head, dims, block.sectionIndex).heightPt <= maximumFragmentHeight, false, true);
         if (split) {
@@ -3701,63 +3761,68 @@ export class PaginationEngine {
    * its occupied grid slots as rows: source content stays once at its starting row and empty
    * presentation cells carry the remaining span. The ordinary row/cell fragmenter then owns
    * continuation. Fitting merges, repeated-header groups and authored exact-height rows stay intact.
+   * `wrapper` is laid out, so groups are measured in place. This cuts the groups of the first table
+   * that has any, a table in a cell included; callers start over with the copy it returns.
    */
-  private recoverOversizedMergedGroups(
-    wrapper: HTMLElement,
-    table: HTMLTableElement,
-    body: HTMLTableSectionElement,
-    rows: HTMLTableRowElement[],
-    dims: PageDimensions,
-    sectionIndex: number,
-    maximumHeight: number,
-  ): HTMLElement | null {
-    let recovered: HTMLElement | null = null;
-    let start = 0;
-    for (const end of this.tableRowGroupEnds(rows)) {
-      this.checkpoint();
-      const group = rows.slice(start, end);
-      const first = start;
-      start = end;
-      if (group.length < 2 || group.some(row => row.dataset.docxHeaderRow === "true"
-        || row.dataset.docxRowHeightRule === "exact" || row.querySelector(EXACT_ROW_CELL))) continue;
-      const sample = this.createSimpleTableFragment(wrapper, table, body, group, true);
-      if (this.measureElement(sample, dims, sectionIndex).heightPt <= maximumHeight) continue;
-      recovered ??= wrapper.cloneNode(true) as HTMLElement;
-      const target = this.blockTable(recovered)!.tBodies[0];
-      let slots: Array<{ cell: HTMLTableCellElement; column: number; from: number; to: number }> = [];
-      for (let index = 0; index < group.length; index++) {
-        this.checkpoint();
-        const row = group[index];
-        let column = 0;
-        for (const cell of Array.from(row.cells)) {
-          let occupying;
-          while ((occupying = slots.find(slot => slot.from < index && slot.to > index
-            && column >= slot.column && column < slot.column + slot.cell.colSpan))) {
-            column = occupying.column + occupying.cell.colSpan;
-          }
-          slots.push({ cell, column, from: index,
-            to: cell.rowSpan === 0 ? group.length : Math.min(group.length, index + cell.rowSpan) });
-          column += cell.colSpan;
-        }
-        const clone = row.cloneNode(false) as HTMLTableRowElement;
-        for (const slot of slots.filter(slot => slot.from <= index && slot.to > index)
-          .sort((a, b) => a.column - b.column)) {
-          const cell = slot.cell.cloneNode(slot.from === index) as HTMLTableCellElement;
-          cell.removeAttribute("rowspan");
-          if (slot.from !== index) {
-            this.makePresentationCopyInert(cell, false);
-            cell.style.setProperty("border-top", "0", "important");
-          }
-          if (slot.to > index + 1) cell.style.setProperty("border-bottom", "0", "important");
-          clone.appendChild(cell);
-        }
-        target.rows[first + index].replaceWith(clone);
-        // Only spans still occupying the next row matter; ordinary/expired cells must not
-        // accumulate into a history scanned again for every row of a long merged group.
-        slots = slots.filter(slot => slot.to > index + 1);
-      }
+  private recoverOversizedMergedGroups(wrapper: HTMLElement, maximumHeight: number): HTMLElement | null {
+    const tables = Array.from(wrapper.querySelectorAll("table"));
+    for (const [index, table] of tables.entries()) {
+      const rows = Array.from(table.rows);
+      const starts = [0, ...this.tableRowGroupEnds(rows)];
+      const groups = starts.slice(1).map((end, at) => rows.slice(starts[at], end)).filter(group => this.canUnmergeRows(group)
+        && pxToPt(group.at(-1)!.getBoundingClientRect().bottom - group[0].getBoundingClientRect().top) > maximumHeight);
+      if (groups.length === 0) continue;
+      const recovered = wrapper.cloneNode(true) as HTMLElement;
+      const targets = Array.from(recovered.querySelectorAll("table")[index].rows);
+      for (const group of groups) this.unmergeRows(group).forEach((row, offset) =>
+        targets[rows.indexOf(group[0]) + offset].replaceWith(row));
+      return recovered;
     }
-    return recovered;
+    return null;
+  }
+
+  /** Whether a merged group may be cut: repeated-header groups and authored exact-height rows stay intact. */
+  private canUnmergeRows(group: HTMLTableRowElement[]): boolean {
+    return group.length > 1 && !group.some(row => row.dataset.docxHeaderRow === "true"
+      || row.dataset.docxRowHeightRule === "exact" || row.querySelector(EXACT_ROW_CELL));
+  }
+
+  /** Copies of a merged group's rows, each merged cell as its starting cell and empty cells below it. */
+  private unmergeRows(group: HTMLTableRowElement[]): HTMLTableRowElement[] {
+    const unmerged: HTMLTableRowElement[] = [];
+    let slots: Array<{ cell: HTMLTableCellElement; column: number; from: number; to: number }> = [];
+    for (let index = 0; index < group.length; index++) {
+      this.checkpoint();
+      const row = group[index];
+      let column = 0;
+      for (const cell of Array.from(row.cells)) {
+        let occupying;
+        while ((occupying = slots.find(slot => slot.from < index && slot.to > index
+          && column >= slot.column && column < slot.column + slot.cell.colSpan))) {
+          column = occupying.column + occupying.cell.colSpan;
+        }
+        slots.push({ cell, column, from: index,
+          to: cell.rowSpan === 0 ? group.length : Math.min(group.length, index + cell.rowSpan) });
+        column += cell.colSpan;
+      }
+      const clone = row.cloneNode(false) as HTMLTableRowElement;
+      for (const slot of slots.filter(slot => slot.from <= index && slot.to > index)
+        .sort((a, b) => a.column - b.column)) {
+        const cell = slot.cell.cloneNode(slot.from === index) as HTMLTableCellElement;
+        cell.removeAttribute("rowspan");
+        if (slot.from !== index) {
+          this.makePresentationCopyInert(cell, false);
+          cell.style.setProperty("border-top", "0", "important");
+        }
+        if (slot.to > index + 1) cell.style.setProperty("border-bottom", "0", "important");
+        clone.appendChild(cell);
+      }
+      unmerged.push(clone);
+      // Only spans still occupying the next row matter; ordinary/expired cells must not
+      // accumulate into a history scanned again for every row of a long merged group.
+      slots = slots.filter(slot => slot.to > index + 1);
+    }
+    return unmerged;
   }
 
   /**
@@ -4994,6 +5059,7 @@ export class PaginationEngine {
     relaxKeepLines = false,
     freshPage = false,
     aboveNotes = false,
+    anyLine = false,
   ): MeasuredBlock[] | null {
     if (availableHeightPt <= effectiveMarginTopPt) return null;
     if (block.element.localName === "div" || block.element.dataset.paginationCommentGroup === "true") {
@@ -5058,7 +5124,7 @@ export class PaginationEngine {
       };
       split = this.splitParagraphAtLargestFit(paragraph, fits, {
         lineStartsOnly: notesStart !== undefined,
-        preserveWidowLines: paragraph.dataset.widowControl !== "false"
+        preserveWidowLines: !anyLine && paragraph.dataset.widowControl !== "false"
           && this.hasVisibleText(paragraph.textContent ?? ""),
       });
       // Tall inline pictures can make two text lines impossible even on a fresh page.
@@ -5108,6 +5174,10 @@ export class PaginationEngine {
         return effectiveMarginTopPt + measured.heightPt <= availableHeightPt
           && notesStart(this.extractFootnoteRefs(head), measured.heightPt);
       };
+      const recovered = this.fragmentParagraphs
+        && this.recoverOversizedMergedGroups(candidate, this.smallestEffectiveContentHeight(dims, block.sectionIndex));
+      if (recovered) return this.tryFragmentTable({ ...block, element: recovered },
+        dims, availableHeightPt, effectiveMarginTopPt, notesStart);
       split = this.fragmentParagraphs
         ? this.splitTableContent(candidate, fits, false)
         : this.splitTableAtRows(candidate, fits, false);
@@ -5159,6 +5229,7 @@ export class PaginationEngine {
       const content = entry.cloneNode(true) as HTMLElement;
 
       const dims = sectionDimensions.get(sectionIndex) ?? defaultDimensions;
+      this.alignFloatingTables(content, dims);
 
       // Measure height during parsing (one-time cost, enables lazy loading)
       const measuredHeight = this.measureHeaderFooterHeight(content, dims);
@@ -5621,6 +5692,17 @@ export class PaginationEngine {
     const rows = Array.from(body.rows);
     const ends = this.tableRowGroupEnds(rows);
     const headers = rows.slice(0, this.leadingHeaderRowCount(rows, ends));
+    // No whole group fits this page. If the page is fresh, a merged group will not fit the next one
+    // either (repeated headers can leave less than its height), so its merged cells are cut between
+    // their rows. The copy stands beside the table while it is measured.
+    const group = rows.slice(headers.length, ends.find(end => end > headers.length));
+    if (freshBody && this.canUnmergeRows(group)) {
+      const copy = element.cloneNode(true) as HTMLElement;
+      const target = this.blockTable(copy)!.tBodies[0];
+      this.unmergeRows(group).forEach((row, index) => target.rows[headers.length + index].replaceWith(row));
+      element.after(copy);
+      try { return this.splitTableContent(copy, fits, forceFirst, true); } finally { copy.remove(); }
+    }
     const row = rows[headers.length];
     // Keep vertical merges and declared row heights intact. These need their own layout rules;
     // ordinary rows can partition each cell in the same measured band. A centered or bottom cell
@@ -6709,8 +6791,7 @@ export class PaginationEngine {
     const sectionStartPages = new Map<number, number>([[sectionIndex, startPageNumber]]);
     const pageInSection = (owner = pageSectionIndex, physicalPage = pageNumber) =>
       physicalPage - (sectionStartPages.get(owner) ?? physicalPage) + 1;
-    const dimensionsFor = (owner = pageSectionIndex) =>
-      sectionDimensions.get(owner) ?? dims;
+    const dimensionsFor = (owner = pageSectionIndex) => this.facing(sectionDimensions.get(owner) ?? dims, displayedPageNumber());
     // Float wrapping and shape clearance belong to the destination page. Keep these
     // measurements local: a fresh-page retry must not reuse the previous page's height,
     // and the source block identities are also the keep-chain retry guards.
@@ -7037,9 +7118,9 @@ export class PaginationEngine {
         : this.measureFootnotesHeight(currentFootnoteIds, nextDimensions.contentWidth);
     };
 
-    const pageHasPayload = () => currentContent.length > 0
-      || currentFootnoteIds.length > 0
+    const pageHasNotes = () => currentFootnoteIds.length > 0
       || (currentContinuation?.remainingElements.length ?? 0) > 0;
+    const pageHasPayload = () => currentContent.length > 0 || pageHasNotes();
     // Word keeps a continued note last on its page and its notes in citation order (issue #1179):
     // once a note on this page continues onto the next, or a note cited here has been deferred
     // to it, no later note starts on this page. Its notes start on the next page instead, below
@@ -7050,6 +7131,130 @@ export class PaginationEngine {
     // the same chain on every page beside a carried note.
     const retriedKeepChains = new Set<MeasuredBlock>();
     const releasedKeepPredecessors = new Set<MeasuredBlock>();
+    // Each floating table's place on its page, the table a placed one stands for, and the page's first block.
+    const tableTops = new Map<MeasuredBlock, { page: number; top: number }>();
+    const placedTables = new Map<MeasuredBlock, MeasuredBlock>();
+    let marginTables: MeasuredBlock[] = [];
+    let pageStart = 0;
+    const floats = (block?: MeasuredBlock) => block?.element.dataset.docxTableVAnchor !== undefined;
+    /**
+     * Prepare the flow for the floating table at `index`; the loop goes on from the index this returns. The
+     * table stays an ordinary block, which can split at the page's foot, and the text goes around it as Word's
+     * does: the text after the table comes first while it fits above the table's place, and text already
+     * placed below the table's top goes back behind it.
+     */
+    const placeFloatingTable = (index: number): number => {
+      if (blocks[index].pageBreakBefore) blocks[index] = { ...blocks[index], pageBreakBefore: false };
+      const table = blocks[index], section = table.sectionIndex;
+      // Tables in a row belong to the same paragraph, the one after them.
+      let owner = index + 1;
+      while (floats(blocks[owner]) && blocks[owner].sectionIndex === section && !blocks[owner].pageBreakBefore) owner++;
+      const next = blocks[owner]?.sectionIndex === section && !blocks[owner].isPageBreak && !floats(blocks[owner])
+        ? blocks[owner] : undefined;
+      const flowTop = effectiveContentHeight - remainingHeight;
+      /** What fits of the block after the tables, and its rest. No page ends in a gap above a table, so any line may. */
+      const nextFits = (available: number, anyLine: boolean) => {
+        const measured = measureOnPage([next!], dimensionsFor(), currentContent)[0];
+        const margin = this.effectiveBlockMarginTop(measured, prevMarginBottomPt, currentContent.length === 0, pageInSection());
+        if (margin + this.fitHeightPt(measured) <= available) return [next!];
+        return this.tryFragmentParagraph(measured, dimensionsFor(), available, margin, undefined,
+          pagePrefix(currentContent), anyLine, false, false, anyLine);
+      };
+      const place = tableTops.get(table);
+      if (!place) {
+        // The tables go to the page where their paragraph starts.
+        const breaks = next?.pageBreakBefore === true;
+        if (breaks) blocks[owner] = { ...next!, pageBreakBefore: false };
+        if (currentContent.length > 0 && next && (breaks || table.element.dataset.docxTableVAnchor !== 'text'
+          && !nextFits(remainingHeight - currentFootnoteHeight, false))) {
+          finishPage(section);
+          return index;
+        }
+        const page = pageInSection();
+        const { bodyTop } = this.getPageBands(dimensionsFor(), pageSectionIndex, page, displayedPageNumber(), pageNumber);
+        let tables = blocks.slice(index, owner);
+        for (const block of tables) {
+          const { docxTableVAnchor: anchor, docxTableVAlign: align, docxTableVOffset: offset } = block.element.dataset;
+          const frame = anchor === 'text' ? { start: bodyTop + flowTop, size: 0 }
+            : this.verticalAnchorReference(anchor!, dimensionsFor(), pageNumber,
+              { staticTop: 0, lineHeight: 0, paragraphTop: 0, paragraphHeight: 0 });
+          tableTops.set(block, { page: pageNumber, top: this.resolveAnchorAxis(frame, block.heightPt, align ?? null,
+            align ? undefined : Number(offset ?? 0), page) - bodyTop });
+        }
+        // Text that is in a table's place goes behind it: the page starts over with its tables first. Notes
+        // and sections that share the page tie the text to where it is; there the table follows it.
+        const restart = currentContent.length > 0 && !pageHasNotes() && !currentPageHasFootnoteReference && blocks[pageStart].sectionIndex === section
+          && tables.some(block => tableTops.get(block)!.top < flowTop - prevMarginBottomPt - 0.05
+            + (block.element.dataset.docxTableVAnchor === 'text' ? 0 : Number(block.element.dataset.docxTableAbove ?? 0)));
+        let start = index;
+        if (restart) {
+          start = pageStart;
+          const text = blocks.slice(start, index).filter(block => !placedTables.has(block));
+          tables = [...marginTables, ...blocks.slice(start, index).flatMap(block => placedTables.get(block) ?? []), ...tables];
+          marginTables = [];
+          if (text[0]?.pageBreakBefore) text[0] = { ...text[0], pageBreakBefore: false };
+          blocks.splice(owner, 0, ...text);
+          currentContent = [];
+          remainingHeight = effectiveContentHeight;
+          prevMarginBottomPt = prevDroppedLeadingPt = 0;
+        }
+        tables.sort((a, b) => tableTops.get(a)!.top - tableTops.get(b)!.top);
+        blocks.splice(start, owner - start, ...tables);
+        return start;
+      }
+      const element = table.element.cloneNode(true) as HTMLElement;
+      delete element.dataset.docxTableVAnchor;
+      const { bodyTop, bodyHeight } = this.getPageBands(dimensionsFor(), pageSectionIndex, pageInSection(), displayedPageNumber(), pageNumber);
+      const inMargin = place.top + table.heightPt <= 0.05 || place.top >= bodyHeight - 0.05;
+      // One that cites a note stays in the text, where the note's room is counted.
+      const onPaper = place.page === pageNumber && bodyTop + place.top + table.heightPt <= dimensionsFor().pageHeight + 0.05
+        && this.extractFootnoteRefs(table.element).length === 0;
+      const standInMargin = () => {
+        element.style.position = 'absolute';
+        element.style.top = `${place.top}pt`;
+        element.style.width ||= '100%';
+        element.dataset.docxTableInMargin = 'true';
+        currentContent.push(element);
+        marginTables.push(table);
+        blocks.splice(index, 1);
+        return index;
+      };
+      // Wholly in the page's top or bottom margin, a table takes no room from the text.
+      if (onPaper && inMargin) return standInMargin();
+      const gap = place.page === pageNumber && !inMargin ? place.top - flowTop : 0;
+      const room = gap - Number(table.element.dataset.docxTableAbove ?? 0);
+      if (next && room > 0 && !next.pageBreakBefore && next.element.dataset.paginationColumns !== 'true') {
+        const [above, ...rest] = nextFits(room, true) ?? [];
+        if (above) {
+          blocks.splice(owner, 1, ...rest);
+          blocks.splice(index, 0, above);
+          return index;
+        }
+      }
+      // A table from the text down into the bottom margin splits where the text ends. Aligned to the paper's foot, or
+      // with no row that ends above there, it stands at its place whole, and the page's text ends above it.
+      if (onPaper && !inMargin && place.top + table.heightPt > bodyHeight + 0.05 && !pageHasNotes() && !currentPageHasFootnoteReference
+        && (table.element.dataset.docxTableVAnchor === 'page' && table.element.dataset.docxTableVAlign === 'bottom'
+          || !this.tryFragmentTable(table, dimensionsFor(), bodyHeight - place.top, 0, () => true))) {
+        remainingHeight = Math.max(0, room);
+        return standInMargin();
+      }
+      blocks[index] = { ...table, element };
+      placedTables.set(blocks[index], table);
+      // Whole twips, rounded towards the top, so that a table placed at the page's foot still fits there.
+      const space = gap > 0 ? Math.max(0, Math.floor((gap - table.marginTopPt) * 20) / 20)
+        : currentContent.length > 0 ? Math.max(gap, -prevMarginBottomPt) : gap;
+      if (Math.abs(space) < 0.05) return index;
+      const spacer = this.document.createElement('div');
+      spacer.setAttribute('aria-hidden', 'true');
+      spacer.dataset.pageMapExclude = 'true';
+      spacer.style.cssText = `display:flow-root;height:${Math.max(0, space)}pt;margin-top:${Math.min(0, space)}pt`;
+      if (space < 0 && currentContent.length === 0) spacer.dataset.docxTableInMargin = 'true';
+      currentContent.push(spacer);
+      remainingHeight -= space;
+      prevMarginBottomPt = 0;
+      return index;
+    };
 
     for (let i = 0; i < blocks.length; i++) {
       this.checkpoint();
@@ -7075,6 +7280,7 @@ export class PaginationEngine {
       }
 
       prepareCurrentContinuation();
+      if (currentContent.length === 0) { pageStart = i; marginTables = []; }
 
       // A carried note that does not end on this page fills it: Word reference PDFs show such a
       // page holding the note alone, and body text, with any new citation, resumes on the page
@@ -7129,6 +7335,11 @@ export class PaginationEngine {
           }
         }
       }
+      if (this.fragmentParagraphs && floats(block)
+        && block.sectionIndex === pageSectionIndex && !(block.pageBreakBefore && currentContent.length > 0)) {
+        i = placeFloatingTable(i) - 1;
+        continue;
+      }
       const blockDimensions = dimensionsFor(block.sectionIndex);
       const noteWidth = dimensionsFor().contentWidth;
       block = measureOnPage([sourceBlock], dimensionsFor(), currentContent)[0];
@@ -7136,6 +7347,7 @@ export class PaginationEngine {
         && block.heightPt > effectiveContentHeight) {
         const fitted = this.fitBlockPicturesToPage(block, blockDimensions, effectiveContentHeight);
         if (fitted) {
+          if (placedTables.has(sourceBlock)) placedTables.set(fitted, placedTables.get(sourceBlock)!);
           blocks[i] = fitted;
           i--;
           continue;
@@ -8504,12 +8716,24 @@ export class PaginationEngine {
     contentArea.style.overflowY = "clip";
 
     // Add content
+    const inMargin = (element: HTMLElement) => element.style.position === 'absolute' && element.dataset.docxTableInMargin === 'true';
+    const marginTables = content.filter(inMargin);
     this.appendSectionContent(contentArea, [
       ...(!isSectionFiller ? this.headerFramePrefix(dims, sectionIndex, pageInSection, displayedPageNumber, pageNumber) : []),
-      ...content,
+      ...content.filter(element => !inMargin(element)),
     ], dims);
 
     pageBox.appendChild(contentArea);
+    // Tables in the page's margins have a layer of their own, which nothing clips.
+    let layer: HTMLElement | undefined;
+    if (marginTables.length > 0) {
+      layer = contentArea.cloneNode() as HTMLElement;
+      layer.dataset.docxTableInMargin = 'true';
+      layer.style.height = '0';
+      layer.style.overflowY = 'visible';
+      this.appendSectionContent(layer, marginTables, dims);
+      pageBox.appendChild(layer);
+    }
 
     // Add footnotes if any references appear on this page (or continuation from previous)
     const hasContinuation = continuation && continuation.remainingElements.length > 0;
@@ -8605,6 +8829,13 @@ export class PaginationEngine {
       pageBox.appendChild(footerDiv);
     }
 
+    // The page's borders lie on top of its text, and its margin comments on top of them.
+    const bordered = this.borderedSections.get(sectionIndex);
+    if (bordered && !isSectionFiller) {
+      drawPageBorders(pageBox, bordered, dims, bands, pageInSection, !!headerSource, !!footerSource);
+      pageBox.append(...Array.from(pageBox.querySelectorAll(`:scope > .${this.cssPrefix}comment-margin`)));
+    }
+
     // Add page number (will be hidden by CSS if document has footer)
     if (this.showPageNumbers && !isSectionFiller) {
       const pageNum = this.document.createElement("div");
@@ -8675,13 +8906,20 @@ export class PaginationEngine {
 
     // Word lets an oversized exact row paint through the bottom margin and even behind a
     // footer. The page box still clips at the paper edge; notes keep their disjoint body band.
-    if ((!notesEl || notesEl.getBoundingClientRect().height === 0)
+    // So does a floating table whose place is above the body band.
+    const tableAbove = contentArea.querySelector('[data-docx-table-in-margin]') !== null;
+    if (tableAbove || (!notesEl || notesEl.getBoundingClientRect().height === 0)
       && Array.from(contentArea.querySelectorAll(`[${OVERSIZED_BLOCK_ATTRIBUTE}]`))
-        .some(block => findOversizedExactRow(block))) contentArea.style.overflowY = "visible";
+        .some(block => findOversizedExactRow(block))) {
+      contentArea.style.overflowY = "visible";
+      // Only the top opens for the table; the notes stay clear of the text.
+      if (tableAbove) contentArea.style.clipPath = 'inset(-9999px -9999px 0)';
+    }
 
     // Paint offsets must follow range fragmentation: positioned runs are deliberately excluded
     // from that structural algorithm, even though these offsets leave every line box unchanged.
     alignExactLineBaselines(contentArea);
+    if (layer) alignExactLineBaselines(layer);
     // Note paragraphs keep their own exact spacing too (issue #1120); the band is bottom-anchored,
     // so only glyphs move within their unchanged line boxes.
     if (notesEl) alignExactLineBaselines(notesEl);
@@ -8691,7 +8929,7 @@ export class PaginationEngine {
     preserveExactLineInk(contentArea,
       Math.max(paper.top, header?.getBoundingClientRect().bottom ?? paper.top),
       Math.min(paper.bottom, footer?.getBoundingClientRect().top ?? paper.bottom,
-        notesEl?.getBoundingClientRect().top ?? paper.bottom), paper);
+        notesEl?.getBoundingClientRect().top ?? paper.bottom), paper, tableAbove);
 
     this.positionRaisedInlineTextBoxes(pageBox, contentArea, dims);
 
