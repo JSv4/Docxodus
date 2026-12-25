@@ -70,6 +70,67 @@ dotnet run --project tools/mcp-server
 The server speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (the MCP stdio transport).
 All diagnostic logging goes to stderr, never stdout.
 
+### In a container
+
+Without the .NET 10 SDK, build and run the server as a container from the repository root. Mount
+the folder the agent may use at `/documents`:
+
+```bash
+docker build -f tools/mcp-server/Dockerfile -t docxodus-mcp .
+```
+
+```bash
+docker run -i --rm --user "$(id -u):$(id -g)" -v "$PWD:/documents" docxodus-mcp
+```
+
+## With OpenContracts: precedent in, tracked changes out
+
+Docxodus is the Word layer of the [Open Source Legal](https://opensource.legal) stack. Its MCP
+server edits one document at a time.
+[OpenContracts](https://github.com/Open-Source-Legal/OpenContracts), the stack's document backend,
+has an [MCP server](https://github.com/Open-Source-Legal/OpenContracts/blob/main/docs/mcp/README.md)
+that searches and reads a whole repository of them. Connect both, and an agent can look up how a
+clause was settled before, then write that language into a draft as a change a lawyer accepts or
+rejects in Word.
+
+```json
+{
+  "mcpServers": {
+    "docxodus": {
+      "command": "dnx",
+      "args": ["Docxodus.McpServer", "--yes"],
+      "env": { "DOCXODUS_STORAGE_ROOT": "/absolute/path/to/drafts" }
+    },
+    "opencontracts": {
+      "command": "npx",
+      "args": ["mcp-remote", "https://your-opencontracts-host/mcp/"]
+    }
+  }
+}
+```
+
+A request such as "bring the liability clause in `supply-agreement.docx` in line with our signed
+agreements, and cite the one you used" then runs through both servers:
+
+| Step | Server | Tool |
+|---|---|---|
+| Find the clause in past agreements | OpenContracts | `search_corpus` |
+| Read it in context | OpenContracts | `get_document_text` |
+| Open the draft with changes tracked | Docxodus | `docxodus_open` with `trackedChanges: "render_inline"` and a `revisionAuthor` |
+| Find the clause in the draft | Docxodus | `docxodus_search` |
+| Replace the words that differ | Docxodus | `docxodus_edit`, action `replace_text_range` |
+| Say where the language came from | Docxodus | `docxodus_comment`, action `add` |
+| Save a copy for review | Docxodus | `docxodus_save` with a new `path` |
+
+The saved file holds ordinary Word tracked changes and a comment, under the author name you chose.
+The draft stays on your machine; OpenContracts sees only what the agent puts in its searches and
+the names of the documents it asks for. Its `/mcp/` address serves public collections, and `/mcp/me/` adds
+the private ones you can read once you sign in.
+
+The [Open Source Legal directory](https://opensource.legal/directory) lists the rest of the stack.
+[This recipe](https://opensource.legal/articles/give-an-agent-word-tracked-changes) builds a
+one-tool redline server in Python instead, for an agent that only needs to compare two files.
+
 ## Document storage and scoping
 
 Every document the server reads or writes goes through a scoped store. A session cannot name a
