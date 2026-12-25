@@ -7711,6 +7711,9 @@ namespace Docxodus
                     if ((string?)pgNumType?.Attribute(W.fmt) is { } pgFmt)
                         div.Add(new XAttribute("data-page-num-fmt", pgFmt));
 
+                    if (settings.RenderPagination == PaginationMode.Paginated)
+                        div.Add(PageBorderAttributes(wordDoc, sectAnnotation?.SectionElement!.Element(W.pgBorders)));
+
                     sectionIndex++;
                     return div;
                 })
@@ -8045,6 +8048,38 @@ namespace Docxodus
             if (IsOnOffPropertyEnabled(wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root?
                 .Element(W.compat)?.Element(W.wpJustification)))
                 yield return new XAttribute("data-docx-wordperfect-justification", "true");
+        }
+
+        /// <summary>
+        /// A section's page borders (<c>w:pgBorders</c>) for the paginated view, which draws them on each page:
+        /// <c>data-page-borders</c> says what they are measured from, on which pages and in which layer they
+        /// stand and whether they go around the header and footer, and <c>data-page-border-{side}</c> gives a
+        /// side's distance and line width in points, its CSS line style and its colour. Word's art borders have
+        /// no line to draw.
+        /// </summary>
+        private static IEnumerable<XAttribute> PageBorderAttributes(WordprocessingDocument wordDoc, XElement? borders)
+        {
+            var sides = borders?.Elements().Where(side => BorderStyleMap.ContainsKey((string?)side.Attribute(W.val) ?? "")).ToList();
+            if (sides == null || sides.Count == 0) yield break;
+            decimal Number(XElement side, XName name) =>
+                decimal.TryParse((string?)side.Attribute(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : 0m;
+            var compatibility = wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root;
+            yield return new XAttribute("data-page-borders", string.Join(" ", new[]
+            {
+                (string?)borders!.Attribute(W.offsetFrom) ?? "text",
+                (string?)borders.Attribute(W.display) ?? "allPages",
+                (string?)borders.Attribute(W.zOrder) ?? "front",
+                IsOnOffPropertyEnabled(compatibility?.Element(W.bordersDoNotSurroundHeader)) ? null : "header",
+                IsOnOffPropertyEnabled(compatibility?.Element(W.bordersDoNotSurroundFooter)) ? null : "footer",
+            }.Where(word => word != null)));
+            foreach (var side in sides)
+            {
+                var color = ResolveThemeColor(side, W.color, W.themeColor, W.themeTint, W.themeShade, GetThemeColorScheme(side));
+                yield return new XAttribute("data-page-border-" + side.Name.LocalName, string.Format(NumberFormatInfo.InvariantInfo,
+                    "{0:0.##} {1:0.###} {2} {3}", Number(side, W.space), Math.Min(96m, Math.Max(2m, Number(side, W.sz))) / 8m,
+                    BorderStyleMap[(string)side.Attribute(W.val)!].CssName,
+                    color is null or "auto" ? "black" : ConvertColor(color)));
+            }
         }
 
         private static int ReadCompatibilityMode(WordprocessingDocument wordDoc)
