@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Accepting or rejecting a comparison gives back the document compared in four cases where it did not:
+  - A text box that gained or lost a paragraph, in a paragraph that follows an added or removed one, kept an empty paragraph too many. `RevisionProcessor` left the changes inside a text box half resolved when the paragraph around it was joined to another.
+  - Rejecting an added column and an added row together widened a cell in the rows that were there before.
+  - A field that moved over words both documents have, such as a cross-reference that now starts a word earlier, was not tracked, or its markers ended up in the wrong place. The paragraph is now shown as replaced.
+  - An empty paragraph beside rewritten text could exchange its alignment and other paragraph settings with its neighbour.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

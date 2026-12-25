@@ -6250,7 +6250,9 @@ grid describes:
   removed a column narrows the grid, the cells that stay fill it, and nothing is widened.
 - The grid describes the table *with* its inserted cells, so it says nothing about a row without
   them, and a recorded old grid can fit no row (`RP035` records five columns for a three-column
-  table). Rejected insertions are measured against the rows that keep every cell. When no row does
+  table). Rejected insertions are measured against the rows that keep every cell and were there
+  before: an inserted row has the new table's columns, so in a comparison that added a column and a
+  row it would stretch a cell of every other row. When no such row is left
   (a whole inserted column, a different inserted cell in every row, a table of one row) nothing is
   widened. That is also what makes rejection reversible for a comparison that inserted a cell into
   a row already short of the grid: the original row comes back (the redline reversibility proof
