@@ -139,8 +139,13 @@ public class RevisionProcessorMarkPropertyChangeTests
         Assert.Equal(expected, Paragraphs(RevisionProcessor.RejectRevisions(document).DocumentByteArray, part));
     }
 
-    private static string Paragraphs(byte[] document, Func<MainDocumentPart, OpenXmlPart> part) =>
-        string.Join("|", Read(document, part).Descendants(W.p).Select(p => p.Value));
+    /// <summary>The text of each paragraph of a resolved document, which must have no revision left in it.</summary>
+    private static string Paragraphs(byte[] document, Func<MainDocumentPart, OpenXmlPart> part)
+    {
+        var root = Read(document, part);
+        Assert.DoesNotContain(root.Descendants(), e => RevisionProcessor.TrackedRevisionsElements.Contains(e.Name));
+        return string.Join("|", root.Descendants(W.p).Select(p => p.Value));
+    }
 
     private static XElement Read(byte[] document, Func<MainDocumentPart, OpenXmlPart> part)
     {
