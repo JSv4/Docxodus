@@ -137,11 +137,10 @@ NuGet's `McpServer` package type, so it appears under
 `.mcp/server.json` from which NuGet.org generates a client configuration. An agent installs it by
 name with `dnx Docxodus.McpServer --yes`.
 
-Still to do by hand, once the first version is on NuGet: register the server with the
-[MCP registry](https://github.com/modelcontextprotocol/registry), which the directories agents
-browse draw from. `tools/mcp-server/.mcp/server.json` is already in that registry's format; the
-registry's `mcp-publisher` tool needs the release version written into it and a GitHub login as
-the repository owner.
+Each release also lists that version in the official
+[MCP registry](https://registry.modelcontextprotocol.io) through `publish-mcp-registry.yml`, and
+other MCP directories read from there. [`mcp-directories.md`](mcp-directories.md) says which
+directories need a separate submission and how to make it.
 
 ---
 

@@ -378,6 +378,7 @@ npm packages still need maintainer approval, and Python has its own workflow.
 | Surface | Version source | Publication and verification |
 |---------|----------------|------------------------------|
 | NuGet: `Docxodus`, `Redline`, `Docx2Html`, `Docx2OC`, `Docxodus.McpServer` | `vX.Y.Z` | `publish.yml`; verify all five registry versions. The MCP server is packed by `scripts/pack-mcp-server.sh`, which stamps the version into its `.mcp/server.json`. |
+| MCP registry: `io.github.JSv4/docxodus` | `vX.Y.Z` | `publish.yml` calls `publish-mcp-registry.yml` after the NuGet push; verify the version at `registry.modelcontextprotocol.io`. Dispatch that workflow to list a version already on NuGet. Other directories: `docs/mcp-directories.md`. |
 | npm: `docxodus`, `@docxodus/export` | `vX.Y.Z`; export's peer dependency is exactly `X.Y.Z` | `publish.yml` **stages** both packages; approve each with maintainer 2FA, then verify public versions and CDN assets. |
 | CLI downloads: redline, docx2html, docx2oc | `vX.Y.Z` | `publish.yml` attaches twelve binaries (three tools × four RIDs) and `SHA256SUMS` to the GitHub Release. |
 | PyPI: `docx-scalpel` | `docx-scalpel-vA.B.C` and `python/pyproject.toml` | `python-publish.yml`; verify four platform wheels and one sdist, then install a wheel and ping its bundled host. |
