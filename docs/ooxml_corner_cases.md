@@ -1587,6 +1587,49 @@ single author; the leak when the flag is off.
 
 ---
 
+## Tracked changes: the markup Word prints leaves the text's lines alone and replaces its colour
+
+**Status:** Fixed (HTML render, `RevisionPresentation.Word`)
+
+### The corner case
+
+Two properties of a revised run read as if they still applied, and do not when Word prints All Markup:
+
+- **The run's own colour.** Word draws inserted and deleted text in the author's colour and moved text in
+  green, whatever `w:color` the run or its styles set. A deletion inside another author's insertion takes the
+  colour of the deletion's author.
+- **"This paragraph has no text."** A paragraph whose only text is `w:delText` is empty once the change is
+  accepted, but while the deletion is shown it takes exactly the lines its struck text takes, with nothing
+  after it. The same holds when the paragraph also carries a section break, which on an empty paragraph
+  takes no line of its own.
+
+```xml
+<w:p>
+  <w:del w:id="1" w:author="Alice"><w:r>
+    <w:rPr><w:color w:val="0000FF"/></w:rPr><w:delText>Struck words.</w:delText>
+  </w:r></w:del>
+</w:p>
+```
+
+| Renderer | Colour of the words | Lines the paragraph takes |
+|---|---|---|
+| Word (All Markup) | the author's | those of the words |
+| LibreOffice 24.2 (changes shown) | the author's | those of the words |
+| Docxodus before | blue | those of the words and a trailing space, which can wrap |
+| Docxodus | the author's | those of the words |
+
+### Docxodus code
+
+- `Docxodus/WmlToHtmlConverter.cs`: `TakesRevisionColor` drops the run's colour, so it inherits that of the
+  innermost `ins` or `del`; `ParagraphHasInFlowContent` counts shown deleted text. The Docxodus presentation
+  keeps both the run's colour and the placeholder, which the editor types into.
+
+### Tests
+
+`Docxodus.Tests/RevisionPresentationTests.cs`, `npm/tests/export-word-revision-layout.spec.ts`.
+
+---
+
 ## Tracked changes: superseding pending text nests `w:ins > w:del`, and an author's own text just disappears
 
 ### Symptom

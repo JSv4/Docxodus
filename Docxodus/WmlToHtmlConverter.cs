@@ -1386,7 +1386,7 @@ namespace Docxodus
 
             MergeRevisionParagraphGroups(wordDoc, htmlConverterSettings);
             NormalizeFieldResults(wordDoc, htmlConverterSettings);
-            InsertAppropriateNonbreakingSpaces(wordDoc, htmlConverterSettings.RenderPagination == PaginationMode.Paginated);
+            InsertAppropriateNonbreakingSpaces(wordDoc, htmlConverterSettings);
             ReverseTableBordersForRtlTables(wordDoc);
             foreach (var part in wordDoc.ContentParts())
                 foreach (var table in part.GetXDocument().Descendants(W.tbl).Where(t => t.Descendants(W.tab).Any()))
@@ -2407,6 +2407,16 @@ namespace Docxodus
                     ?.IndexOf((string?)revision.Attribute(W.author)) is { } i)
                 AddClass(html, $"{settings.RevisionCssClassPrefix ?? "rev-"}author-{i}");
         }
+
+        /// <summary>
+        /// Whether <paramref name="run"/> prints in its revision's colour (Word presentation). Word replaces
+        /// the text's own colour with the author's, or a move's green, so the run writes no colour and takes
+        /// that of the innermost <c>ins</c> or <c>del</c> around it.
+        /// </summary>
+        private static bool TakesRevisionColor(WmlToHtmlConverterSettings settings, XElement run) =>
+            settings.RevisionPresentation == RevisionPresentation.Word && settings.ShowTextRevisionMarkup &&
+            run.Ancestors().TakeWhile(e => e.Name != W.p)
+                .Any(e => e.Name == W.ins || e.Name == W.del || e.Name == W.moveFrom || e.Name == W.moveTo);
 
         /// <summary>Add <paramref name="className"/> to <paramref name="element"/>'s class list.</summary>
         private static void AddClass(XElement element, string className)
@@ -9062,6 +9072,8 @@ namespace Docxodus
 
             var style = DefineRunStyle(run, out var secondaryDecoration);
             ApplyFieldResultPresentation(run, style);
+            if (TakesRevisionColor(settings, run))
+                style.Remove("color");
             if (IsOrdinarySpaceRun(run))
             {
                 style["line-height"] = "0";
@@ -9495,7 +9507,7 @@ namespace Docxodus
                 style.Add("PtStyleName", styleName);
 
             // W.bdr
-            if (rPr.Element(W.bdr) != null && (string?) rPr.Elements(W.bdr).Attributes(W.val).FirstOrDefault() != "none")
+            if (rPr.Element(W.bdr) != null && (string?) rPr.Elements(W.bdr).Attributes(W.val).FirstOrDefault() is not ("none" or "nil"))
             {
                 style.AddIfMissing("border", "solid windowtext 1.0pt");
                 style.AddIfMissing("padding", "0");
@@ -11288,7 +11300,7 @@ namespace Docxodus
             return (int)Math.Max(0m, w / 96m * 1440m / multiplier + spacingWidth + tabLength * 1440m + checkboxWidth);
         }
 
-        private static void InsertAppropriateNonbreakingSpaces(WordprocessingDocument wordDoc, bool paginated)
+        private static void InsertAppropriateNonbreakingSpaces(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings)
         {
             var math = MathContext(wordDoc);
             foreach (var part in wordDoc.ContentParts())
@@ -11297,7 +11309,7 @@ namespace Docxodus
                 var root = pxd.Root;
                 if (root == null) return;
 
-                var newRoot = (XElement)InsertAppropriateNonbreakingSpacesTransform(root, paginated, math);
+                var newRoot = (XElement)InsertAppropriateNonbreakingSpacesTransform(root, settings, math);
                 root.ReplaceWith(newRoot);
                 part.PutXDocument();
             }
@@ -11309,7 +11321,7 @@ namespace Docxodus
         // Ordinary run whitespace stays unchanged: the intrinsic pre-wrap rule preserves its width
         // and its original breaking semantics. An otherwise empty paragraph still needs the literal
         // NBSP placeholder below so HTML produces a line box.
-        private static object InsertAppropriateNonbreakingSpacesTransform(XNode node, bool paginated, MathRenderingContext math)
+        private static object InsertAppropriateNonbreakingSpacesTransform(XNode node, WmlToHtmlConverterSettings settings, MathRenderingContext math)
         {
             XElement? element = node as XElement;
             if (element != null)
@@ -11349,7 +11361,11 @@ namespace Docxodus
                     // A floating (wp:anchor) drawing is not content either: it leaves the text flow, and
                     // the paginated view lifts it into the page box, so a paragraph holding nothing else
                     // lost its line. Word and LibreOffice keep the paragraph mark's line (issue #880).
-                    bool hasContent = ParagraphHasInFlowContent(element, math) || (paginated &&
+                    // Deleted text shown as Word prints it is content. Counted as empty, a wholly deleted
+                    // paragraph got the placeholder after its struck text, which can wrap to a new line.
+                    // The Docxodus presentation keeps that placeholder: the editor types into it.
+                    bool hasContent = ParagraphHasInFlowContent(element, settings, math) ||
+                        (settings.RenderPagination == PaginationMode.Paginated &&
                         element.Elements().Where(e => e.Name != W.pPr).SelectMany(e => InFlowDescendantsAndSelf(e))
                             .Any(e => e.Name == W.br && (string?)e.Attribute(W.type) == "page"
                                 && e.Ancestors(W.p).FirstOrDefault() == element));
@@ -11361,7 +11377,7 @@ namespace Docxodus
                             element.Attributes(),
                             new XAttribute(PtOpenXml.EmptyParagraph, true),
                             sectionMark ? new XAttribute(StructuralParagraphAttribute, SectionMarkParagraph) : null,
-                            element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, paginated, math)),
+                            element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, settings, math)),
                             sectionMark ? null : new XElement(W.r,
                                 element.Elements(W.pPr).Elements(W.rPr),
                                 new XElement(W.t, "\u00A0")));
@@ -11369,7 +11385,7 @@ namespace Docxodus
 
                 return new XElement(element.Name,
                     element.Attributes(),
-                    element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, paginated, math)));
+                    element.Nodes().Select(n => InsertAppropriateNonbreakingSpacesTransform(n, settings, math)));
             }
             return node;
         }
@@ -11386,12 +11402,15 @@ namespace Docxodus
             && paragraph.ElementsBeforeSelf().LastOrDefault(e => !IsBlockBoundaryMarker(e)) is { } previous
             && previous.Name == W.p && Internal.BlockMetadataOps.SectionBreakIn(previous) == null;
 
-        private static bool ParagraphHasInFlowContent(XElement element, MathRenderingContext math) => element.Elements()
+        private static bool ParagraphHasInFlowContent(XElement element,
+            WmlToHtmlConverterSettings settings, MathRenderingContext math) => element.Elements()
             .Where(e => e.Name != W.pPr).SelectMany(child => InFlowDescendantsAndSelf(child))
             .Any(e => e.Name == W.dayLong || e.Name == W.dayShort || e.Name == W.drawing ||
                 e.Name == W.monthLong || e.Name == W.monthShort || e.Name == W.noBreakHyphen ||
                 e.Name == W._object || e.Name == W.pgNum || e.Name == W.ptab || e.Name == W.separator ||
-                e.Name == W.softHyphen || e.Name == W.sym || (e.Name == W.t && e.Value.Length != 0) ||
+                e.Name == W.softHyphen || e.Name == W.sym ||
+                ((e.Name == W.t || (e.Name == W.delText && settings.ShowDeletedRevisionContent &&
+                    settings.RevisionPresentation == RevisionPresentation.Word)) && e.Value.Length != 0) ||
                 e.Name == W.tab || e.Name == W.yearLong || e.Name == W.yearShort ||
                 ((e.Name == M.oMath || e.Name == M.oMathPara)
                     && !e.Ancestors().Any(a => a.Name == M.oMath || a.Name == M.oMathPara)

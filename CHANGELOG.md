@@ -36,6 +36,10 @@ All notable changes to this project will be documented in this file.
 - HTML and PDF keep the formatting of text whose style id holds spaces or punctuation, such as `Normal(Web)`. The generated class name repeated the id, which made a CSS rule browsers drop, so the text lost its spacing, indents and fonts. Such characters are now `_` in the class name.
 - In the editor, Enter, typed text or pasted lines over a selection that starts right after a note citation keep the citation where it is (#1958). When the citation ended the first of several selected paragraphs, it went after the typed text or into the new paragraph. What ends the first paragraph now stays there, what starts the text after the selection stays with that text, and Delete leaves the caret after the citation.
   - Text typed beside a note citation is saved on the caret's side of it when the words on the other side were deleted: after deleting the words behind a citation, text typed there was saved before it. `ReplaceTextAtSpan` with a `DeletedTextSide` does the same.
+- Printing tracked changes as Word does (`RevisionPresentation.Word`, `--markup-presentation word`) no longer lets the markup move or miscolour the text:
+  - A paragraph whose whole text is deleted takes the lines that text takes. It was given an empty paragraph's placeholder space as well, which could wrap onto a line of its own and push the rest of the page down. One that also holds a section break was squeezed to almost no height.
+  - Inserted, deleted and moved text that has a colour of its own prints in its author's colour, or in the green of a move. It kept its own colour, so the change could not be told from the text around it.
+- A run border of `nil` draws nothing, as `none` does (`w:bdr`). It was drawn as a box, which also moved the words after it.
 
 ## [17.3.0] - 2026-12-20
 
