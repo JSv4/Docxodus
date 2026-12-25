@@ -8865,6 +8865,11 @@ differs. Copying Word's untracked adoption would make Reject All return the revi
 which breaks the guarantee that rejecting every change gives back the original. Where the definitions
 differ, Word tracks the change too, and the two outputs agree.
 
+`DocxDiffSettings.UntrackedFormattingSource = Revised` asks for Word's rule instead: the result takes the
+revised document's `w:docDefaults` and records nothing for them. It is also the way to an accepted view that
+looks like the revised document when the difference cannot be recorded on the styles: fonts that come from a
+theme, a changed theme, or a table style's borders and shading.
+
 Opening Docxodus's redlines in Word showed one real defect. Word's Reject All restores a style
 from its `w:pPrChange` and `w:rPrChange` together, and a style with only a `w:pPrChange` has its
 run properties reset to Word's built-ins. After Reject All, Word had written
