@@ -5411,8 +5411,10 @@ the original's last paragraph in `w:pPrChange` and `w:rPrChange` when they diffe
 application keeps after the join, both documents come back with their own properties.
 
 Unchanged: endings that hold or follow a deleted or added table, which leave an empty paragraph in LibreOffice in either
-form; endings inside a content control, which is not a story of its own; comparisons that keep the inputs' own pending
-changes (`PreserveInputRevisions`); and `DocxDiff.Consolidate`.
+form; endings inside a content control, which is not a story of its own; endings whose formatting differs in a way the
+settings do not report (`TrackBlockFormatChanges` off, or a property outside those `ModeledOnly` compares), as the last
+mark could not give it back; comparisons that keep the inputs' own pending changes (`PreserveInputRevisions`); and
+`DocxDiff.Consolidate`.
 
 - Code: `KeepStoriesLastMarks` in `Docxodus/Ir/Diff/IrMarkupRenderer.cs`, a pass over the finished stories.
 - Tests: `OneSidedTail_*` in `Docxodus.Tests/DocxDiffGapArrangementTests.cs`.

@@ -602,8 +602,10 @@ public class DocxDiffGapArrangementTests
         {
             using var stream = new MemoryStream(doc.DocumentByteArray);
             using var document = WordprocessingDocument.Open(stream, false);
-            return document.MainDocumentPart!.GetXDocument().Root!.Element(W + "body")!.Elements()
-                .Select(e => e.Name.LocalName + " " + e.Value).ToList();
+            var blocks = document.MainDocumentPart!.GetXDocument().Root!.Element(W + "body")!.Elements().ToList();
+            // A bookmark end counts as the end of the name its id was opened with.
+            return blocks.Select(e => e.Name.LocalName + " " + e.Value + blocks.Where(start => start.Name == W + "bookmarkStart" &&
+                (string?)start.Attribute(W + "id") == (string?)e.Attribute(W + "id")).Attributes(W + "name").SingleOrDefault()?.Value).ToList();
         }
         var redline = DocxDiff.Compare(left, right);
 
@@ -611,6 +613,51 @@ public class DocxDiffGapArrangementTests
         Assert.Equal(Blocks(right), Blocks(RevisionProcessor.AcceptRevisions(redline)));
         Assert.Equal(Blocks(left), Blocks(RevisionProcessor.RejectRevisions(redline)));
     }
+
+    [Theory]
+    // The mark of the paragraph in front of the ending is bold now and was not, or the other way round.
+    [InlineData("", "<w:b/>", "<w:i/>")]
+    [InlineData("<w:b/>", "", "<w:i/>")]
+    [InlineData("", "<w:b/>", "")]
+    public void OneSidedTail_AfterAReformattedMark_ComesBackExactly(string oldMark, string newMark, string tailMark)
+    {
+        var shorter = Marked(("shared head", "", ""), ("shared middle", "<w:jc w:val=\"center\"/>", oldMark));
+        var longer = Marked(("shared head", "", ""), ("shared middle", "<w:jc w:val=\"right\"/>", newMark), ("golf hotel", "", tailMark));
+        foreach (var (left, right) in new[] { (shorter, longer), (longer, shorter) })
+        {
+            var result = DocxDiff.Compare(left, right);
+            Assert.Null(ParaMark(BodyParas(result).Last()));
+            Assert.Equal(Formats(right), Formats(RevisionProcessor.AcceptRevisions(result)));
+            Assert.Equal(Formats(left), Formats(RevisionProcessor.RejectRevisions(result)));
+        }
+    }
+
+    [Theory]
+    // Only the ending's mark is formatted, and paragraph formatting is not to be recorded.
+    [InlineData("", "<w:i/>", false)]
+    // w:textAlignment is not among the properties the default comparison reports.
+    [InlineData("<w:textAlignment w:val=\"top\"/>", "", true)]
+    public void OneSidedTail_WhosePropertiesMayNotBeRecorded_KeepsItsOwnMark(string tailProperties, string tailMark, bool track)
+    {
+        var shorter = Marked(("shared head", "", ""));
+        var longer = Marked(("shared head", "", ""), ("golf hotel", tailProperties, tailMark));
+        foreach (var (left, right) in new[] { (shorter, longer), (longer, shorter) })
+        {
+            var result = DocxDiff.Compare(left, right, new DocxDiffSettings { TrackBlockFormatChanges = track });
+            Assert.DoesNotContain(BodyParas(result), p => p.Descendants(W + "pPrChange").Any() || p.Descendants(W + "rPrChange").Any());
+            Assert.Equal(Formats(right), Formats(RevisionProcessor.AcceptRevisions(result)));
+            Assert.Equal(Formats(left), Formats(RevisionProcessor.RejectRevisions(result)));
+        }
+    }
+
+    private static WmlDocument Marked(params (string Text, string Properties, string Mark)[] paragraphs) =>
+        Ir.IrTestDocuments.FromBodyXml(string.Concat(paragraphs.Select(p =>
+            $"<w:p><w:pPr>{p.Properties}<w:rPr>{p.Mark}</w:rPr></w:pPr><w:r><w:t>{p.Text}</w:t></w:r></w:p>")));
+
+    /// <summary>Each paragraph's text, properties and mark formatting.</summary>
+    private static List<string> Formats(WmlDocument doc) => BodyParas(doc).Select(p => string.Join(" ",
+        p.Elements(W + "pPr").Elements().Where(e => e.Name != W + "rPr").Concat(p.Elements(W + "pPr").Elements(W + "rPr").Elements())
+            .Select(e => e.Name.LocalName + (string?)e.Attribute(W + "val")).Prepend(p.Value))).ToList();
 
     private const string Bookmark = "<w:bookmarkStart w:id=\"1\" w:name=\"Place\"/><w:bookmarkEnd w:id=\"1\"/>";
 

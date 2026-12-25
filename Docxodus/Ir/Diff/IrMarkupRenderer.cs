@@ -683,8 +683,9 @@ internal static partial class IrMarkupRenderer
         var (left, right) = deleted ? (Current(lastPPr), Current(keptPPr)) : (Original(keptPPr), Current(lastPPr));
         bool differs = !IrHasher.CanonicalHash(PPrForCompare(left)).Equals(IrHasher.CanonicalHash(PPrForCompare(right)));
         bool markDiffers = !IrHasher.CanonicalHash(MarkRPrForCompare(left)).Equals(IrHasher.CanonicalHash(MarkRPrForCompare(right)));
-        // Properties that may not be recorded could not be given back.
-        if (differs && !state.Settings.TrackParagraphFormatChanges || markDiffers && !state.Settings.TrackParagraphMarkFormatChanges)
+        // Properties that the settings keep out of the revisions could not be given back.
+        if ((differs || markDiffers) && !state.Settings.TrackParagraphFormatChanges ||
+            markDiffers && !state.Settings.TrackParagraphMarkFormatChanges || differs && !PPrChangeDiffers(left, right, state))
             return false;
 
         if (markDiffers)
@@ -694,6 +695,9 @@ internal static partial class IrMarkupRenderer
         lastPPr.Remove();
         if (right.HasElements)
             last.AddFirst(right);
+        // The last mark has the kept one's history now. Rejecting it here would bring the inserted mark back to life.
+        if (!deleted)
+            keptPPr?.Elements(W.rPr).Elements(W.rPrChange).Remove();
         MarkParagraphMark(kept, deleted ? RevKind.Del : RevKind.Ins, state);
         return true;
 

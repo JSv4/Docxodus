@@ -1262,8 +1262,8 @@ public class DocxDiffNumberingRemapTests
         // A recorded paragraph change may be about the style, not the list.
         if (!fixedFont)
             Assert.All(OpenParts(result).Main.Descendants(W + "pPrChange"), change => Assert.Equal(
-                (string?)change.Parent!.Element(W + "numPr")!.Element(W + "numId")!.Attribute(W + "val"),
-                (string?)change.Descendants(W + "numId").Single().Attribute(W + "val")));
+                change.Parent!.Element(W + "numPr")!.Elements().Select(e => (e.Name, (string?)e.Attribute(W + "val"))),
+                change.Descendants(W + "numPr").Single().Elements().Select(e => (e.Name, (string?)e.Attribute(W + "val")))));
     }
 
     [Theory]
