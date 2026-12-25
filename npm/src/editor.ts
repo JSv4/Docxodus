@@ -19,6 +19,7 @@
 
 import { DRAWING_HOST_ATTRIBUTE, HOSTS_PROMOTED_DRAWING_ATTRIBUTE, paginateHtml } from "./pagination.js";
 import { applyUnroundedNormalLineHeights } from "./line-metrics.js";
+import { resolveTabStops, tabbedParagraph, unresolvedTabs } from "./tab-stops.js";
 import { reflowBesideDrawings } from "./wrapped-drawings.js";
 import { DocumentViewport } from "./viewport.js";
 import type { ColumnWidth } from "./viewport.js";
@@ -4863,6 +4864,7 @@ export class DocxEditor {
     if (this.options.paginated && el.isConnected) {
       applyUnroundedNormalLineHeights(el);
       if (!laidOut) reflowBesideDrawings(el);
+      resolveTabStops(unresolvedTabs(el));
     }
     if (!EDITABLE_TAGS.has(el.tagName)) return;
     if (
@@ -4912,6 +4914,12 @@ export class DocxEditor {
       this.region?.noteFocus(el);
     });
     el.addEventListener("blur", event => this.commitBlock(el, event.relatedTarget));
+    const settle = () => {
+      this.settleCodeMarkers(el);
+      // The text after a tab stays on its stop while the text before it changes.
+      const tabbed = this.options.paginated ? tabbedParagraph(el) : null;
+      if (tabbed) resolveTabStops([tabbed]);
+    };
     el.addEventListener("input", (ev) => {
       this.dropPicturesFromElsewhere(el, ev as InputEvent);
       noteEnteredNbsp(el, ev);
@@ -4919,7 +4927,7 @@ export class DocxEditor {
       restoreCaretHolder(el, ev as InputEvent);
       noteTypedSpace(el, ev);
       // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
-      if (!(ev as InputEvent).isComposing) queueMicrotask(() => this.settleCodeMarkers(el));
+      if (!(ev as InputEvent).isComposing) queueMicrotask(settle);
       reflowBesideDrawings(el);
     });
     el.addEventListener("beforeinput", (ev) => {
@@ -4936,9 +4944,9 @@ export class DocxEditor {
     el.addEventListener("mouseup", keepCaretBesideFields);
     el.addEventListener("compositionstart", composeBesideFields);
     el.addEventListener("compositionend", restoreCancelledComposition);
-    // A composition's last input comes while it composes: its code markers settle as it ends, after what it took is
-    // put back.
-    el.addEventListener("compositionend", () => queueMicrotask(() => this.settleCodeMarkers(el)));
+    // A composition's last input comes while it composes: its code markers and tabs settle as it ends, after what it
+    // took is put back.
+    el.addEventListener("compositionend", () => queueMicrotask(settle));
     // A band block re-rendered by an incremental swap is a fresh DOM node; re-adopt it (with the
     // anchor its caller already stamped) so the band chrome can still address it.
     const stamped = el.getAttribute("data-hf-anchor");

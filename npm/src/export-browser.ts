@@ -10,6 +10,7 @@ import limitsContractJson from "./export-resource-limits-v1.json";
 import { assertWellFormedUnicode, canonicalJson } from "./canonical.js";
 import { alignBaselinesToWord, applyUnroundedNormalLineHeights, isPreservedExactLineInk, measureLaidOutBottoms, prepareMixedLineHeights } from "./line-metrics.js";
 import { prepareWordText, paintWordText, followsOutline, createFootnoteTextPreparer, prepareFitText, prepareSectionTextWidths } from "./word-text.js";
+import { resolveDocumentTabs } from "./tab-stops.js";
 import { preserveClippedExactRowText } from "./exact-row-text.js";
 import { prepareParagraphBorders, paintParagraphBorders } from "./paragraph-borders.js";
 import { prepareTableBorders, paintTableBorders, refreshTableBorderLayout } from "./table-borders.js";
@@ -73,6 +74,7 @@ export type {
   FontResolverOutcome,
   FontResolverRequest,
   FontResolverResponse,
+  FontLineMetrics,
   FontSubstitutionEntry,
 } from "./font-contract.js";
 
@@ -2984,6 +2986,8 @@ interface ClippedBodyPage {
   pageNumber: number;
   overflowPx: number;
   message: string;
+  /** The source block that reaches furthest past the band. */
+  anchorId?: string;
 }
 
 /**
@@ -3010,7 +3014,7 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
     }
   }
   const clipped: ClippedBodyPage[] = [];
-  for (const content of Array.from(document.querySelectorAll<HTMLElement>(".page-content"))) {
+  for (const content of Array.from(document.querySelectorAll<HTMLElement>(".page-content:not([data-docx-table-in-margin])"))) {
     if (content.scrollHeight > content.clientHeight + 1) {
       const pageNumber = content.closest<HTMLElement>(".page-box")?.dataset.pageNumber ?? "unknown";
       const boundary = content.getBoundingClientRect().bottom;
@@ -3032,6 +3036,7 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
       clipped.push({
         pageNumber: Number.parseInt(pageNumber, 10),
         overflowPx: overflowing[0].bottom - boundary,
+        anchorId: overflowing[0].element.closest<HTMLElement>("[data-source-anchor-id]")?.dataset.sourceAnchorId,
         message: `Page ${pageNumber} body content is clipped (${content.scrollHeight}px scroll height in a ${content.clientHeight}px band; ${overflow.join(", ")}).`,
       });
     }
@@ -3818,8 +3823,11 @@ export async function convertDocxToPaginatedHtml(
     const attemptCheckpoint = checkpointAttemptState(state);
     // Physical page → points withheld from its body budget; grows by one entry per corrected page
     // and is carried into every later attempt so the stability comparison sees one layout.
-    const bodyBudgetReductionsPt: Record<number, number> = {};
+    let bodyBudgetReductionsPt: Record<number, number> = {};
     let bodyReflowRounds = 0;
+    // The round that hid the least, kept for a block no budget can fit (it is taller than a page).
+    let leastClipped = { overflowPx: Infinity, bodyBudgetReductionsPt };
+    let acceptClipping = false;
     let finalized: FinalizedTree | undefined;
     let firstAttemptSignature: string | undefined;
     let firstAttemptFontIdentity: string | undefined;
@@ -3903,6 +3911,7 @@ export async function convertDocxToPaginatedHtml(
           prepareMixedLineHeights(staging, () => checkpointWordText(state));
           applyUnroundedNormalLineHeights(renderDocument.body);
           prepareFitText(renderDocument.body, () => checkpointWordText(state));
+          resolveDocumentTabs(renderDocument.body, () => checkpointWordText(state));
           prepareWordText(renderDocument.body, () => checkpointWordText(state), 'body');
           prepareParagraphBorders(renderDocument.body);
           prepareTableBorders(renderDocument.body);
@@ -3978,20 +3987,33 @@ export async function convertDocxToPaginatedHtml(
             // below remains read-only.
             engine.normalizePageMapFragmentIdentities();
             const clipped = findClippedContent(renderDocument);
-            // Refusing to emit clipped content is right; refusing to emit the document is not —
-            // until the correction rounds are spent (an indivisible block taller than the page).
-            if (clipped.length > 0 && bodyReflowRounds >= MAX_BODY_REFLOW_ROUNDS) {
+            // Until the correction rounds are spent the caller lays the document out again. After
+            // that the document is still worth having, as long as the report names what it hides.
+            if (options.unsupportedContent === "strict" && bodyReflowRounds >= MAX_BODY_REFLOW_ROUNDS && clipped.length > 0) {
               fail("pagination_failure", "running_story_placement", clipped[0].message,
                 "Split the oversized block or reduce its dimensions before export.");
             }
+            if (acceptClipping) for (const page of clipped) addWarning(state, {
+              code: "page_content_clipped", severity: "warning", phase: "running_story_placement",
+              message: `${page.message} The output is incomplete there.`,
+              remediation: "Split the oversized block or reduce its dimensions before export.",
+              ...(page.anchorId && { anchorId: page.anchorId }),
+            });
             return clipped;
           });
-        if (clippedPages.length > 0) {
-          // Withhold each page's overflow (plus a pixel) from its budget and lay out again.
-          bodyReflowRounds++;
-          for (const page of clippedPages) {
-            bodyBudgetReductionsPt[page.pageNumber] =
-              (bodyBudgetReductionsPt[page.pageNumber] ?? 0) + (page.overflowPx + 1) * 72 / 96;
+        if (clippedPages.length > 0 && !acceptClipping) {
+          const overflowPx = clippedPages.reduce((sum, page) => sum + page.overflowPx, 0);
+          if (overflowPx < leastClipped.overflowPx) leastClipped = { overflowPx, bodyBudgetReductionsPt };
+          if (bodyReflowRounds++ < MAX_BODY_REFLOW_ROUNDS) {
+            // Withhold each page's overflow (plus a pixel) from its budget and lay out again.
+            bodyBudgetReductionsPt = { ...bodyBudgetReductionsPt };
+            for (const page of clippedPages) {
+              bodyBudgetReductionsPt[page.pageNumber] =
+                (bodyBudgetReductionsPt[page.pageNumber] ?? 0) + (page.overflowPx + 1) * 72 / 96;
+            }
+          } else {
+            bodyBudgetReductionsPt = leastClipped.bodyBudgetReductionsPt;
+            acceptClipping = true;
           }
           throw new BodyReflowRequest();
         }
@@ -4140,7 +4162,18 @@ export async function convertDocxToPaginatedHtml(
     observed = renderer.observed;
     fontIdentity = renderer.fontIdentity;
     const pageMap = await runPhase(state, "output_verification", ["PageMap geometry"], () =>
-      engine.materializePageMap(options.documentVersion, rendererFingerprint!));
+      engine.materializePageMap(options.documentVersion, rendererFingerprint!,
+        { allowUnplaced: options.unsupportedContent !== "strict" }));
+    const unplaced = engine.getUnplacedAnchors();
+    if (unplaced.length > 0) {
+      addWarning(state, {
+        code: "source_content_unplaced", severity: "warning", phase: "output_verification",
+        anchorId: unplaced[0],
+        message: `The finished layout shows no part of ${unplaced.length} source block${unplaced.length === 1 ? "" : "s"}. The output is incomplete.`,
+        remediation: "Compare the output with the source document, or export with unsupportedContent set to strict to refuse it.",
+        detail: unplaced.slice(0, 20).join(", "),
+      });
+    }
     for (const anchorId of engine.getSourceClippedTextAnchors()) {
       policyWarning(state, options, {
         code: "source_text_clipped",

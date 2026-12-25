@@ -890,13 +890,19 @@ internal static class IrBlockAligner
         // Scores, eligibility and the locality positions are all fixed for the pass, so every eligible pair is
         // scored once here and BestFreePairs does the picking.
         var candidates = new List<(double Effective, int Left, int Right)>();
+        var rights = freeRight.Where(rj => rightMatch[rj] == -1).ToList();
+        var rightScores = similarity.ScoresAgainst(rights.ConvertAll(rj => rightBlocks[rj]));
         foreach (int li in freeLeft)
         {
             if (leftMatch[li] != -1)
                 continue;
-            foreach (int rj in freeRight)
+            var scores = rightScores.Of(leftBlocks[li]);
+            for (int k = 0; k < rights.Count; k++)
             {
-                if (rightMatch[rj] != -1)
+                int rj = rights[k];
+                double score = scores[k];
+                double displacement = Math.Abs(positions.Left[li] - positions.Right[rj]);
+                if (score < threshold + PairLocalityPenalty * displacement)
                     continue;
                 // Empty-vs-empty paragraphs score a vacuous 1.0 ("identical content") that
                 // defeats the locality prior at any displacement — an empty freed elsewhere in
@@ -915,14 +921,9 @@ internal static class IrBlockAligner
                     // in-gap pairing needs actual lexical evidence; the dedicated 1×1 residue
                     // rule below still handles unambiguous labels and atomic-only paragraphs.
                     // MatchKey evidence honors culture; raw text also admits capitalization edits.
-                    if (SharedContentWordCount(leftParagraph, rightParagraph, similarity) == 0 &&
-                        !similarity.HasSharedContentWordIgnoringCase(leftParagraph, rightParagraph))
+                    if (!rightScores.SharesContentWord(k))
                         continue;
                 }
-                double score = similarity.Score(leftBlocks[li], rightBlocks[rj]);
-                double displacement = Math.Abs(positions.Left[li] - positions.Right[rj]);
-                if (score < threshold + PairLocalityPenalty * displacement)
-                    continue;
                 candidates.Add((score - PairLocalityPenalty * displacement, li, rj));
             }
         }
@@ -2620,16 +2621,15 @@ internal static class IrBlockAligner
         inserted.RemoveAll(rj => !CanMove(rightBlocks[rj]));
 
         var candidates = new List<(double Score, int Left, int Right)>();
+        var insertedScores = similarity.ScoresAgainst(inserted.ConvertAll(rj => rightBlocks[rj]));
         foreach (int li in deleted)
         {
             if (!CanMove(leftBlocks[li]))
                 continue;
-            foreach (int rj in inserted)
-            {
-                double score = similarity.Score(leftBlocks[li], rightBlocks[rj]);
-                if (score >= threshold)
-                    candidates.Add((score, li, rj));
-            }
+            var scores = insertedScores.Of(leftBlocks[li]);
+            for (int k = 0; k < inserted.Count; k++)
+                if (scores[k] >= threshold)
+                    candidates.Add((scores[k], li, inserted[k]));
         }
 
         // A rewrite is no more a moved paragraph than an edited one (issue #1739). The test runs only on the pair about

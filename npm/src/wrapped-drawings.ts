@@ -4,12 +4,16 @@
  * place on the page, and then the text goes where the objects leave room, above their own paragraph too.
  */
 
+import { resolveTabStops, tabbedParagraph } from './tab-stops.js';
+
 const EXCLUSION = '[data-docx-anchor-exclusion]';
 const FLOAT = 'data-docx-wrap-float';
 const LINES = '[data-docx-frame-line],[data-docx-frame-slot]';
 const PARAGRAPHS = 'p,h1,h2,h3,h4,h5,h6';
 /** Content with a flow of its own. */
 const APART = 'table,[data-docx-drawing-anchor],[data-docx-textbox],[data-docx-text-frame],[data-pagination-columns]';
+/** Marks a paragraph whose tabs were set on lines that an object narrows. */
+const TABS_BESIDE = 'data-docx-tabs-beside';
 /** Word leaves the space beside an object's box empty when it is less than an inch wide. Beside an outline it does not. */
 const NARROWEST_SIDE = 96;
 /** A contour is followed in steps this high. */
@@ -175,13 +179,23 @@ function leavesRoom(rows: Row[], height: number, line: number): boolean {
 
 /** The indent that Word counts from the object instead of the column, when the object reaches the paragraph's text. */
 function indentBeside(block: HTMLElement, story: DOMRect, scale: number, reach: number): number {
-  const paragraphs = block.matches(PARAGRAPHS) ? [block] : Array.from(block.querySelectorAll<HTMLElement>(PARAGRAPHS));
+  const paragraphs = paragraphsOf(block);
   const view = block.ownerDocument.defaultView!;
   const indents = paragraphs.map(paragraph => {
     const left = (paragraph.getBoundingClientRect().left - story.left) / scale;
     return left > 0 && reach > left + Math.min(0, Number.parseFloat(view.getComputedStyle(paragraph).textIndent) || 0) ? left : 0;
   });
   return Math.min(...indents, Infinity) === Math.max(...indents, 0) ? indents[0] : 0;
+}
+
+const paragraphsOf = (block: HTMLElement): HTMLElement[] =>
+  block.matches(PARAGRAPHS) ? [block] : Array.from(block.querySelectorAll<HTMLElement>(PARAGRAPHS));
+
+/** Put the text after the tabs back on its stops, which count from the column, where an object moved the line's start or no longer does. */
+function settleTabs(paragraphs: HTMLElement[], beside: boolean): void {
+  const tabbed = paragraphs.filter(paragraph => tabbedParagraph(paragraph) === paragraph && (beside || paragraph.hasAttribute(TABS_BESIDE)));
+  for (const paragraph of tabbed) paragraph.toggleAttribute(TABS_BESIDE, beside);
+  resolveTabStops(tabbed, undefined, beside);
 }
 
 /** Set the blocks, from the top down, in the room the rows leave them. */
@@ -196,7 +210,7 @@ function layBlocks(story: HTMLElement, blocks: HTMLElement[], rows: Row[], flow:
       return rows.filter(row => row.bottom > toStory(top) && row.top < toStory(bottom) && wraps(row));
     };
     const own = beside(block);
-    if (!own.length) continue;
+    if (!own.length) { settleTabs(paragraphsOf(block), false); continue; }
     const indent = indentBeside(block, corner, scale, Math.max(...own.map(row => row.slots.every(narrow) ? 0 : insets(row, flow.width)[0])));
     const floats = addFloats(block, rows, flow.width, indent, toStory);
     // Floats leave one open part a line. Where an object has room on both sides, set the lines in each.
@@ -209,9 +223,10 @@ function layBlocks(story: HTMLElement, blocks: HTMLElement[], rows: Row[], flow:
       return areas;
     }).map(area => ({ left: corner.left + area.left * scale, right: corner.left + area.right * scale,
       top: corner.top + area.top * scale, bottom: corner.top + area.bottom * scale }));
-    if (setLines) for (const paragraph of block.matches(PARAGRAPHS) ? [block] : Array.from(block.querySelectorAll<HTMLElement>(PARAGRAPHS))) {
+    for (const paragraph of paragraphsOf(block)) {
       if (paragraph.closest(APART)) continue;
       const near = beside(paragraph), cleared = near.flatMap(row => row.cleared), outline = cleared[0]?.outline;
+      if (!setLines) { settleTabs([paragraph], near.length > 0); continue; }
       const framed = paragraph.querySelector(LINES) !== null;
       if (outline && !framed && cleared[0].object.dataset.docxAnchorExclusion === 'bothSides' && !indent && cleared.every(area => area.object === cleared[0].object) && flow.followsOutline?.(paragraph, { ...outline,
         points: outline.points.map(({ x, y }) => ({ x: corner.left + x * scale, y: corner.top + y * scale })) }))
@@ -221,6 +236,7 @@ function layBlocks(story: HTMLElement, blocks: HTMLElement[], rows: Row[], flow:
         setLines(paragraph, blocked);
         if (!framed) paragraph.dataset.docxDrawingLines = 'true';
       }
+      else settleTabs([paragraph], near.length > 0);
     }
     const end = toStory(block.getBoundingClientRect().bottom);
     for (const float of floats) {
@@ -245,6 +261,7 @@ function clear(blocks: Element[]): void {
     owner.normalize();
     owner.removeAttribute('data-docx-drawing-lines');
   }
+  settleTabs(blocks.flatMap(block => paragraphsOf(block as HTMLElement)), false);
 }
 
 function blocksOf(story: Element): HTMLElement[] {

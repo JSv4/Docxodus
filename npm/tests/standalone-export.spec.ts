@@ -1247,13 +1247,13 @@ test.describe('standalone paginated HTML', () => {
     expect(limited.report.options.policy.limits.finalPages).toBe(1);
   });
 
-  test('fails closed with a report when an exact-height vertical-merge group would clip', async ({ page }, testInfo) => {
+  test('strict export fails with a report when an exact-height vertical-merge group would clip', async ({ page }, testInfo) => {
     // Recovery preserves authored exact-height merge groups; unlike minimum-height rows,
-    // this group remains indivisible and must not publish clipped source paragraphs.
+    // this group remains indivisible and strict policy must not publish clipped source paragraphs.
     const source = generateVerticalMergeDocx({ mergeSpan: 18, rowHeightRule: 'exact' });
     const failure = await page.evaluate(async (bytes) => (window as any).DocxodusStandalone.convertFailure(
       bytes,
-      { reviewProfile: 'final', commentProfile: 'hidden' },
+      { reviewProfile: 'final', commentProfile: 'hidden', unsupportedContent: 'strict' },
     ), Array.from(source));
 
     expect(failure.unexpectedSuccess).toBeUndefined();

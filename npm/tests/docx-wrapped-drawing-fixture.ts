@@ -43,6 +43,11 @@ export const wrappingWords = (from: number, count: number) => Array.from({ lengt
 export const wrappingParagraph = (text: string, drawing = '', properties = '') => `<w:p><w:pPr><w:widowControl w:val="0"/>
   <w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/>${properties}</w:pPr>${drawing}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 
+/** The same with tab stops, each a kind and points from the margin. A tab character in `text` becomes a tab. */
+export const wrappingTabs = (text: string, stops: Array<[kind: 'left' | 'center' | 'right', at: number]>, drawing = '') =>
+  wrappingParagraph(text, drawing, `<w:tabs>${stops.map(([kind, at]) => `<w:tab w:val="${kind}" w:pos="${at * 20}"/>`).join('')}</w:tabs>`)
+    .replace(/\t/g, '</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">');
+
 /** Letter paper with one inch margins: the text spans 72pt to 540pt across and 72pt to 720pt down. */
 export const wrappedDrawingDocx = (...paragraphs: string[]) => pageFittingDocx(paragraphs.join(''),
   '<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>');

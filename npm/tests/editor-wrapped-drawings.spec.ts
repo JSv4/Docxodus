@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { wrappedDrawing, wrappedDrawingDocx, wrappingParagraph, wrappingWords } from './docx-wrapped-drawing-fixture.js';
+import { wrappedDrawing, wrappedDrawingDocx, wrappingParagraph, wrappingTabs, wrappingWords } from './docx-wrapped-drawing-fixture.js';
 
 const TEXT = wrappingWords(100, 160);
 const CENTER = wrappedDrawing({ h: ['column', 'center'], v: ['paragraph', 0] });
@@ -91,4 +91,29 @@ test('text grows beside an object that stands below it', async ({ page }) => {
   expect(shown).toEqual([`Above ${wrappingWords(200, 60)}`]);
   expect(hidden).toEqual([]);
   expect(beside).toBeGreaterThan(5);
+});
+
+test('text beside an object stays on its tab stop while the text before it is typed, and after', async ({ page }) => {
+  await open(page, wrappingTabs('Item\tValue', [['left', 216]], LEFT), wrappingTabs('Next\tOther', [['left', 216]]), wrappingParagraph('After'));
+  /** Where the words that `starts` names begin, in points from the paper's left side. */
+  const at = (...starts: string[]) => page.evaluate(starts => {
+    const sheet = document.querySelector('.page-box')!, corner = sheet.getBoundingClientRect(), walker = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
+    const found: Record<string, number> = {}, range = document.createRange();
+    for (let node = walker.nextNode() as Text; node; node = walker.nextNode() as Text) for (const word of starts) {
+      const index = node.data.indexOf(word);
+      if (index < 0) continue;
+      range.setStart(node, index); range.setEnd(node, index + word.length);
+      found[word] = Math.round((range.getBoundingClientRect().left - corner.left) * 612 / corner.width);
+    }
+    return starts.map(word => found[word]);
+  }, starts);
+  const words = ['Item', 'Value', 'Next', 'Other'];
+  expect(await at(...words)).toEqual([201, 288, 201, 288]);
+  await caretAfter(page, 'Item');
+  await page.keyboard.type(' one');
+  expect(await at(...words)).toEqual([201, 288, 201, 288]);
+  await page.keyboard.type(', two');
+  await caretAfter(page, 'After');
+  expect(await at(...words)).toEqual([201, 288, 201, 288]);
+  expect((await saved(page)).join('\n')).toMatch(/Item one, two\s+Value/);
 });

@@ -3,7 +3,7 @@ import { createNodeFontRuntime } from "./resolver.js";
 import type { LocalFontOptions } from "./local.js";
 
 export const COMMON_WORD_FAMILIES = Object.freeze([
-  "Aptos", ...FONT_SUBSTITUTION_CONTRACT.map(entry => entry.family), "Symbol", "Wingdings",
+  ...new Set(FONT_SUBSTITUTION_CONTRACT.map(entry => entry.family)), "Symbol", "Wingdings",
 ]);
 
 /** Diagnose regular faces for PDF embedding using the same policy as conversion. */

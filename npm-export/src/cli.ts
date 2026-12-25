@@ -315,6 +315,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       font.status === "substituted" || font.status === "missing" || font.status === "unverified")) {
       process.stderr.write("Font fallback was used. Try --use-local-fonts to search this machine for exact installed faces.\n");
     }
+    for (const warning of result.renderReport.warnings) {
+      if (warning.code === "page_content_clipped" || warning.code === "source_content_unplaced") {
+        process.stderr.write(`Warning: ${warning.message}\n`);
+      }
+    }
     return 0;
   } catch (error) {
     if (reportPath && error instanceof DocxodusExportError && error.report) {

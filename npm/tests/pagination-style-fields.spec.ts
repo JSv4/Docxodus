@@ -31,7 +31,7 @@ async function paginate(page: Page, html: string) {
   return page.evaluate(() => {
     const { PaginationEngine } = (window as any).DocxodusPagination;
     const engine = new PaginationEngine(document.getElementById('pagination-staging'),
-      document.getElementById('pagination-container'), { showPageNumbers: false, fragmentParagraphs: true });
+      document.getElementById('pagination-container'), { showPageNumbers: false, fragmentParagraphs: true, fragmentTables: true });
     engine.paginate();
     return Array.from(document.querySelectorAll<HTMLElement>('#pagination-container .page-box')).map(box => {
       const header = box.querySelector<HTMLElement>('.page-header')!;
@@ -53,6 +53,16 @@ test('running styles follow each physical page instead of a stale shared cache',
     heading('birch', 'BIRCH SECTION', true) + '<p>Second page body.</p>'));
   expect(pages.map(p => p.header)).toEqual(['Running ALDER SECTION', 'Running BIRCH SECTION']);
   expect(pages.map(p => p.footer)).toEqual(['Closing ALDER SECTION', 'Closing BIRCH SECTION']);
+});
+
+test('a heading in a table that stands in the page margin counts in document order', async ({ page }) => {
+  const table = `<div align="left" data-docx-table-h-anchor="text" data-docx-table-v-anchor="page" data-docx-table-v-align="bottom">
+    <table style="width:150pt">` + '<tr><td>' + heading('birch', 'BIRCH SECTION') + '</td></tr></table></div>';
+  const pages = await paginate(page, documentHtml(
+    heading('alder', 'ALDER SECTION') + table + '<p>First page body.</p><p data-page-break-before="true">Second page body.</p>', marker(), marker(true)));
+  expect(pages.map(p => [p.header, p.footer])).toEqual([
+    ['Running ALDER SECTION', 'Closing BIRCH SECTION'], ['Running BIRCH SECTION', 'Closing BIRCH SECTION']]);
+  expect(pages[0].body).toBe('ALDER SECTIONFirst page body.');
 });
 
 test('first and last on-page styles are distinct, with nearest preceding fallback', async ({ page }) => {

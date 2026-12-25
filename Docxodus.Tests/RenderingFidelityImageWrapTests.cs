@@ -12,7 +12,7 @@ namespace Docxodus.Tests;
 public class RenderingFidelityImageWrapTests
 {
     private static XElement Render(string wrap, long offset = 0, bool behind = false, int paginationMode = 1,
-        string verticalFrom = "paragraph", long verticalOffset = 0, bool inCell = false)
+        string verticalFrom = "paragraph", long verticalOffset = 0, bool inCell = false, string section = "", string settings = "")
     {
         // Text in a cell keeps the float that continuous HTML uses. The paginator lays out the body's own text.
         var (open, close) = inCell ? ("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"9360\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>", "</w:tc></w:tr></w:tbl><w:p/>") : ("", "");
@@ -38,10 +38,10 @@ public class RenderingFidelityImageWrapTests
                         </pic:pic>
                       </a:graphicData></a:graphic>
                     </wp:anchor>
-                  </w:drawing></w:r><w:r><w:t>Authored wrapping test text.</w:t></w:r></w:p>{close}</w:body>
+                  </w:drawing></w:r><w:r><w:t>Authored wrapping test text.</w:t></w:r></w:p>{close}{section}</w:body>
                 </w:document>
                 """));
-            main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings xmlns:w=\"{W.w}\"/>"));
+            main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings xmlns:w=\"{W.w}\">{settings}</w:settings>"));
         }
         return XElement.Parse(HtmlConversionOps.ConvertToHtml(stream.ToArray(),
             new HtmlConversionOptions { FabricateCssClasses = false, PaginationMode = paginationMode }));
@@ -165,6 +165,18 @@ public class RenderingFidelityImageWrapTests
         var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 127000, verticalFrom: verticalFrom, verticalOffset: verticalOffset, inCell: true);
         Assert.Contains("float: left", (string?)html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style"));
         Assert.DoesNotContain("data-docx-edge-picture", html.ToString());
+    }
+
+    /// <summary>The side a picture leaves its text on depends on the middle of the text column, which a gutter at the side
+    /// narrows and one at the top does not. The picture's middle is 235pt from the column's left edge.</summary>
+    [Theory]
+    [InlineData("<w:gutterAtTop/>", "float: left")]
+    [InlineData("", "float: right")]
+    public void AWrappingPictureMeasuresTheColumnTheGutterLeaves(string settings, string expected)
+    {
+        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 199 * 12700, paginationMode: 0, settings: settings, section:
+            "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1080\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"600\"/></w:sectPr>");
+        Assert.Contains(expected, (string?)html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style"));
     }
 
     private static XElement BodyAnchor(XElement html) =>

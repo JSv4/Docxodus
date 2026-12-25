@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { wrappedDrawing as drawing, wrappedDrawingDocx, wrappingParagraph as paragraph, wrappingWords as words,
-  type WrappedDrawing } from './docx-wrapped-drawing-fixture.js';
+import { wrappedDrawing as drawing, wrappedDrawingDocx, wrappingParagraph as paragraph, wrappingTabs as tabs,
+  wrappingWords as words, type WrappedDrawing } from './docx-wrapped-drawing-fixture.js';
 
 interface Line { page: number; top: number; spans: Array<[left: number, right: number]> }
 
@@ -262,4 +262,29 @@ test('words too long for the room beside an outline go below it whole', async ({
 test('an object without wrapping leaves the text alone', async ({ page }) => {
   const { lines } = await layOut(page, besides({ wrap: 'none' }));
   expectParts(lines.slice(0, -1), FULL);
+});
+
+for (const [name, stop, start, end] of [['left', 216, 288, 0], ['right', 468, 0, 540]] as const) for (const scale of [1, 1.3])
+  test(`text beside an object stays on its ${name} tab stop, which counts from the column, at a scale of ${scale}`, async ({ page }) => {
+    const lines = (object: string) => Array.from({ length: 6 }, (_, line) => tabs(`Item ${line}\tValue`, [[name, stop]], line ? '' : object));
+    const { lines: found } = await layOut(page, wrappedDrawingDocx(...lines(drawing({ h: ['column', 0], v: ['paragraph', 0] }))), scale);
+    expect(found).toHaveLength(6);
+    found.forEach(({ top, spans }, line) => {
+      near(top, 72 + line * 20);
+      expect(spans).toHaveLength(2);
+      near(spans[0][0], line < 4 ? 201 : 72);
+      if (start) near(spans[1][0], start); else near(spans[1][1], end);
+    });
+  });
+
+test('an object placed from the page moves the start of an earlier line, not the text on its tab stop', async ({ page }) => {
+  const { lines } = await layOut(page, wrappedDrawingDocx(tabs('Item 0\tValue', [['left', 216]]), tabs('Item 1\tValue', [['left', 216]]),
+    paragraph('End', drawing({ h: ['page', 72], v: ['page', 100], height: 20 }))));
+  expect(lines.map(({ spans }) => spans.map(([left]) => Math.round(left)))).toEqual([[72, 288], [201, 288], [201]]);
+});
+
+test('a line with a tab goes below an object that has room for text on both sides', async ({ page }) => {
+  const { lines } = await layOut(page, wrappedDrawingDocx(tabs('Item\tValue', [['left', 320]], drawing({ h: ['column', 170], v: ['paragraph', 0] }))));
+  expect(lines.map(({ spans }) => spans.map(([left]) => Math.round(left)))).toEqual([[72, 392]]);
+  expect(lines[0].top).toBeGreaterThan(132);
 });
