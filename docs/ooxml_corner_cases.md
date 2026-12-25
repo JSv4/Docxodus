@@ -6298,7 +6298,9 @@ grid describes:
   removed a column narrows the grid, the cells that stay fill it, and nothing is widened.
 - The grid describes the table *with* its inserted cells, so it says nothing about a row without
   them, and a recorded old grid can fit no row (`RP035` records five columns for a three-column
-  table). Rejected insertions are measured against the rows that keep every cell. When no row does
+  table). Rejected insertions are measured against the rows that keep every cell and were there
+  before: an inserted row has the new table's columns, so in a comparison that added a column and a
+  row it would stretch a cell of every other row. When no such row is left
   (a whole inserted column, a different inserted cell in every row, a table of one row) nothing is
   widened. That is also what makes rejection reversible for a comparison that inserted a cell into
   a row already short of the grid: the original row comes back (the redline reversibility proof
@@ -8912,6 +8914,11 @@ therefore match Word's: both show the revised document's spacing. Reject All del
 differs. Copying Word's untracked adoption would make Reject All return the revised spacing,
 which breaks the guarantee that rejecting every change gives back the original. Where the definitions
 differ, Word tracks the change too, and the two outputs agree.
+
+`DocxDiffSettings.UntrackedFormattingSource = Revised` asks for Word's rule instead: the result takes the
+revised document's `w:docDefaults` and records nothing for them. It is also the way to an accepted view that
+looks like the revised document when the difference cannot be recorded on the styles: fonts that come from a
+theme, a changed theme, or a table style's borders and shading.
 
 Opening Docxodus's redlines in Word showed one real defect. Word's Reject All restores a style
 from its `w:pPrChange` and `w:rPrChange` together, and a style with only a `w:pPrChange` has its
