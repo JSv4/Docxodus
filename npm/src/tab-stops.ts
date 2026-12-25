@@ -220,21 +220,31 @@ function shiftPast({ tabs, scale }: TabbedParagraph, range: Range): Array<() => 
     // The tab stands on its line's baseline, and the middle of a text above it only when they share the line.
     const baseline = box.getBoundingClientRect().bottom;
     const onLine = (): boolean => { const rect = range.getClientRects()[0]; return !!rect && rect.top + rect.height / 2 < baseline; };
+    const hold = (rest: ChildNode): void => {
+      const held = box.ownerDocument.createElement('span');
+      held.setAttribute(WRAPPED, '');
+      held.style.cssText = `position:relative;left:${-past / scale}px`;
+      rest.replaceWith(held);
+      held.append(rest);
+    };
+    let run: HTMLElement | undefined, below = false;
     for (const node of after) {
       range.selectNode(node);
-      if (!onLine()) break;
+      below ||= !onLine();
+      if (below) {
+        // Texts that an earlier layout split off stand in the run that moves.
+        if (runOf(node) === run) writes.push(() => hold(node as Text));
+        continue;
+      }
+      run = runOf(node);
       const wrapped = node.nodeType === 3 ? Array.from((node as Text).data.matchAll(/\S+/g))
         .find(({ index, 0: word }) => { range.setStart(node, index); range.setEnd(node, index + word.length); return !onLine(); }) : undefined;
       writes.push(() => {
         Object.assign(runOf(node).style, { position: 'relative', left: `${past / scale}px` });
         if (!wrapped) return;
-        const rest = (node as Text).splitText(wrapped.index), held = box.ownerDocument.createElement('span');
-        held.setAttribute(WRAPPED, '');
-        held.style.cssText = `position:relative;left:${-past / scale}px`;
-        rest.replaceWith(held);
-        held.append(rest);
+        hold((node as Text).splitText(wrapped.index));
       });
-      if (wrapped) break;
+      below = !!wrapped;
     }
   }
   return writes;

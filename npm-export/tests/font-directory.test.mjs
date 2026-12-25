@@ -271,15 +271,13 @@ describe("fontDirectories end to end", { concurrency: false }, () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
-  test("text in a substitute keeps the declared font's line height and average width", async () => {
+  /** The line height and the text's width in ems of a paragraph in each family, with one face that stands in for all. */
+  async function standIn(families, alternates) {
     const directory = await mkdtemp(join(tmpdir(), "docxodus-stand-in-"));
     const context = await browser.newContext();
     try {
       await writeFile(join(directory, "carlito.ttf"), await readFile(join(here, "fixtures/synthetic-carlito.ttf")));
-      // One face stands in for all four: Calibri has its widths and line box, Segoe UI and Century Gothic have neither.
-      // Alder Plain is unknown, and the document names Segoe UI as its alternate.
-      const families = ["Calibri", "Segoe UI", "Century Gothic", "Alder Plain"];
-      const result = await renderDocxArtifacts(generateFontDirectoryDocx(families, "ALDER BIRCH CEDAR", { "Alder Plain": "Segoe UI" }), {
+      const result = await renderDocxArtifacts(generateFontDirectoryDocx(families, "ALDER BIRCH CEDAR", alternates), {
         ...baseOptions, browser, outputs: ["html", "pdf"], fontDirectories: [directory],
       });
       assert.ok(result.pdf.length > 0);
@@ -289,7 +287,7 @@ describe("fontDirectories end to end", { concurrency: false }, () => {
       const page = await context.newPage();
       await page.setContent(result.html);
       await page.evaluate(() => document.fonts.ready);
-      const [calibri, segoe, gothic, alternate] = await page.evaluate(() =>
+      return await page.evaluate(() =>
         [...document.querySelectorAll(".page-box p")].map(paragraph => {
           const size = 32; // 24 pt
           const words = [...paragraph.querySelectorAll("tspan")].map(word => word.getBoundingClientRect());
@@ -298,16 +296,31 @@ describe("fontDirectories end to end", { concurrency: false }, () => {
             width: (words.at(-1).right - words[0].left) / size,
           };
         }));
-      const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 0.01, `${label}: ${actual}, not ${expected}`);
-      near(segoe.line, (2210 + 514) / 2048, "Segoe UI line height");
-      near(gothic.line, (2060 + 451) / 2048, "Century Gothic line height");
-      near(alternate.line, segoe.line, "line height by the alternate family");
-      near(segoe.width / calibri.width, 1.082, "Segoe UI width");
-      near(alternate.width, segoe.width, "width by the alternate family");
-      near(gothic.width / calibri.width, 1.178, "Century Gothic width");
     } finally {
       await context.close();
       await rm(directory, { recursive: true, force: true });
+    }
+  }
+  const near = (actual, expected, label, within = 0.01) => assert.ok(Math.abs(actual - expected) < within, `${label}: ${actual}, not ${expected}`);
+
+  test("text in a substitute keeps the declared font's line height and average width", async () => {
+    // Calibri has the face's widths and line box, Segoe UI and Century Gothic have neither.
+    // Alder Plain is unknown, and the document names Segoe UI as its alternate.
+    const [calibri, segoe, gothic, alternate] = await standIn(["Calibri", "Segoe UI", "Century Gothic", "Alder Plain"], { "Alder Plain": "Segoe UI" });
+    near(segoe.line, (2210 + 514) / 2048, "Segoe UI line height");
+    near(gothic.line, (2060 + 451) / 2048, "Century Gothic line height");
+    near(alternate.line, segoe.line, "line height by the alternate family");
+    near(segoe.width / calibri.width, 1.082, "Segoe UI width");
+    near(alternate.width, segoe.width, "width by the alternate family");
+    near(gothic.width / calibri.width, 1.178, "Century Gothic width");
+  });
+
+  test("a face chosen for the font's alternate is not fitted to the font", async () => {
+    const [calibri, metricAlternate, exactAlternate] = await standIn(["Calibri", "Segoe UI", "Century Gothic"], { "Segoe UI": "Calibri", "Century Gothic": "Carlito" });
+    for (const [face, label] of [[metricAlternate, "the alternate's own stand-in"], [exactAlternate, "the alternate itself"]]) {
+      // The test face's own line box is 0.011em lower than Calibri's.
+      near(face.line, calibri.line, `line height of ${label}`, 0.02);
+      near(face.width, calibri.width, `width of ${label}`);
     }
   });
 

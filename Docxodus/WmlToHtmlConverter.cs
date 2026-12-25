@@ -7326,16 +7326,17 @@ namespace Docxodus
         /// <summary>
         /// Hold each cell of an exact-height row to the row's content height and clip what does
         /// not fit, as Word does: a table cell grows with its content, so the row height alone
-        /// cannot express an exact rule. Each clip is the row height less the half borders the
-        /// browser lays out in the row (whole CSS pixels) and the cell's own vertical padding.
+        /// cannot express an exact rule. Each clip is the row height less the borders the browser lays
+        /// out in the row (whole CSS pixels; half of each one that two rows share) and the cell's own
+        /// vertical padding.
         /// </summary>
-        private static void ClipExactRowCells(IEnumerable<object?> cells, decimal rowHeightInPoints)
+        private static void ClipExactRowCells(IEnumerable<object?> cells, decimal rowHeightInPoints, bool sharedBorders)
         {
             var styles = cells.OfType<XElement>().Where(c => c.Name == Xhtml.td)
                 .Select(c => c.Annotation<Dictionary<string, string>>()).ToList();
             var contentHeightInPoints = rowHeightInPoints
-                - styles.Select(st => LaidOutCellBorderInPoints(st, "top")).DefaultIfEmpty(0m).Max() / 2m
-                - styles.Select(st => LaidOutCellBorderInPoints(st, "bottom")).DefaultIfEmpty(0m).Max() / 2m;
+                - (styles.Select(st => LaidOutCellBorderInPoints(st, "top")).DefaultIfEmpty(0m).Max()
+                    + styles.Select(st => LaidOutCellBorderInPoints(st, "bottom")).DefaultIfEmpty(0m).Max()) / (sharedBorders ? 2m : 1m);
             // A vertically merged cell spans later rows, so one row's height cannot bound it.
             foreach (var cell in cells.OfType<XElement>().Where(c => c.Name == Xhtml.td && c.Attribute("rowspan") == null))
             {
@@ -7425,7 +7426,8 @@ namespace Docxodus
                 var borderHalves = cellsInRow.Select(c => DeclaredBorderInPoints(c, W.top)).DefaultIfEmpty(0m).Max() / 2m
                     + cellsInRow.Select(c => DeclaredBorderInPoints(c, W.bottom)).DefaultIfEmpty(0m).Max() / 2m;
                 if (heightRule == "exact")
-                    ClipExactRowCells(cells, heightInPoints);
+                    ClipExactRowCells(cells, heightInPoints,
+                        element.Ancestors(W.tbl).FirstOrDefault() is not { } table || Internal.TableCellSpacing.Of(table) <= 0);
                 else
                     heightInPoints += borderHalves + TableRowVerticalMarginsInPoints(element);
                 style.AddIfMissing("height",

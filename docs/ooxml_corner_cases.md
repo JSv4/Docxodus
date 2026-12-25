@@ -6820,10 +6820,10 @@ beside eighty rows.
 ```xml
 <w:tc><w:p/>                                      <!-- the outer table's only cell -->
   <w:tbl>
-    <w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>RowanSpan</w:p></w:tc>
-          <w:tc><w:p>Rowan01</w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>RowanSpan</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Rowan01</w:t></w:r></w:p></w:tc></w:tr>
     <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
-          <w:tc><w:p>Rowan02</w:p></w:tc></w:tr>   <!-- … to Rowan80 -->
+          <w:tc><w:p><w:r><w:t>Rowan02</w:t></w:r></w:p></w:tc></w:tr>   <!-- … to Rowan80 -->
   </w:tbl><w:p/></w:tc>
 ```
 
@@ -6836,8 +6836,9 @@ No Word output was captured for these two documents. One rule (`recoverOversized
 serves a table in the page body and a table in a cell: a group taller than the page is cut between its
 rows, and its first rows start right under the content before it instead of on a new page. As before,
 a group with a repeated header row or an exact-height
-row stays whole. A block that still fits no page is exported and named in the render report (see
-"Readiness and diagnostics" in `docs/architecture/standalone_paginated_export.md`). Tests:
+row stays whole. A block that still fits no page is exported and named in the render report; with
+`unsupportedContent: "strict"` the export fails with `pagination_failure` instead (see "Readiness and
+diagnostics" in `docs/architecture/standalone_paginated_export.md`). Tests:
 `pagination-oversized-merge.spec.ts`, `export-incomplete-content.spec.ts`.
 
 ## External relationship targets `System.Uri` cannot parse (issue #1388)
@@ -8260,7 +8261,7 @@ The rules:
   are measured in Word: for a 108pt diamond at the column's left edge, Word sets one word left of it on two of its seven
   lines and starts the first line at 145.8pt. The export sets plain paragraphs beside one outline this way
   (`contourRows`); other text takes the outline along the whole line.
-- `w:wrapText="left"`, `"right"` and `"largest"` keep the text on that side.
+- `wrapText="left"`, `"right"` and `"largest"` keep the text on that side.
 - Tab stops count from the column's edge, not from the object: for the picture above with a left stop at 216pt, the line
   starts at 201pt and the text after its tab at 288pt, as in LibreOffice.
 - A table that does not fit beside an object starts below it.
@@ -11032,6 +11033,8 @@ converter used to lay such a table out where the file has it, at the column's le
   text). (MS-OI29500 2.1.162.)
 - The horizontal offset places the table's edge in compatibility mode 15 and its first cell's text before that. An
   alignment places the whole table, also when it is wider than the frame. `w:jc` and `w:tblInd` do not count.
+- With facing pages (`w:mirrorMargins`) the frames are those of the page the table stands on: one placed from the paper is
+  at the same place on both, and `w:tblpXSpec="outside"` is the right side of an odd page and the left side of an even one.
 - With `w:vertAnchor="text"` the offset starts where the content before the table ends, its space after included.
 - Text that fits above the table, less `w:topFromText`, stands above it, line by line. The rest goes on below it, after
   `w:bottomFromText`. A table placed above text that comes before it in the file pushes that text below itself.

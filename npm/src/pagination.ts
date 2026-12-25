@@ -2522,24 +2522,29 @@ export class PaginationEngine {
    */
   private alignFloatingTables(story: HTMLElement, dims: PageDimensions, placed = false): void {
     for (const box of Array.from(story.querySelectorAll<HTMLElement>(':scope > [data-docx-table-h-anchor]'))) {
-      const { docxTableHAnchor: anchor, docxTableHAlign: align, docxTableHOffset: offset } = box.dataset;
-      let start = 0, size = '100%';
-      // A column does not know where on the page it stands, so there a table keeps to its text.
-      const column = anchor !== 'text' && story.dataset.paginationColumns === 'true';
-      if (anchor !== 'text' && !column) {
-        const frame = this.horizontalAnchorReference(anchor!, dims, 1, { staticLeft: 0, paragraphLeft: 0, paragraphWidth: 0 });
-        start = frame.start - dims.marginLeft;
-        size = `${frame.size}pt`;
-      }
-      box.style.marginLeft = `${start + Number(column ? 0 : offset ?? 0)}pt`;
+      this.alignFloatingTable(box, dims, story.dataset.paginationColumns === 'true');
       if (!placed) box.style.marginTop = `${box.dataset.docxTableAbove ?? 0}pt`;
-      if (!align) continue;
-      box.style.width = size;
-      box.style.display = 'flex';
-      box.style.justifyContent = align === 'center' ? 'center' : align === 'right' || align === 'outside' ? 'right' : 'left';
-      const table = box.lastElementChild as HTMLElement;
-      if (table.dataset.docxFixedWidth === 'true') table.style.flexShrink = '0';
     }
+  }
+
+  private alignFloatingTable(box: HTMLElement, dims: PageDimensions, inColumn = false): void {
+    const { docxTableHAnchor: anchor, docxTableHAlign: align, docxTableHOffset: offset } = box.dataset;
+    let start = 0, size = '100%';
+    // A column does not know where on the page it stands, so there a table keeps to its text.
+    const column = anchor !== 'text' && inColumn;
+    if (anchor !== 'text' && !column) {
+      const frame = this.horizontalAnchorReference(anchor!, dims, 1, { staticLeft: 0, paragraphLeft: 0, paragraphWidth: 0 });
+      start = frame.start - dims.marginLeft;
+      size = `${frame.size}pt`;
+    }
+    box.style.marginLeft = `${start + Number(column ? 0 : offset ?? 0)}pt`;
+    if (!align) return;
+    box.style.width = size;
+    box.style.display = 'flex';
+    const right = align === 'right' || align === (this.mirroredPages.has(dims) ? 'inside' : 'outside');
+    box.style.justifyContent = align === 'center' ? 'center' : right ? 'right' : 'left';
+    const table = box.lastElementChild as HTMLElement;
+    if (table.dataset.docxFixedWidth === 'true') table.style.flexShrink = '0';
   }
 
   /** Only converter comment shells may be split recursively; retain custom HTML intact. */
@@ -3388,6 +3393,8 @@ export class PaginationEngine {
     let groupLeft = NaN, groupWidth = NaN;
     for (const element of content) {
       const section = this.horizontalSectionDimensions(element, dims);
+      // The section's tables were measured with the margins of an odd page.
+      if (this.mirrorMargins && element.dataset.docxTableHAnchor) this.alignFloatingTable(element, section);
       if (section.marginLeft === dims.marginLeft && section.contentWidth === dims.contentWidth) {
         host.appendChild(element);
         group = undefined;
@@ -8990,6 +8997,8 @@ export class PaginationEngine {
 
     // Floating objects need the final page and anchor-paragraph boxes. Resolve them only after
     // append, when getBoundingClientRect() is meaningful, and lift them out of content clipping.
+    if (this.mirrorMargins) for (const story of Array.from(pageBox.querySelectorAll<HTMLElement>('[data-docx-story-flow],[data-docx-frame-story]')))
+      this.alignFloatingTables(story, dims, true);
     this.prepareFlow(pageBox, dims, pageNumber);
     this.positionTextFrames(pageBox, dims, pageNumber);
     // One page-wide pass includes running stories and compares all drawings in the same

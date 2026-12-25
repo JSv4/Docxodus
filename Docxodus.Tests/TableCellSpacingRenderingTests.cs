@@ -78,6 +78,15 @@ public class TableCellSpacingRenderingTests
     }
 
     [Fact]
+    public void ExactRowOfSpacedCells_LeavesRoomForTheWholeBordersOfItsCells()
+    {
+        // Each cell of the 20pt row has its own 1pt borders, which a browser draws 0.75pt wide.
+        var table = Table(Properties("<w:tblCellSpacing w:w='15' w:type='dxa'/>"), "<w:trPr><w:trHeight w:val='400' w:hRule='exact'/></w:trPr>");
+
+        Assert.All(Cells(table), cell => Assert.Contains("height: 18.5pt;", Style(cell.Elements().Single())));
+    }
+
+    [Fact]
     public void ARowsOwnSpacing_CountsForATableThatStatesNone()
     {
         var table = Table(Properties(""), "<w:trPr><w:tblCellSpacing w:w='20' w:type='dxa'/></w:trPr>");

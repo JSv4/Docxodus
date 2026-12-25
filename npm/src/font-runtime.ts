@@ -1037,15 +1037,18 @@ function restoreUse(use: TextFaceUse): void {
 }
 
 /**
- * The `@font-face` descriptors that give a substitute the line box and average width of the family it stands in for:
- * the first of the request's families that has it as a substitute. `size-adjust` scales the overrides too, so they are
- * divided by it.
+ * The `@font-face` descriptors that give a substitute the line box and average width of the family it stands in for,
+ * found in the order in which the resolver chooses: families the document names and faces with their widths come before
+ * approximations. `size-adjust` scales the overrides too, so they are divided by it.
  */
 function substituteAdjustment(outcome: FontResolverOutcome, families: readonly string[]): string {
   if (outcome.status !== "substituted" || !outcome.resolvedFamily) return "";
   const resolved = fontFamilyKey(outcome.resolvedFamily);
-  const entry = families.map((family) => FONT_SUBSTITUTION_CONTRACT.find((candidate) =>
-    fontFamilyKey(candidate.family) === fontFamilyKey(family) && fontFamilyKey(candidate.substitute) === resolved)).find(Boolean);
+  const entry = [true, false].flatMap((metricCompatible) => families.flatMap((family) => [
+    ...(metricCompatible && fontFamilyKey(family) === resolved ? [null] : []),
+    ...FONT_SUBSTITUTION_CONTRACT.filter((candidate) => candidate.metricCompatible === metricCompatible
+      && fontFamilyKey(candidate.family) === fontFamilyKey(family) && fontFamilyKey(candidate.substitute) === resolved),
+  ]))[0];
   if (!entry) return "";
   const scale = entry.widthScale ?? 1;
   const percent = (value: number): string => `${Number((value * 100).toFixed(4))}%`;
