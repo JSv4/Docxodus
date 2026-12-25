@@ -31,6 +31,7 @@ import {
 } from "./markup-balloons.js";
 import { BalloonAppendix } from "./balloon-appendix.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
+import { drawPageBorders } from "./page-borders.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
 
@@ -996,6 +997,7 @@ export class PaginationEngine {
   private footnoteRegistry: FootnoteRegistry;
   private footnoteSeparator: HTMLElement | null = null;
   private footnoteContinuationSeparator: HTMLElement | null = null;
+  private readonly borderedSections = new Map<number, HTMLElement>();
   private commentMarginRegistry: Map<string, HTMLElement>;
   private commentReturnLinks: Array<{
     href: string;
@@ -1304,6 +1306,7 @@ export class PaginationEngine {
     const referencedCommentIds = new Set<string>();
     for (const section of sectionsToProcess) {
       this.checkpoint();
+      if (section.dataset.pageBorders) this.borderedSections.set(Number(section.dataset.sectionIndex), section);
       this.prepareSourceTextBoxSizes(section, parseSectionDimensions(section));
       this.collectExpectedSourceAnchors(section, this.expectedPageMapAnchorIds, true);
       for (const reference of Array.from(section.querySelectorAll<HTMLElement>("[data-footnote-id]"))) {
@@ -8633,6 +8636,13 @@ export class PaginationEngine {
         footerDiv.appendChild(clonedfooterDiv);
       }
       pageBox.appendChild(footerDiv);
+    }
+
+    // The page's borders lie on top of its text, and its margin comments on top of them.
+    const bordered = this.borderedSections.get(sectionIndex);
+    if (bordered && !isSectionFiller) {
+      drawPageBorders(pageBox, bordered, dims, bands, pageInSection, !!headerSource, !!footerSource);
+      pageBox.append(...Array.from(pageBox.querySelectorAll(`:scope > .${this.cssPrefix}comment-margin`)));
     }
 
     // Add page number (will be hidden by CSS if document has footer)

@@ -7598,14 +7598,16 @@ namespace Docxodus
 
         private static object CreateSectionDivs(WordprocessingDocument wordDoc, WmlToHtmlConverterSettings settings, XElement element)
         {
-            // A registry needs the source section identity even when adjacent properties match.
+            // A registry needs the source section identity even when adjacent properties match, and so do page
+            // borders that are not the same on a section's first page.
             // Plain flow output can still combine sections with identical formatting.
             var groupedIntoDivs = element
                 .Elements()
                 .GroupAdjacent(e => {
                     var section = e.Annotation<SectionAnnotation>()?.SectionElement;
-                    return settings.RenderHeadersAndFooters && settings.RenderHeaderFooterRegistry
-                        && settings.RenderPagination != PaginationMode.Paginated
+                    return (settings.RenderPagination == PaginationMode.Paginated
+                            ? (string?)section?.Element(W.pgBorders)?.Attribute(W.display) is "firstPage" or "notFirstPage"
+                            : settings.RenderHeadersAndFooters && settings.RenderHeaderFooterRegistry)
                         ? (object?)section ?? ""
                         : section?.ToXmlString() ?? "";
                 });
@@ -7693,6 +7695,9 @@ namespace Docxodus
                         div.Add(new XAttribute("data-page-num-start", pgStart));
                     if ((string?)pgNumType?.Attribute(W.fmt) is { } pgFmt)
                         div.Add(new XAttribute("data-page-num-fmt", pgFmt));
+
+                    if (settings.RenderPagination == PaginationMode.Paginated)
+                        div.Add(PageBorderAttributes(wordDoc, sectAnnotation?.SectionElement!.Element(W.pgBorders)));
 
                     sectionIndex++;
                     return div;
@@ -8034,6 +8039,40 @@ namespace Docxodus
 
         private static XElement? SettingsRoot(WordprocessingDocument wordDoc) =>
             wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root;
+
+        /// <summary>
+        /// A section's page borders (<c>w:pgBorders</c>) for the paginated view, which draws them on each page:
+        /// <c>data-page-borders</c> says what they are measured from, on which pages and in which layer they
+        /// stand and whether they go around the header and footer, and <c>data-page-border-{side}</c> gives a
+        /// side's distance and line width in points, its CSS line style and its colour. Word's art borders have
+        /// no line to draw.
+        /// </summary>
+        private static IEnumerable<XAttribute> PageBorderAttributes(WordprocessingDocument wordDoc, XElement? borders)
+        {
+            static string? Style(XElement side) => (string?)side.Attribute(W.val) is not { } type ? null
+                : type == "thick" ? "solid" : BorderStyleMap.TryGetValue(type, out var style) ? style.CssName : null;
+            var sides = borders?.Elements().Where(side => Style(side) != null).ToList();
+            if (sides == null || sides.Count == 0) yield break;
+            decimal Number(XElement side, XName name) =>
+                decimal.TryParse((string?)side.Attribute(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : 0m;
+            var compatibility = SettingsRoot(wordDoc);
+            yield return new XAttribute("data-page-borders", string.Join(" ", new[]
+            {
+                (string?)borders!.Attribute(W.offsetFrom) ?? "text",
+                (string?)borders.Attribute(W.display) ?? "allPages",
+                (string?)borders.Attribute(W.zOrder) ?? "front",
+                IsOnOffPropertyEnabled(compatibility?.Element(W.bordersDoNotSurroundHeader)) ? null : "header",
+                IsOnOffPropertyEnabled(compatibility?.Element(W.bordersDoNotSurroundFooter)) ? null : "footer",
+            }.Where(word => word != null)));
+            foreach (var side in sides)
+            {
+                var color = ResolveThemeColor(side, W.color, W.themeColor, W.themeTint, W.themeShade, GetThemeColorScheme(side));
+                yield return new XAttribute("data-page-border-" + side.Name.LocalName, string.Format(NumberFormatInfo.InvariantInfo,
+                    "{0:0.##} {1:0.###} {2} {3}", Number(side, W.space), Math.Min(96m, Math.Max(2m, Number(side, W.sz))) / 8m,
+                    Style(side),
+                    color is null or "auto" ? "black" : ConvertColor(color)));
+            }
+        }
 
         private static int ReadCompatibilityMode(WordprocessingDocument wordDoc)
         {

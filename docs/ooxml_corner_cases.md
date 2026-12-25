@@ -10776,3 +10776,47 @@ Folded and two-on-one printing itself is not laid out.
 
 Code: `PageDimensions.FromSectionProperties` in `Docxodus/WmlToHtmlConverter.cs`, `mirrored` in `npm/src/pagination.ts`.
 Tests: `PageGutterTests`, `npm/tests/mirror-margins.spec.ts`, `npm/tests/export-page-gutter.spec.ts`.
+
+## Page borders: a distance from the paper is to a line's outer edge, and one from the text to its inner edge
+
+```xml
+<w:sectPr>…
+  <w:pgBorders w:offsetFrom="text">
+    <w:top w:val="single" w:sz="8" w:space="4" w:color="FF0000"/>
+    …
+  </w:pgBorders>
+</w:sectPr>
+```
+
+`w:pgBorders` (ECMA-376 17.6.10) used to be left out. Every page of the section now gets the lines, by these rules:
+
+- `w:offsetFrom` is `text` when omitted. `w:space` then lies between the text margin and the line. With `page` it lies
+  between the paper's edge and the line. Neither counts the line's own width.
+- Placed from the text, the borders go around the header and footer of the page, which may be closer to the paper than the
+  margins are. `w:bordersDoNotSurroundHeader` and `w:bordersDoNotSurroundFooter` in the settings part (17.15.1.15 and
+  17.15.1.14) leave them outside.
+- `w:display` keeps the borders to the section's first page or to all others, and `w:zOrder="back"` puts them behind the text.
+- A side without a line leaves its neighbours to end at the text margin.
+- A double border is two lines of the stated size, one size apart, the second inside the first.
+
+Letter paper, one-inch margins, header and footer half an inch from the paper, 12pt Liberation Serif. The middle of the
+top and left lines and the ends of the top line, in points from the paper's top left:
+
+| Fixture | LibreOffice 24.2 | Docxodus |
+|---|---|---|
+| 24pt from the page, 1pt line | 24.5 / 24.5, 24 to 588 | the same |
+| 24pt from the page, 6pt line | 27 / 27, 24 to 588 | the same |
+| 4pt from the text, 1pt line | 67.5 / 67.5, 67 to 545 | the same |
+| 4pt from the text, header and footer | 31.5 / 67.5, 67 to 545 | the same |
+| the same, with the "do not surround" settings | 31.5 / 67.5 (ignored) | 67.5 / 67.5 |
+| 24pt from the page, 1.5pt double | 24.8 and 27.8, 24 to 588 and 27 to 585 | the same |
+| only a top border, 24pt from the page | 24.5, 72 to 540 | the same |
+| `w:display="firstPage"`, two pages | both pages (ignored) | the first page |
+
+Word was not measured. The two rows where LibreOffice ignores a setting follow the standard's text for it.
+
+**Not covered.** Art borders (`w:val="apples"` and the like) need pictures the document does not carry. `w:shadow` and
+`w:frame` are ignored, and wave, emboss and engrave lines are drawn plain. Continuous HTML has no pages to frame.
+
+Code: `PageBorderAttributes` in `Docxodus/WmlToHtmlConverter.cs`, `npm/src/page-borders.ts`. Tests: `PageBorderTests`,
+`npm/tests/page-borders.spec.ts`, `npm/tests/export-page-borders.spec.ts`.

@@ -23,6 +23,9 @@ All notable changes to this project will be documented in this file.
 - HTML and PDF: `outset` and `inset` borders are as wide as the document states, not always 4.5pt, which had moved the text next to them.
 - HTML and PDF: automatic paragraph spacing (`w:beforeAutospacing`, `w:afterAutospacing`) applies to a paragraph whose mark is a tracked insertion, and next to a table whose rows are. It fell back to the stated values, usually 5pt instead of 14pt, so new text in a redline sat too close together.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
+- Page borders (`w:pgBorders`) are drawn in the PDF export and in the page view. They were left out.
+  - Their distance is taken from the paper or from the text, on all pages of the section, its first page or all but that, and in front of the text or behind it. Borders placed from the text go around the header and footer unless the document says not to.
+  - Art borders and the shadow option are still not drawn. Wavy and embossed lines are drawn plain.
 - Accepting or rejecting a comparison gives back the document compared in four cases where it did not:
   - A text box that gained or lost a paragraph, in a paragraph that follows an added or removed one, kept an empty paragraph too many. `RevisionProcessor` left the changes inside a text box half resolved when the paragraph around it was joined to another.
   - Rejecting an added column and an added row together widened a cell in the rows that were there before.
