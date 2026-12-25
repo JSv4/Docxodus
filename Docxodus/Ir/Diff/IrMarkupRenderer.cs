@@ -674,8 +674,9 @@ internal static partial class IrMarkupRenderer
             k--;
         if (k < 0 || blocks[k].Name != W.p || MarkOf(blocks[k]) is not null)
             return false;
-        // Text that is in no revision is on both sides, so the mark is an input's own pending one, stamped like this one.
-        if (blocks.Skip(k + 1).Take(end - k).Descendants(W.r).Any(run => !run.Ancestors().Any(e => TrackedRevisionNames.Contains(e.Name))))
+        // Text that would outlive its paragraph's mark: that mark is an input's own pending one, stamped like this one.
+        var (goes, moves) = mark.Name == W.del ? (W.del, W.moveFrom) : (W.ins, W.moveTo);
+        if (blocks.Skip(k + 1).Take(end - k).Descendants(W.r).Any(run => !run.Ancestors().Any(e => e.Name == goes || e.Name == moves)))
             return false;
 
         var (kept, last) = (blocks[k], blocks[end]);

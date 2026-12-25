@@ -651,20 +651,24 @@ public class DocxDiffGapArrangementTests
     }
 
     [Theory]
-    [InlineData("ins")]
-    [InlineData("del")]
-    public void PendingLastMark_OfLiveTextInAHeaderNeitherSideEdits_StaysWhereItIs(string kind)
+    [InlineData("ins", "<w:r><w:t>golf hotel</w:t></w:r>")]
+    [InlineData("del", "<w:r><w:t>golf hotel</w:t></w:r>")]
+    // The text goes with the other answer than the mark does.
+    [InlineData("ins", "<w:del><w:r><w:delText>golf hotel</w:delText></w:r></w:del>")]
+    [InlineData("del", "<w:ins><w:r><w:t>golf hotel</w:t></w:r></w:ins>")]
+    public void PendingLastMark_OfTextThatStaysInAHeaderNeitherSideEdits_StaysWhereItIs(string kind, string text)
     {
         // Stamped as this comparison stamps its own marks, so that only the text beside it tells them apart.
         string stamp = $"w:id=\"7\" w:author=\"{DocxDiffSettings.DefaultAuthorForRevisions}\" w:date=\"{Docxodus.Ir.Diff.IrDiffSettings.DeterministicEpoch}\"";
         string header = $"<w:hdr xmlns:w=\"{W}\"><w:p><w:r><w:t>head</w:t></w:r></w:p>" +
-            $"<w:p><w:pPr><w:rPr><w:{kind} {stamp}/></w:rPr></w:pPr><w:r><w:t>golf hotel</w:t></w:r></w:p></w:hdr>";
+            $"<w:p><w:pPr><w:rPr><w:{kind} {stamp}/></w:rPr></w:pPr>{text.Replace("<w:ins>", $"<w:ins {stamp}>").Replace("<w:del>", $"<w:del {stamp}>")}</w:p></w:hdr>";
         var (left, right) = (WithHeader(StoriesDoc("body text"), header), WithHeader(StoriesDoc("body text", "tail"), header));
         var redline = DocxDiff.Compare(left, right);
 
         Assert.Equal(new[] { null, kind.ToUpperInvariant() }, HeaderParas(redline).Select(ParaMark));
-        foreach (var resolved in new[] { RevisionProcessor.AcceptRevisions(redline), RevisionProcessor.RejectRevisions(redline) })
-            Assert.Equal(new[] { "head", "golf hotel" }, HeaderParas(resolved).Select(p => p.Value));
+        // The answer that takes the mark away leaves the text, in a paragraph of its own.
+        var resolved = kind == "del" ? RevisionProcessor.AcceptRevisions(redline) : RevisionProcessor.RejectRevisions(redline);
+        Assert.Equal(new[] { "head", "golf hotel" }, HeaderParas(resolved).Select(p => p.Value));
 
         static IEnumerable<XElement> HeaderParas(WmlDocument doc) => Stories(doc).Single(s => s.Name == W + "hdr").Elements(W + "p");
     }
