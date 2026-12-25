@@ -100,6 +100,65 @@ public class RevisionPresentationTests
     }
 
     [Fact]
+    public void Word_RevisedTextThatSetsItsOwnColour_PrintsInTheRevisionsColour()
+    {
+        const string blue = "<w:rPr><w:color w:val='0000FF'/></w:rPr>";
+        var (html, _) = Convert(RevisionPresentation.Word, body:
+            $"<w:p><w:r>{blue}<w:t>kept</w:t></w:r>" +
+            $"<w:ins w:id='1' w:author='Alice'><w:r>{blue}<w:t>added</w:t></w:r>" +
+            $"<w:del w:id='2' w:author='Bob'><w:r>{blue}<w:delText>withdrawn</w:delText></w:r></w:del></w:ins>" +
+            $"<w:moveTo w:id='3' w:author='Bob'><w:r>{blue}<w:t>moved</w:t></w:r></w:moveTo></w:p>");
+
+        Assert.Contains("color: #0000FF", RunStyle(html, "kept"));
+        foreach (var revised in new[] { "added", "withdrawn", "moved" })
+            Assert.DoesNotContain("color:", RunStyle(html, revised));
+        // The colour then comes from the innermost revision: Bob's deletion inside Alice's insertion is Bob's.
+        Assert.Contains("rev-author-1", Classes(html.Descendants(X + "del").Single(d => d.Value == "withdrawn")));
+    }
+
+    [Theory]
+    [InlineData(RevisionPresentation.Docxodus, true)]
+    [InlineData(RevisionPresentation.Word, false)]
+    public void RevisedTextKeepsItsOwnColour_WhereWordsRevisionColoursAreNotPrinted(RevisionPresentation presentation, bool shown)
+    {
+        var (html, _) = Convert(presentation, showInsertionsAndDeletions: shown, body:
+            "<w:p><w:ins w:id='1' w:author='Alice'><w:r><w:rPr><w:color w:val='0000FF'/></w:rPr><w:t>added</w:t></w:r></w:ins></w:p>");
+
+        Assert.Contains("color: #0000FF", RunStyle(html, "added"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    // A section break in the paragraph's properties does not make its deleted words a bare section mark,
+    // which gets a box one twip tall.
+    [InlineData("<w:sectPr/>")]
+    public void Word_WhollyDeletedParagraph_HoldsOnlyItsDeletedText(string properties)
+    {
+        var (html, _) = Convert(RevisionPresentation.Word, body:
+            "<w:p><w:r><w:t>Before.</w:t></w:r></w:p>" +
+            $"<w:p><w:pPr>{properties}</w:pPr><w:del w:id='1' w:author='Alice'><w:r><w:delText>removed</w:delText></w:r></w:del></w:p>" +
+            "<w:p><w:r><w:t>After.</w:t></w:r></w:p>");
+
+        var paragraph = html.Descendants(X + "del").Single().Ancestors(X + "p").Single();
+        Assert.Equal("removed", paragraph.Value);
+        Assert.DoesNotContain("0.05pt", (string?)paragraph.Attribute("style"));
+    }
+
+    [Theory]
+    // Nothing deleted to show, deleted text of no characters, and the editor's presentation, which types into it.
+    [InlineData(RevisionPresentation.Word, true, "")]
+    [InlineData(RevisionPresentation.Word, true, "<w:del w:id='1' w:author='Alice'><w:r><w:delText></w:delText></w:r></w:del>")]
+    [InlineData(RevisionPresentation.Word, false, "<w:del w:id='1' w:author='Alice'><w:r><w:delText>gone</w:delText></w:r></w:del>")]
+    [InlineData(RevisionPresentation.Docxodus, true, "<w:del w:id='1' w:author='Alice'><w:r><w:delText>gone</w:delText></w:r></w:del>")]
+    public void ParagraphThatShowsNoText_KeepsThePlaceholderOfItsLine(RevisionPresentation presentation, bool showDeleted, string content)
+    {
+        var (html, _) = Convert(presentation, showDeletedContent: showDeleted, body:
+            $"<w:p>{content}</w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>");
+
+        Assert.EndsWith("\u00A0", html.Descendants(X + "p").First().Value);
+    }
+
+    [Fact]
     public void Docxodus_Default_KeepsItsOwnPresentation()
     {
         var (html, css) = Convert(RevisionPresentation.Docxodus);
@@ -123,6 +182,9 @@ public class RevisionPresentationTests
         Assert.DoesNotContain("rev-author-", defaultHtml);
     }
 
+    private static string RunStyle(XElement html, string text) =>
+        (string?)html.Descendants(X + "span").Single(s => !s.HasElements && s.Value == text).Attribute("style") ?? string.Empty;
+
     private static List<string> Classes(XElement e) =>
         ((string?)e.Attribute("class") ?? string.Empty).Split(' ', System.StringSplitOptions.RemoveEmptyEntries).ToList();
 
@@ -139,7 +201,8 @@ public class RevisionPresentationTests
     }
 
     private static (XElement Html, string Css) Convert(RevisionPresentation presentation,
-        Dictionary<string, string>? authorColors = null, string body = Body)
+        Dictionary<string, string>? authorColors = null, string body = Body,
+        bool showInsertionsAndDeletions = true, bool showDeletedContent = true)
     {
         var html = WmlToHtmlConverter.ConvertToHtml(new WmlDocument("rev.docx", Docx(body)),
             new WmlToHtmlConverterSettings
@@ -148,6 +211,8 @@ public class RevisionPresentationTests
                 RenderTrackedChanges = true,
                 RevisionPresentation = presentation,
                 AuthorColors = authorColors,
+                ShowInsertionsAndDeletions = showInsertionsAndDeletions,
+                ShowDeletedContent = showDeletedContent,
             });
         var parsed = XElement.Parse(html.ToString());
         return (parsed, string.Concat(parsed.Descendants(X + "style").Select(s => s.Value)));

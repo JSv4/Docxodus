@@ -419,6 +419,17 @@ export enum DocxDiffRevisionGranularity {
 }
 
 /**
+ * Whose document defaults, theme and table styles a redline uses. Integer values
+ * match the .NET `DocxDiffFormattingSource` enum positions.
+ */
+export enum DocxDiffFormattingSource {
+  /** The original's, so rejecting every change restores its look (the default). */
+  Original = 0,
+  /** The revised document's, so the redline and its accepted view look like it. */
+  Revised = 1,
+}
+
+/**
  * How DocxDiff compares run formatting. Integer values match the .NET
  * `DocxDiffFormatComparison` enum positions.
  */
@@ -517,6 +528,16 @@ export interface DocxDiffSettings {
    * Consolidate keeps cell-level revisions regardless.
    */
   trackCellInsertionsAndDeletions?: boolean;
+
+  /**
+   * Which document supplies the formatting a redline cannot track: the document defaults, the theme and
+   * the definitions of table styles both documents have. Default `Original`: rejecting every change gives
+   * back the original's look, and a difference in this formatting may not show after accepting. With
+   * `Revised` the redline and its accepted view look like the revised document, and rejecting restores the
+   * original's text and tracked formatting in the revised document's defaults, theme and table styles.
+   * Not used by consolidation.
+   */
+  untrackedFormattingSource?: DocxDiffFormattingSource;
 }
 
 /**

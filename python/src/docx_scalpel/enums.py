@@ -32,6 +32,7 @@ __all__ = [
     "DocxDiffRevisionType",
     "DocxDiffRevisionGranularity",
     "DocxDiffFormatComparison",
+    "DocxDiffFormattingSource",
     "TrackedChangeMode",
     "RevisionAuthorNameStatus",
     "AnchorRenderMode",
@@ -569,6 +570,17 @@ class DocxDiffRevisionGranularity(IntEnum):
 
     FINE = 0
     WML_COMPARER_COMPATIBLE = 1
+
+
+class DocxDiffFormattingSource(IntEnum):
+    """Whose document defaults, theme and table styles a redline uses.
+
+    ``ORIGINAL`` (the default) keeps the original's; ``REVISED`` takes the
+    revised document's. Integer-coded to match the .NET enum positions.
+    """
+
+    ORIGINAL = 0
+    REVISED = 1
 
 
 class DocxDiffFormatComparison(IntEnum):
