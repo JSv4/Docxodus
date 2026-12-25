@@ -6772,12 +6772,14 @@ namespace Docxodus
             if (fixedLayout && style.ContainsKey("width"))
                 style.AddIfMissing("table-layout", "fixed");
             if (authoredWidth) style.AddIfMissing("max-width", "none");
-            var tblpPr = element.Elements(W.tblPr).Elements(W.tblpPr).FirstOrDefault();
+            var tblpPr = FloatingTablePosition(element);
+            // The paginated view puts a floating table outside other tables where Word does.
+            var placed = tblpPr != null && settings.RenderPagination == PaginationMode.Paginated && !element.Ancestors(W.tbl).Any();
             var tblInd = element.Elements(W.tblPr).Elements(W.tblInd).FirstOrDefault();
             var indent = (string?)tblInd?.Attribute(W.type) == "dxa"
                 ? WordprocessingMLUtil.AttributeToTwips(tblInd!.Attribute(W._w)) / 20m
                 : null;
-            var leadingEdge = indent;
+            var leadingEdge = placed ? null : indent;
             // Formatting assembly has now resolved alignment inherited from a table style.
             var jc = (string?)element.Elements(W.tblPr).Elements(W.jc).Attributes(W.val).FirstOrDefault() ?? "left";
             if (tblpPr == null && jc is "left" or "start"
@@ -6815,8 +6817,9 @@ namespace Docxodus
             // Handle table spacing from w:tblpPr (floating table positioning properties)
             if (tblpPr != null)
             {
+                // The distance above keeps text away from the table; it does not move the table.
                 var topFromText = WordprocessingMLUtil.AttributeToTwips(tblpPr.Attribute(W.topFromText));
-                if (topFromText != null && topFromText > 0)
+                if (topFromText != null && topFromText > 0 && !placed)
                     style.AddIfMissing("margin-top",
                         string.Format(NumberFormatInfo.InvariantInfo, "{0}pt", topFromText / 20m));
 
@@ -6908,8 +6911,9 @@ namespace Docxodus
             }
             var tableDiv = new XElement(Xhtml.div,
                 dir,
-                jcToUse,
+                placed ? new XAttribute("align", "left") : jcToUse,
                 table);
+            if (placed) StampFloatingTablePosition(tableDiv, element, tblpPr!);
             // Auto margins clamp at zero when a table exceeds its text column. Flex centering
             // places the resolved grid equally into both margins without reducing its width.
             if (authoredWidth && jc == "center" && tblpPr == null)
@@ -6919,6 +6923,55 @@ namespace Docxodus
                     { { "display", "flex" }, { "justify-content", "center" } });
             }
             return tableDiv;
+        }
+
+        /// <summary>
+        /// The table's <c>w:tblpPr</c>, or null where Word lays the table out in the text all the same
+        /// (MS-OI29500 2.1.162): an empty one, one in a text box, note or comment, and one that says
+        /// "at the text's edge" without a vertical position of its own.
+        /// </summary>
+        private static XElement? FloatingTablePosition(XElement table)
+        {
+            var position = table.Elements(W.tblPr).Elements(W.tblpPr).FirstOrDefault();
+            bool IsZero(XName offset, XName alignment) => position!.Attribute(alignment) == null
+                && (WordprocessingMLUtil.AttributeToDecimalTwips(position.Attribute(offset)) ?? 0m) == 0m;
+            return position == null || !position.Attributes().Any(a => a.Name.Namespace == W.w)
+                || table.Ancestors().Any(a => a.Name == W.txbxContent || a.Name == W.footnote || a.Name == W.endnote || a.Name == W.comment)
+                || IsZero(W.tblpX, W.tblpXSpec) && IsZero(W.tblpY, W.tblpYSpec)
+                    && (string?)position.Attribute(W.horzAnchor) is null or "text" && (string?)position.Attribute(W.vertAnchor) != "text"
+                ? null : position;
+        }
+
+        /// <summary>
+        /// What the paginated view needs to place a floating table: per axis its anchor, and an alignment or an
+        /// offset in points. Omitted anchors are Word's: the text column and the page's top margin.
+        /// </summary>
+        private static void StampFloatingTablePosition(XElement box, XElement table, XElement position)
+        {
+            // Word stores a twip more than the offset it means, so that zero does not read as "not floating". A
+            // vertical alignment has no meaning against the text (ECMA-376 17.4.57).
+            decimal Points(XName name) => WordprocessingMLUtil.AttributeToDecimalTwips(position.Attribute(name)) is { } twips and not 0m
+                ? (twips - 1m) / 20m : 0m;
+            void Stamp(string axis, XName anchor, string anchorDefault, XName alignment, decimal offset)
+            {
+                // "In line with the surrounding text" is where the file has the table.
+                var inline = (string?)position.Attribute(alignment) == "inline";
+                box.SetAttributeValue("data-docx-table-" + axis + "-anchor", inline ? "text" : (string?)position.Attribute(anchor) ?? anchorDefault);
+                if (inline) return;
+                if ((string?)position.Attribute(alignment) is { } align
+                    && (axis == "h" || (string?)position.Attribute(anchor) != "text"))
+                    box.SetAttributeValue("data-docx-table-" + axis + "-align", align);
+                else if (offset != 0m)
+                    box.SetAttributeValue("data-docx-table-" + axis + "-offset", offset);
+            }
+            // Before compatibility mode 15 the offset is that of the first cell's text, not of the table's edge.
+            var firstCell = table.Attribute(LegacyTableIndentAttribute) == null ? null
+                : table.Elements(W.tr).Elements(W.tc).FirstOrDefault();
+            Stamp("h", W.horzAnchor, "text", W.tblpXSpec,
+                Points(W.tblpX) - (firstCell == null ? 0m : CellMarginTwips(firstCell, W.left) / 20m));
+            Stamp("v", W.vertAnchor, "margin", W.tblpYSpec, Points(W.tblpY));
+            if (WordprocessingMLUtil.AttributeToDecimalTwips(position.Attribute(W.topFromText)) is > 0m and var above)
+                box.SetAttributeValue("data-docx-table-above", above / 20m);
         }
 
         /// <summary>
@@ -8152,7 +8205,7 @@ namespace Docxodus
                     // Measured: nested and centred tables are not pulled out; end-aligned ones are unmeasured.
                     var jc = (string?)tblPr.Elements(W.jc).Attributes(W.val).FirstOrDefault();
                     var stylePlaces = styleTblPr?.Element(W.tblInd) != null || styleTblPr?.Element(W.tblCellMar) != null;
-                    if (legacy && !tbl.Ancestors(W.tbl).Any() && jc is null or "left" or "start")
+                    if (legacy && !tbl.Ancestors(W.tbl).Any() && (jc is null or "left" or "start" || tblPr.Element(W.tblpPr) != null))
                         tbl.SetAttributeValue(LegacyTableIndentAttribute,
                             stylePlaces || tblPr.Element(W.tblInd) != null ? "text" : "border");
                 }

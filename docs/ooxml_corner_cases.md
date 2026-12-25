@@ -5139,7 +5139,7 @@ Docxodus is the HTML converter's output laid out by Chromium:
 The converter used to give a table a 7.5pt top margin of its own whenever the block before it was a
 paragraph without after-spacing, or anything other than a paragraph, to "separate" them (#108). Word
 has no such rule, so the margin is gone. A floating table's `w:tblpPr/@w:topFromText` still becomes its
-top margin.
+top margin, except in the paginated view, which knows the table's place (see "Floating tables").
 
 Three differences remain, none part of this fix:
 
@@ -10820,3 +10820,56 @@ Word was not measured. The two rows where LibreOffice ignores a setting follow t
 
 Code: `PageBorderAttributes` in `Docxodus/WmlToHtmlConverter.cs`, `npm/src/page-borders.ts`. Tests: `PageBorderTests`,
 `npm/tests/page-borders.spec.ts`, `npm/tests/export-page-borders.spec.ts`.
+
+## Floating tables: the table stands at its place and the text goes around it
+
+```xml
+<w:tbl><w:tblPr>
+  <w:tblpPr w:horzAnchor="margin" w:vertAnchor="page" w:tblpX="401" w:tblpY="3001" w:bottomFromText="180"/>
+  …
+</w:tblPr>…</w:tbl>
+<w:p>…</w:p>   <!-- the paragraph the table belongs to -->
+```
+
+`w:tblpPr` (ECMA-376 17.4.57) places a table by an offset or an alignment from the text, the margins or the page. The
+converter used to lay such a table out where the file has it, at the column's left edge. Rules, and where each comes from:
+
+- An omitted `w:vertAnchor` means the margin, and an omitted `w:horzAnchor` the text column. A stored offset is one twip
+  more than the real one. Word ignores `w:tblpPr` when it is empty, when the table is in a text box, note or comment,
+  and when all it says is "at the text's left edge" (`w:tblpX` and `w:tblpY` 0, `w:horzAnchor` text, `w:vertAnchor` not
+  text). (MS-OI29500 2.1.162.)
+- The horizontal offset places the table's edge in compatibility mode 15 and its first cell's text before that. An
+  alignment places the whole table, also when it is wider than the frame. `w:jc` and `w:tblInd` do not count.
+- With `w:vertAnchor="text"` the offset starts where the content before the table ends, its space after included.
+- Text that fits above the table, less `w:topFromText`, stands above it, line by line. The rest goes on below it, after
+  `w:bottomFromText`. A table placed above text that comes before it in the file pushes that text below itself.
+- The table goes to the page its paragraph starts on, and splits at the end of the body.
+
+Two-row tables as wide as the text, 12pt Liberation Serif, Letter paper with one-inch margins. Text baseline tops, in
+points from the paper's top, or left edges for the horizontal rows:
+
+| Fixture | Measured | LibreOffice 24.2 | Docxodus before | Docxodus after |
+|---|---|---:|---:|---:|
+| `w:tblpX="400"` from the margin, mode 15 | first cell's text, left | 97.2 | 77.6 | 97.6 |
+| the same, mode 14 | first cell's text, left | 91.8 | 77.6 | 92.2 |
+| `w:tblpXSpec="right"`, 450pt table | first cell's text, left | 95.5 | 77.6 | 95.6 |
+| `w:tblpXSpec="center"`, 540pt table | first cell's text, left | 41.5 | 77.6 | 41.6 |
+| 20pt below the text | next paragraph's first line / first row / second line | 86.3 / 106.8 / 135.4 | 115.3 / 86.8 / 128.8 | 86.1 / 107.1 / 135.6 |
+| 150pt down the page, twelve lines before it | first row / the sixth line | 151.0 / 179.6 | 238.3 / 141.6 | 151.3 / 179.8 |
+| bottom of the margins | next paragraph's first line / first row | 86.3 / 691.9 | 115.3 / 86.8 | 86.1 / 692.1 |
+
+Word was not measured for this table. LibreOffice is no guide for a table placed in the bottom margin: it hung on one
+such file and spread the rows of others over three pages. The export prints a table that lies wholly in the top or bottom
+margin there, and it takes no room from the text. One that cites a note stays in the text instead, where the note's room
+is counted. One that starts in the body and ends in the bottom margin splits at the body's end. If it is aligned to the
+paper's foot (`w:vertAnchor="page"`, `w:tblpYSpec="bottom"`), or no row of it ends above the body's end, it stands whole at
+its place while it fits the paper, and the page's text ends above it.
+
+**Not covered.** Text never stands beside a floating table, as it does in Word where at least an inch is free there; it
+goes on below. `w:tblOverlap="never"` is not read: in the body tables never overlap, but two given the same place in a
+margin overprint. A table in a cell, in several columns, with `w:tblpYSpec="inline"`, or after a note cited on its page
+stays in the order of the file, as do the vertical place of a table in a header or footer, and all tables in continuous HTML and the page view.
+
+Code: `FloatingTablePosition` and `StampFloatingTablePosition` in `Docxodus/WmlToHtmlConverter.cs`,
+`alignFloatingTables` and `placeFloatingTable` in `npm/src/pagination.ts`. Tests: `FloatingTablePositionTests`,
+`npm/tests/floating-tables.spec.ts`, `npm/tests/export-floating-tables.spec.ts`.

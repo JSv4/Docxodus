@@ -3013,7 +3013,7 @@ function findClippedContent(document: Document): ClippedBodyPage[] {
     }
   }
   const clipped: ClippedBodyPage[] = [];
-  for (const content of Array.from(document.querySelectorAll<HTMLElement>(".page-content"))) {
+  for (const content of Array.from(document.querySelectorAll<HTMLElement>(".page-content:not([data-docx-table-in-margin])"))) {
     if (content.scrollHeight > content.clientHeight + 1) {
       const pageNumber = content.closest<HTMLElement>(".page-box")?.dataset.pageNumber ?? "unknown";
       const boundary = content.getBoundingClientRect().bottom;
