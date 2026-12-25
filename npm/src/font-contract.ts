@@ -8,13 +8,30 @@ export const FONT_SUBSTITUTION_CONTRACT_VERSION = 1 as const;
 export const FONT_RESOLVER_SCHEMA_VERSION = 1 as const;
 export const FONT_RESOLVER_CONTRACT_ID = "https://docxodus.dev/contracts/font-resolver/v1" as const;
 
+/** A font's own line box, in ems: what its `hhea` table gives as ascender, descender and line gap. */
+export interface FontLineMetrics {
+  ascent: number;
+  descent: number;
+  lineGap: number;
+}
+
 export interface FontSubstitutionEntry {
-  /** Family declared by the source document. */
+  /** Family declared by the source document. A family may be listed again with its next choice. */
   family: string;
   /** License-safe configured family selected when an exact family is absent. */
   substitute: string;
   /** Whether the substitute is designed to preserve the source family's metrics. */
   metricCompatible: boolean;
+  /**
+   * The declared family's line box, listed where the substitute's differs. Word spaces lines by the
+   * font's own box, so text set in the substitute keeps the declared family's line height.
+   */
+  lineMetrics?: Readonly<FontLineMetrics>;
+  /**
+   * Scales a substitute with other letter widths so average text is as wide as the family's own.
+   * It scales the face's own line box too, so it always comes with `lineMetrics`.
+   */
+  widthScale?: number;
 }
 
 /** NFC and whitespace normalization used before deterministic family matching. */
@@ -27,44 +44,71 @@ export function fontFamilyKey(value: string): string {
   return normalizeFontFamilyName(value).toLowerCase();
 }
 
-function substitution(entry: FontSubstitutionEntry): Readonly<FontSubstitutionEntry> {
-  return Object.freeze(entry);
+/** An `hhea` table's values, for a font with 2048 units to the em. */
+function lineBox(ascent: number, descent: number, lineGap = 0): Readonly<FontLineMetrics> {
+  return Object.freeze({ ascent: ascent / 2048, descent: descent / 2048, lineGap: lineGap / 2048 });
 }
 
+function substitution(
+  family: string,
+  substitute: string,
+  metricCompatible: boolean,
+  adjustment: Pick<FontSubstitutionEntry, "lineMetrics" | "widthScale"> = {},
+): Readonly<FontSubstitutionEntry> {
+  return Object.freeze({ family, substitute, metricCompatible, ...adjustment });
+}
+
+const ARIAL_NARROW = lineBox(1916, 434);
+const CENTURY_GOTHIC = lineBox(2060, 451);
+const GEORGIA = lineBox(1878, 449);
+const SEGOE_UI = lineBox(2210, 514);
+const VERDANA = lineBox(2059, 430);
+const APTOS = lineBox(1923, 577);
+
+/**
+ * The substitutes for the families Office documents name, in order of preference per family.
+ *
+ * `metricCompatible` pairs share their letter widths: fontconfig's published metric-alias table,
+ * and Selawik, which Microsoft released as Segoe UI's metric-compatible stand-in. Second choices
+ * come from the Carlito, Caladea and Liberation set the documented configuration installs.
+ * `widthScale` is the ratio of the two families' widths over lines of English text, and among
+ * similar designs the face whose lines then differ least is listed.
+ */
 export const FONT_SUBSTITUTION_CONTRACT: ReadonlyArray<Readonly<FontSubstitutionEntry>> =
   Object.freeze([
-    substitution({
-      family: "Calibri",
-      substitute: "Carlito",
-      metricCompatible: true,
-    }),
+    substitution("Calibri", "Carlito", true),
     // No open metric clone of the Light cut exists. Determinism requires both
     // renderers to make the same documented approximation.
-    substitution({
-      family: "Calibri Light",
-      substitute: "Carlito",
-      metricCompatible: false,
-    }),
-    substitution({
-      family: "Cambria",
-      substitute: "Caladea",
-      metricCompatible: true,
-    }),
-    substitution({
-      family: "Times New Roman",
-      substitute: "Liberation Serif",
-      metricCompatible: true,
-    }),
-    substitution({
-      family: "Arial",
-      substitute: "Liberation Sans",
-      metricCompatible: true,
-    }),
-    substitution({
-      family: "Courier New",
-      substitute: "Liberation Mono",
-      metricCompatible: true,
-    }),
+    substitution("Calibri Light", "Carlito", false),
+    substitution("Cambria", "Caladea", true, { lineMetrics: lineBox(1946, 455) }),
+    substitution("Times New Roman", "Liberation Serif", true),
+    substitution("Arial", "Liberation Sans", true),
+    substitution("Courier New", "Liberation Mono", true),
+    substitution("Times", "Liberation Serif", true),
+    substitution("Helvetica", "Liberation Sans", true),
+    substitution("Courier", "Liberation Mono", true),
+    substitution("Arial Narrow", "Liberation Sans Narrow", true, { lineMetrics: ARIAL_NARROW }),
+    substitution("Arial Narrow", "Liberation Sans", false, { lineMetrics: ARIAL_NARROW, widthScale: 0.82 }),
+    substitution("Georgia", "Gelasio", true, { lineMetrics: GEORGIA }),
+    substitution("Georgia", "Caladea", false, { lineMetrics: GEORGIA, widthScale: 1.088 }),
+    substitution("Segoe UI", "Selawik", true, { lineMetrics: SEGOE_UI }),
+    substitution("Segoe UI", "Carlito", false, { lineMetrics: SEGOE_UI, widthScale: 1.082 }),
+    substitution("Palatino Linotype", "P052", true),
+    substitution("Book Antiqua", "P052", false),
+    substitution("Bookman Old Style", "URW Bookman", true),
+    substitution("Century Schoolbook", "C059", true),
+    substitution("Century Gothic", "URW Gothic", false, { lineMetrics: CENTURY_GOTHIC }),
+    substitution("Century Gothic", "Carlito", false, { lineMetrics: CENTURY_GOTHIC, widthScale: 1.178 }),
+    // No open metric clone of the families below exists.
+    substitution("Aptos", "Liberation Sans", false, { lineMetrics: APTOS, widthScale: 0.968 }),
+    substitution("Aptos Display", "Liberation Sans", false, { lineMetrics: APTOS, widthScale: 0.907 }),
+    substitution("Aptos Narrow", "Liberation Sans", false, { lineMetrics: APTOS, widthScale: 0.89 }),
+    substitution("Aptos Serif", "Liberation Serif", false, { lineMetrics: APTOS, widthScale: 1.11 }),
+    substitution("Aptos Mono", "Liberation Mono", false, { lineMetrics: APTOS }),
+    substitution("Verdana", "DejaVu Sans", false, { lineMetrics: VERDANA }),
+    substitution("Verdana", "Liberation Sans", false, { lineMetrics: VERDANA, widthScale: 1.149 }),
+    substitution("Tahoma", "Liberation Sans", false, { lineMetrics: lineBox(2049, 423), widthScale: 1.004 }),
+    substitution("Trebuchet MS", "Liberation Sans", false, { lineMetrics: lineBox(1923, 455), widthScale: 1.023 }),
   ]);
 
 /** Canonical path-free material both resolver sides hash for contract drift detection. */

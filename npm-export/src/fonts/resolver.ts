@@ -235,9 +235,11 @@ function* familyCandidates(request: FontRequest): Generator<Omit<Selection, "fac
   for (const [index, family] of request.familyStack.entries()) {
     if (request.familyKinds[index] === "generic") continue;
     yield { family, requestedFamily: primary, substituted: index !== 0, metricCompatible: index === 0 };
-    const substitution = FONT_SUBSTITUTION_CONTRACT.find(entry => fontFamilyKey(entry.family) === fontFamilyKey(family));
-    if (substitution) yield { family: substitution.substitute, requestedFamily: primary,
-      substituted: true, metricCompatible: index === 0 && substitution.metricCompatible };
+    for (const substitution of FONT_SUBSTITUTION_CONTRACT) {
+      if (fontFamilyKey(substitution.family) !== fontFamilyKey(family)) continue;
+      yield { family: substitution.substitute, requestedFamily: primary,
+        substituted: true, metricCompatible: index === 0 && substitution.metricCompatible };
+    }
   }
 }
 

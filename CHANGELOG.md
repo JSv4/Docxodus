@@ -4,8 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `@docxodus/export` knows free substitutes for more of the fonts Office documents name: Aptos and its variants, Verdana, Tahoma, Trebuchet MS, Segoe UI, Georgia, Century Gothic, Arial Narrow, Palatino Linotype, Book Antiqua, Bookman Old Style, Century Schoolbook, Helvetica, Times and Courier. They were reported missing and set in the browser's generic font. A substitute whose letters are wider or narrower is scaled so that average text is as wide as in the document's font. The substitution contract digest changes with the table.
+
 ### Fixed
 
+- PDF and HTML export: text set in a substitute keeps the line height of the font the document names. Cambria's lines were 2% too low in Caladea, and the error added up down the page.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.

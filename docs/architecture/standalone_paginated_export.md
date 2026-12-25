@@ -1116,6 +1116,26 @@ discards them from selection, warns (or fails in strict mode), and tries the nex
 face or substitute. Caller cancellation, the render deadline and cleanup abort
 the same host resolver signal across all attempts.
 
+#### What a substitute keeps
+
+The table (`npm/src/font-contract.ts`) lists each declared family's substitutes in order of
+preference, and the resolver takes the first one it has. Word spaces lines by the font's own line box
+(`hhea` ascender, descender and line gap), and a free substitute often has another one, also when its
+letter widths match: Caladea's is 1.150 em, Cambria's 1.172 em. Where they differ, an entry states the
+declared family's `lineMetrics`, and `font-runtime.ts` writes them into the substitute's `@font-face`
+rule as `ascent-override`, `descent-override` and `line-gap-override`. Everything that measures the
+face afterwards, in the page or on a canvas, then sees the declared font's line.
+
+A substitute with other letter widths can also carry a `widthScale`, written as `size-adjust`. It is
+the ratio of the two families' widths over lines of English text. That gives a paragraph about the
+right number of lines, but it cannot make each line break in the same place, so such a pair stays
+`metricCompatible: false` and warns. `size-adjust` scales the overrides too, so they are divided by it.
+
+One face can stand in for several families in a document, each with its own line box, so the rules are
+written per face and adjustment, and the face's bytes are repeated in the HTML for each. A PDF embeds
+the face once. A generic fallback, which happens when no substitute is configured, keeps the metrics of
+whatever font the browser picks.
+
 #### Fonts embedded in the document
 
 A DOCX can carry its own faces: `w:fontTable` links a family's `w:embedRegular`, `w:embedBold`,

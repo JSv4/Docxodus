@@ -85,6 +85,8 @@ function storedZip(entries) {
 // Requests "Docxodus Canvas Mono" — the exact family the fixture webfont declares — so a
 // correctly-wired resolver resolves it exactly rather than falling through to substitution.
 function generateFontDirectoryDocx(family = "Docxodus Canvas Mono", text = "Configured font round trip.") {
+  const paragraphs = [family].flat().map(name =>
+    `<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="${name}" w:hAnsi="${name}"/><w:sz w:val="48"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`).join("");
   return storedZip([
     {
       name: "[Content_Types].xml",
@@ -106,7 +108,7 @@ function generateFontDirectoryDocx(family = "Docxodus Canvas Mono", text = "Conf
       name: "word/document.xml",
       data: xml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="${W_NS}"><w:body>
-  <w:p><w:r><w:rPr><w:rFonts w:ascii="${family}" w:hAnsi="${family}"/></w:rPr><w:t>${text}</w:t></w:r></w:p>
+  ${paragraphs}
   <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
 </w:body></w:document>`),
     },
@@ -253,6 +255,43 @@ describe("fontDirectories end to end", { concurrency: false }, () => {
       assert.equal(result.renderReport.fonts[0].resolvedFamily, "Docxodus CFF Test");
       assert.equal(result.renderReport.fonts[0].format, "otf");
     } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  test("text in a substitute keeps the declared font's line height and average width", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "docxodus-stand-in-"));
+    const context = await browser.newContext();
+    try {
+      await writeFile(join(directory, "carlito.ttf"), await readFile(join(here, "fixtures/synthetic-carlito.ttf")));
+      // One face stands in for all three: Calibri has its widths and line box, the others have neither.
+      const families = ["Calibri", "Segoe UI", "Century Gothic"];
+      const result = await renderDocxArtifacts(generateFontDirectoryDocx(families, "ALDER BIRCH CEDAR"), {
+        ...baseOptions, browser, outputs: ["html", "pdf"], fontDirectories: [directory],
+      });
+      assert.ok(result.pdf.length > 0);
+      assert.deepEqual(result.renderReport.fonts.map(font => [font.requestedFamily, font.status, font.resolvedFamily]).sort(),
+        families.map(family => [family, "substituted", "Carlito"]).sort());
+
+      const page = await context.newPage();
+      await page.setContent(result.html);
+      await page.evaluate(() => document.fonts.ready);
+      const [calibri, segoe, gothic] = await page.evaluate(() =>
+        [...document.querySelectorAll(".page-box p")].map(paragraph => {
+          const size = 32; // 24 pt
+          const words = [...paragraph.querySelectorAll("tspan")].map(word => word.getBoundingClientRect());
+          return {
+            line: paragraph.getBoundingClientRect().height / size,
+            width: (words.at(-1).right - words[0].left) / size,
+          };
+        }));
+      const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 0.01, `${label}: ${actual}, not ${expected}`);
+      near(segoe.line, (2210 + 514) / 2048, "Segoe UI line height");
+      near(gothic.line, (2060 + 451) / 2048, "Century Gothic line height");
+      near(segoe.width / calibri.width, 1.082, "Segoe UI width");
+      near(gothic.width / calibri.width, 1.178, "Century Gothic width");
+    } finally {
+      await context.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   test("a browser-rejected local face falls through to the configured substitute", async t => {
