@@ -51,6 +51,8 @@ All notable changes to this project will be documented in this file.
   - A paragraph whose whole text is deleted takes the lines that text takes. It was given an empty paragraph's placeholder space as well, which could wrap onto a line of its own and push the rest of the page down. One that also holds a section break was squeezed to almost no height.
   - Inserted, deleted and moved text that has a colour of its own prints in its author's colour, or in the green of a move. It kept its own colour, so the change could not be told from the text around it.
 - A run border of `nil` draws nothing, as `none` does (`w:bdr`). It was drawn as a box, which also moved the words after it.
+- The page gutter (`w:gutter`) widens the margin the pages are bound at, so text starts beside the binding and its lines are as long as Word's. It was ignored. It goes to the left, to the right with `w:rtlGutter`, and to the top with `w:gutterAtTop`. The section margins in the document metadata and the printed page count it too.
+- With `w:mirrorMargins`, the left and right margins trade places on even pages of the PDF export and the page view.
 
 ## [17.3.0] - 2026-12-20
 

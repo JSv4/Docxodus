@@ -10738,3 +10738,41 @@ through the alternate gets the alternate's line height and width.
 
 Code: `FONT_SUBSTITUTION_CONTRACT` in `npm/src/font-contract.ts`, `substituteAdjustment` in `npm/src/font-runtime.ts`.
 Tests: `npm-export/tests/font-directory.test.mjs` ("text in a substitute keeps…"), `npm-export/tests/fonts.test.mjs`.
+
+## Page gutter and facing pages: the gutter joins the margin at the binding, and even pages swap theirs
+
+```xml
+<!-- document.xml -->
+<w:pgMar w:top="1440" w:right="1080" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="720"/>
+<!-- settings.xml -->
+<w:mirrorMargins/>
+```
+
+Both were ignored: the text of a bound document started at the plain left margin and its lines were too long by the gutter.
+The rules now (ECMA-376 17.6.11, 17.15.1.50 and 17.15.1.57):
+
+- The gutter is added to the left margin, with `w:rtlGutter` in the section to the right one, and with `w:gutterAtTop` in
+  the settings to the top one, whatever the section says. A document with `w:mirrorMargins`, `w:printTwoOnOne`,
+  `w:bookFoldPrinting` or `w:bookFoldRevPrinting` is bound at the side in any case. A gutter that leaves no room for text is
+  not counted.
+- With `w:mirrorMargins`, `w:left` is the inside margin and `w:right` the outside one. They trade places on even pages, the
+  gutter with them. The page's own number decides which pages are even, as it does for even headers.
+
+Letter paper, 72pt margins but 54pt at the right, a 36pt gutter. Left edge of the text, right edge of a right-aligned
+paragraph, and top of the first line, in points:
+
+| Document | LibreOffice 24.2 | Docxodus before | Docxodus after |
+|---|---|---|---|
+| gutter | 108 / 558 / 74 | 72 / 558 / 74 | 108 / 558 / 74 |
+| `w:rtlGutter` | 72 / 522 / 74 | 72 / 558 / 74 | 72 / 522 / 74 |
+| `w:gutterAtTop` | 72 / 558 / 110 | 72 / 558 / 74 | 72 / 558 / 110 |
+| `w:gutterAtTop`, top of the header | 74 | 38 | 74 |
+| `w:mirrorMargins`, odd page | 108 / 558 / 74 | 72 / 558 / 74 | 108 / 558 / 74 |
+| `w:mirrorMargins`, even page | 54 / 504 / 74 | 72 / 558 / 74 | 54 / 504 / 74 |
+
+Word was not measured. LibreOffice goes by the physical page where numbering starts at 2, and moves the text of a
+`w:mirrorMargins` document down for `w:gutterAtTop` on odd pages only; Docxodus follows the rules above in both cases.
+Folded and two-on-one printing itself is not laid out.
+
+Code: `PageDimensions.FromSectionProperties` in `Docxodus/WmlToHtmlConverter.cs`, `mirrored` in `npm/src/pagination.ts`.
+Tests: `PageGutterTests`, `npm/tests/mirror-margins.spec.ts`, `npm/tests/export-page-gutter.spec.ts`.

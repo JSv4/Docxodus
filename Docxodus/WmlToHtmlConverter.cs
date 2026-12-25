@@ -1648,7 +1648,7 @@ namespace Docxodus
                 };
 
                 // Extract page dimensions
-                var dims = ExtractPageDimensions(sectPr);
+                var dims = PageDimensions.FromSectionProperties(sectPr, SettingsRoot(wordDoc));
                 sectionMeta.PageWidthPt = dims.PageWidthPt;
                 sectionMeta.PageHeightPt = dims.PageHeightPt;
                 sectionMeta.MarginTopPt = dims.MarginTopPt;
@@ -1783,54 +1783,6 @@ namespace Docxodus
             }
 
             return result;
-        }
-
-        /// <summary>
-        /// Extracts page dimensions from a sectPr element.
-        /// Returns default US Letter dimensions if sectPr is null.
-        /// </summary>
-        private static (double PageWidthPt, double PageHeightPt, double MarginTopPt, double MarginRightPt,
-            double MarginBottomPt, double MarginLeftPt, double ContentWidthPt, double ContentHeightPt,
-            double HeaderPt, double FooterPt) ExtractPageDimensions(XElement? sectPr)
-        {
-            // Default to US Letter: 8.5" x 11" (612pt x 792pt) with 1" margins (72pt)
-            double pageWidthPt = 612;
-            double pageHeightPt = 792;
-            double marginTopPt = 72;
-            double marginRightPt = 72;
-            double marginBottomPt = 72;
-            double marginLeftPt = 72;
-            double headerPt = 36; // 0.5 inch
-            double footerPt = 36;
-
-            if (sectPr != null)
-            {
-                // Parse page size (w:pgSz) - values are in twips (1/20 of a point)
-                var pgSz = sectPr.Element(W.pgSz);
-                if (pgSz != null)
-                {
-                    pageWidthPt = PagePoints(pgSz, W._w) ?? pageWidthPt;
-                    pageHeightPt = PagePoints(pgSz, W.h) ?? pageHeightPt;
-                }
-
-                // Page margins accept twips or universal units (ECMA-376 §17.6.11).
-                var pgMar = sectPr.Element(W.pgMar);
-                if (pgMar != null)
-                {
-                    marginTopPt = MarginPoints(pgMar, W.top, marginTopPt);
-                    marginRightPt = MarginPoints(pgMar, W.right, marginRightPt);
-                    marginBottomPt = MarginPoints(pgMar, W.bottom, marginBottomPt);
-                    marginLeftPt = MarginPoints(pgMar, W.left, marginLeftPt);
-                    headerPt = MarginPoints(pgMar, W.header, headerPt);
-                    footerPt = MarginPoints(pgMar, W.footer, footerPt);
-                }
-            }
-
-            double contentWidthPt = pageWidthPt - marginLeftPt - marginRightPt;
-            double contentHeightPt = pageHeightPt - marginTopPt - marginBottomPt;
-
-            return (pageWidthPt, pageHeightPt, marginTopPt, marginRightPt, marginBottomPt, marginLeftPt,
-                contentWidthPt, contentHeightPt, headerPt, footerPt);
         }
 
         private static double MarginPoints(XElement margins, XName name, double fallback)
@@ -3245,7 +3197,7 @@ namespace Docxodus
                          body.Elements(W.p).LastOrDefault()?.Element(W.pPr)?.Element(W.sectPr);
 
             // Extract page dimensions
-            var dims = ExtractPageDimensions(sectPr);
+            var dims = PageDimensions.FromSectionProperties(sectPr, SettingsRoot(wordDoc));
 
             var sb = new StringBuilder();
             sb.AppendLf();
@@ -3284,7 +3236,7 @@ namespace Docxodus
             WmlToHtmlConverterSettings settings)
         {
             var sectionDimensions = CollectSectionData(body)
-                .Select(section => ExtractPageDimensions(section.sectPr))
+                .Select(section => PageDimensions.FromSectionProperties(section.sectPr))
                 .ToList();
             var prefix = settings.PaginationCssClassPrefix ?? "page-";
             var sb = new StringBuilder();
@@ -3322,7 +3274,7 @@ namespace Docxodus
             // Match pagination's main-story traversal: it recognizes section breaks inside
             // tables but intentionally excludes floating text-box stories.
             var sectionDimensions = CollectSectionData(body)
-                .Select(section => ExtractPageDimensions(section.sectPr))
+                .Select(section => PageDimensions.FromSectionProperties(section.sectPr))
                 .ToList();
             var first = sectionDimensions[0];
             return sectionDimensions.Skip(1).All(section =>
@@ -7673,7 +7625,7 @@ namespace Docxodus
                             .Elements(W.bidi)
                             .FirstOrDefault(b => b.Attribute(W.val) == null || b.Attribute(W.val).ToBoolean() == true);
 
-                        dims = PageDimensions.FromSectionProperties(sectAnnotation.SectionElement);
+                        dims = PageDimensions.FromSectionProperties(sectAnnotation.SectionElement, SettingsRoot(wordDoc));
                     }
 
                     var div = new XElement(Xhtml.div,
@@ -8076,7 +8028,12 @@ namespace Docxodus
             if (IsOnOffPropertyEnabled(wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root?
                 .Element(W.compat)?.Element(W.wpJustification)))
                 yield return new XAttribute("data-docx-wordperfect-justification", "true");
+            if (IsOnOffPropertyEnabled(SettingsRoot(wordDoc)?.Element(W.mirrorMargins)))
+                yield return new XAttribute("data-docx-mirror-margins", "true");
         }
+
+        private static XElement? SettingsRoot(WordprocessingDocument wordDoc) =>
+            wordDoc.MainDocumentPart?.DocumentSettingsPart?.GetXDocument().Root;
 
         private static int ReadCompatibilityMode(WordprocessingDocument wordDoc)
         {
@@ -11481,6 +11438,7 @@ namespace Docxodus
         private class SectionAnnotation
         {
             public XElement? SectionElement;
+            public XElement? DocumentSettings;
         }
 
         /// <summary>
@@ -11523,7 +11481,7 @@ namespace Docxodus
             /// Creates PageDimensions from a w:sectPr element.
             /// Returns US Letter defaults (8.5"x11" with 1" margins) if sectPr is null.
             /// </summary>
-            public static PageDimensions FromSectionProperties(XElement? sectPr)
+            public static PageDimensions FromSectionProperties(XElement? sectPr, XElement? documentSettings = null)
             {
                 // Default to US Letter: 8.5" x 11" (612pt x 792pt) with 1" margins (72pt)
                 var dims = new PageDimensions
@@ -11559,6 +11517,24 @@ namespace Docxodus
                     dims.MarginLeftPt = MarginPoints(pgMar, W.left, dims.MarginLeftPt);
                     dims.HeaderPt = MarginPoints(pgMar, W.header, dims.HeaderPt);
                     dims.FooterPt = MarginPoints(pgMar, W.footer, dims.FooterPt);
+
+                    // The gutter widens the margin on the side the pages are bound at. Bound at the top, it
+                    // moves the header down too; facing pages are always bound at a side (ECMA-376 17.15.1.50).
+                    var gutter = MarginPoints(pgMar, W.gutter, 0);
+                    bool Setting(XName name) => IsOnOffPropertyEnabled(documentSettings?.Element(name));
+                    var atTop = Setting(W.gutterAtTop) && !Setting(W.mirrorMargins) && !Setting(W.bookFoldPrinting)
+                        && !Setting(W.bookFoldRevPrinting) && !Setting(W.printTwoOnOne);
+                    // One that leaves no room for the text is not counted.
+                    if (gutter <= 0 || gutter >= (atTop ? dims.ContentHeightPt : dims.ContentWidthPt)) return dims;
+                    if (atTop)
+                    {
+                        dims.MarginTopPt += gutter;
+                        dims.HeaderPt += gutter;
+                    }
+                    else if (IsOnOffPropertyEnabled(sectPr.Element(W.rtlGutter)))
+                        dims.MarginRightPt += gutter;
+                    else
+                        dims.MarginLeftPt += gutter;
                 }
 
                 return dims;
@@ -11597,7 +11573,9 @@ namespace Docxodus
             }
 
             var reverseDescendants = xd.Descendants().Reverse().ToList();
+            var documentSettings = SettingsRoot(wordDoc);
             var currentSection = InitializeSectionAnnotation(reverseDescendants);
+            currentSection.DocumentSettings = documentSettings;
 
             foreach (var d in reverseDescendants)
             {
@@ -11608,7 +11586,8 @@ namespace Docxodus
 
                     currentSection = new SectionAnnotation()
                     {
-                        SectionElement = d
+                        SectionElement = d,
+                        DocumentSettings = documentSettings
                     };
                 }
                 else
@@ -14407,8 +14386,8 @@ namespace Docxodus
             var extentEmu = (long?)anchor.Elements(WP.extent)
                 .Attributes(NoNamespace.cx).FirstOrDefault() ?? 0L;
 
-            var sectPr = anchor.Annotation<SectionAnnotation>()?.SectionElement;
-            var dims = PageDimensions.FromSectionProperties(sectPr);
+            var section = anchor.Annotation<SectionAnnotation>();
+            var dims = PageDimensions.FromSectionProperties(section?.SectionElement, section?.DocumentSettings);
             var referencePt = (string?)positionH?.Attribute(NoNamespace.relativeFrom) == "page"
                 ? dims.PageWidthPt
                 : dims.ContentWidthPt;

@@ -12,7 +12,7 @@ namespace Docxodus.Tests;
 public class RenderingFidelityImageWrapTests
 {
     private static XElement Render(string wrap, long offset = 0, bool behind = false, int paginationMode = 1,
-        string verticalFrom = "paragraph", long verticalOffset = 0)
+        string verticalFrom = "paragraph", long verticalOffset = 0, string section = "", string settings = "")
     {
         using var stream = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
@@ -36,10 +36,10 @@ public class RenderingFidelityImageWrapTests
                         </pic:pic>
                       </a:graphicData></a:graphic>
                     </wp:anchor>
-                  </w:drawing></w:r><w:r><w:t>Authored wrapping test text.</w:t></w:r></w:p></w:body>
+                  </w:drawing></w:r><w:r><w:t>Authored wrapping test text.</w:t></w:r></w:p>{section}</w:body>
                 </w:document>
                 """));
-            main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings xmlns:w=\"{W.w}\"/>"));
+            main.AddNewPart<DocumentSettingsPart>().PutXDocument(XDocument.Parse($"<w:settings xmlns:w=\"{W.w}\">{settings}</w:settings>"));
         }
         return XElement.Parse(HtmlConversionOps.ConvertToHtml(stream.ToArray(),
             new HtmlConversionOptions { FabricateCssClasses = false, PaginationMode = paginationMode }));
@@ -163,5 +163,17 @@ public class RenderingFidelityImageWrapTests
         var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 127000, verticalFrom: verticalFrom, verticalOffset: verticalOffset);
         Assert.Contains("float: left", (string?)html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style"));
         Assert.DoesNotContain("data-docx-edge-picture", html.ToString());
+    }
+
+    /// <summary>The side a picture leaves its text on depends on the middle of the text column, which a gutter at the side
+    /// narrows and one at the top does not. The picture's middle is 235pt from the column's left edge.</summary>
+    [Theory]
+    [InlineData("<w:gutterAtTop/>", "float: left")]
+    [InlineData("", "float: right")]
+    public void AWrappingPictureMeasuresTheColumnTheGutterLeaves(string settings, string expected)
+    {
+        var html = Render("<wp:wrapSquare wrapText=\"bothSides\"/>", 199 * 12700, settings: settings, section:
+            "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1080\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"600\"/></w:sectPr>");
+        Assert.Contains(expected, (string?)html.Descendants().Single(e => e.Name.LocalName == "img").Parent!.Attribute("style"));
     }
 }
