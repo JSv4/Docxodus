@@ -1281,6 +1281,7 @@ export class PaginationEngine {
     this.linkedTextBoxOverflowAnchors = [];
 
     // Parse the header/footer registry if present
+    this.mirrorMargins = this.stagingElement.dataset.docxMirrorMargins === "true";
     this.hfRegistry = this.parseHeaderFooterRegistry();
 
     // Parse the footnote registry if present
@@ -1301,7 +1302,6 @@ export class PaginationEngine {
     this.footnoteLayoutLikeWord8 =
       this.stagingElement.dataset.footnoteLayoutLikeWord8 === "true";
     this.compatibilityMode = Number(this.stagingElement.dataset.docxCompatibilityMode);
-    this.mirrorMargins = this.stagingElement.dataset.docxMirrorMargins === "true";
 
     // Find all section containers
     const sections = this.stagingElement.querySelectorAll<HTMLElement>(
@@ -2537,8 +2537,13 @@ export class PaginationEngine {
       start = frame.start - dims.marginLeft;
       size = `${frame.size}pt`;
     }
-    box.style.marginLeft = `${start + Number(column ? 0 : offset ?? 0)}pt`;
-    if (!align) return;
+    const left = start + Number(column ? 0 : offset ?? 0);
+    box.style.marginLeft = `${left}pt`;
+    if (!align) {
+      // The facing page changes a table's place, not the width that the table may be a part of.
+      if (this.mirrorMargins && !this.mirroredPages.has(dims)) box.style.width = `calc(100% - ${left}pt)`;
+      return;
+    }
     box.style.width = size;
     box.style.display = 'flex';
     const right = align === 'right' || align === (this.mirroredPages.has(dims) ? 'inside' : 'outside');

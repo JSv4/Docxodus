@@ -44,6 +44,13 @@ for (const [name, place, odd, even] of [['at a distance from the paper', 'data-d
     expect(await layout(page, MIRROR, body, '', at('head', place))).toEqual([{ head: odd, p1: 40, t1: odd }, { head: even, p2: 20, t2: even }, { head: odd, p3: 40, inner: 50 }]);
   });
 
+test('a floating table half as wide as its place keeps that width on both facing pages', async ({ page }) => {
+  const half = (name: string) => at(name, 'data-docx-table-h-offset="10"').replace('width:30pt', 'width:50%');
+  await layout(page, MIRROR, `<p>p1</p>${half('t1')}<p data-page-break-before="true">p2</p>${half('t2')}`, '', half('head'));
+  const widths = await page.locator('#output table').evaluateAll(tables => tables.map(table => Math.round(table.getBoundingClientRect().width * 0.75)));
+  expect(widths).toEqual([85, 85, 85, 85]);
+});
+
 test('a section that shares an even page swaps its own margins', async ({ page }) => {
   expect(await layout(page, MIRROR, pages(2))).toEqual([{ head: 40, p1: 40 }, { head: 20, p2: 20, inner: 30 }]);
 });
