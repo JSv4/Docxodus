@@ -7919,7 +7919,7 @@ this change. No new Word capture or broader font-shaping parity is claimed.
 
 A picture, shape or text box in `wp:anchor` with a wrap element keeps text off an area: its box (`wp:wrapSquare`), its
 outline (`wp:wrapTight`, `wp:wrapThrough`) or the whole width of the column (`wp:wrapTopAndBottom`), each grown by its
-distances from text. The area is on the page, not in the paragraph that holds the anchor. Text of any paragraph, before
+distances from text, an outline by those at its sides only. The area is on the page, not in the paragraph that holds the anchor. Text of any paragraph, before
 or after it, goes around it, and on both sides when both have room.
 
 ```xml
@@ -7959,8 +7959,13 @@ The rules:
 - Objects placed from the page or its margins get their place first. One placed from its paragraph or line gets its place
   before it moves that paragraph's own text.
 - Where an object takes the place of the column's left edge, indents count from the object.
-- Space beside an object that is less than an inch wide stays empty. Published guides to Word give that minimum; it was
-  not measured in Word. LibreOffice fills narrower space.
+- Space beside the box of a square object that is less than an inch wide stays empty. Published guides to Word give that
+  minimum; it was not measured in Word. LibreOffice fills narrower space.
+- Beside an outline there is no such minimum: a line starts in the gap if its next word fits. An outline counts along the
+  height of the text itself, not of the whole line, and the distance at the side is added to its widest point there. Both
+  are measured in Word: for a 108pt diamond at the column's left edge, Word sets one word left of it on two of its seven
+  lines and starts the first line at 145.8pt. The export sets plain paragraphs beside one outline this way
+  (`contourRows`); other text takes the outline along the whole line.
 - `w:wrapText="left"`, `"right"` and `"largest"` keep the text on that side.
 - A table that does not fit beside an object starts below it.
 - An object placed from its text stays on the paper, and may reach into the page's margins. A picture larger than the

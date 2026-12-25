@@ -31,7 +31,7 @@ import {
 } from "./markup-balloons.js";
 import { BalloonAppendix } from "./balloon-appendix.js";
 import { isFitTextInlineBox, prepareSectionTextWidths } from "./word-text.js";
-import { flowAroundDrawings, wrapsText } from "./wrapped-drawings.js";
+import { flowAroundDrawings, wrapsText, type DrawingFlow } from "./wrapped-drawings.js";
 
 export type { PageBands, PageDimensions } from "./page-geometry.js";
 
@@ -431,6 +431,8 @@ export interface PaginationOptions {
   prepareTableText?: (section: HTMLElement) => void;
   /** @internal Export text preparation inside a measured running-story band. */
   prepareStoryText?: (story: HTMLElement) => void;
+  /** @internal Whether the export can paint a paragraph's words around the outline beside it. */
+  followsOutline?: DrawingFlow['followsOutline'];
   /** Prepare attached note clones before measurement, splitting and final placement. */
   prepareFootnoteText?: (note: HTMLElement) => void;
   /** Exact invalidation tokens used to materialize an authoritative PageMap with the result. */
@@ -995,6 +997,7 @@ export class PaginationEngine {
   private prepareTableFragment?: (table: HTMLTableElement) => void;
   private prepareTableText?: (section: HTMLElement) => void;
   private prepareStoryText?: (story: HTMLElement) => void;
+  private followsOutline?: DrawingFlow['followsOutline'];
   private prepareFootnoteText?: (note: HTMLElement) => void;
   private createdPageCount = 0;
   private layoutToken?: { documentVersion: number; rendererFingerprint: string };
@@ -1114,6 +1117,7 @@ export class PaginationEngine {
     this.prepareTableFragment = options.prepareTableFragment;
     this.prepareTableText = options.prepareTableText;
     this.prepareStoryText = options.prepareStoryText;
+    this.followsOutline = options.followsOutline;
     this.prepareFootnoteText = options.prepareFootnoteText;
     this.layoutToken = options.layoutToken;
     this.hfRegistry = new Map();
@@ -6497,12 +6501,14 @@ export class PaginationEngine {
         height: ptToPx(dims.marginTop + dims.contentHeight - top),
         place: drawing => {
           delete drawing.dataset.docxAnchorPlace;
+          delete drawing.dataset.docxAnchorFitted;
           let place = this.placeDrawing(drawing, origin, perPoint, dims, pageNumber);
           // Show a picture larger than the sheet whole.
           const fit = drawing.querySelector('img') ? Math.min(dims.pageWidth / place.width, dims.pageHeight / place.height) : 1;
           if (fit < 1) {
             drawing.style.width = `${place.width * fit}pt`;
             drawing.style.height = `${place.height * fit}pt`;
+            drawing.dataset.docxAnchorFitted = 'true';
             place = this.placeDrawing(drawing, origin, perPoint, dims, pageNumber);
           }
           // Word keeps an object placed from its text on the page.
@@ -6514,6 +6520,7 @@ export class PaginationEngine {
         },
         // An editable page keeps every paragraph one element of running text.
         setLines: this.fragmentParagraphs ? (paragraph, blocked) => this.layoutFrameParagraph(paragraph, blocked, scale) : undefined,
+        followsOutline: this.followsOutline,
         checkpoint: () => this.checkpoint(),
       }) || reachesUp;
     }
@@ -8174,6 +8181,8 @@ export class PaginationEngine {
   private sizeDrawingAnchor(anchor: HTMLElement, dims: PageDimensions, pageNumber: number,
     context: { staticLeft: number; staticTop: number; lineHeight: number; paragraphLeft: number;
       paragraphTop: number; paragraphWidth: number; paragraphHeight: number }): void {
+    // A picture larger than its paper already has the size that fits.
+    if (anchor.dataset.docxAnchorFitted) return;
     const widthReference = this.horizontalAnchorReference(
       anchor.getAttribute('data-docx-anchor-width-relative') ?? 'margin',
       dims,

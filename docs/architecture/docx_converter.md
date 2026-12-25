@@ -310,7 +310,7 @@ object out of the text flow (the shared `data-docx-drawing-anchor` markup) and s
 
 The paginator's `prepareFlow` then does the layout (`npm/src/wrapped-drawings.ts`), each time it measures blocks or makes
 a page. It first fixes every object's place on the page. The areas cut the column into horizontal bands, each with the
-open parts that are at least an inch wide. The blocks are set from the top down:
+open parts, which beside an object's box must be at least an inch wide. The blocks are set from the top down:
 
 - One open part in a band is made with a pair of floats before the block, at the column's two edges. The browser breaks
   the lines and moves tables that do not fit.
@@ -318,13 +318,16 @@ open parts that are at least an inch wide. The blocks are set from the top down:
   parts were lines below each other, reads where each line starts, and moves the lines to their places. Text it cannot set
   this way (right-to-left runs, inline objects, line breaks, lines of different heights) keeps the widest part of each band.
 
+In the export, a plain paragraph with one convex outline beside it keeps its floats, and `contourRows` sets its words around
+the outline when they are painted, as measured in Word (`followsOutline`), if they fill the same number of lines.
+
 Without `fragmentParagraphs`, as in the editor, a paragraph stays one element of running text and uses only the widest
 part of each band. `reflowBesideDrawings` then redoes the floats beside a paragraph and the blocks after it on every
 input, so typed text stays clear of the page's objects. The objects themselves move when the page is drawn again.
 
 An object can move text of an earlier block. When one reaches above its own block, admission charges the block for the
 height it adds there, as it does for paragraph frames. Objects in headers, footers, notes, cells, text boxes and
-multi-column sections, and all objects in continuous HTML, use `ApplyAnchorTextWrap`'s CSS float. The rules and
+multi-column sections, and all objects in continuous HTML, are still handled by `ApplyAnchorTextWrap`. The rules and
 measurements are in `docs/ooxml_corner_cases.md`, "Text goes around a floating object".
 
 ### Linked DrawingML text boxes

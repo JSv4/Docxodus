@@ -6,10 +6,11 @@
 
 const EXCLUSION = '[data-docx-anchor-exclusion]';
 const FLOAT = 'data-docx-wrap-float';
+const LINES = '[data-docx-frame-line],[data-docx-frame-slot]';
 const PARAGRAPHS = 'p,h1,h2,h3,h4,h5,h6';
 /** Content with a flow of its own. */
 const APART = 'table,[data-docx-drawing-anchor],[data-docx-textbox],[data-docx-text-frame],[data-pagination-columns]';
-/** Word leaves the space beside an object empty when it is less than an inch wide. */
+/** Word leaves the space beside an object's box empty when it is less than an inch wide. Beside an outline it does not. */
 const NARROWEST_SIDE = 96;
 /** A contour is followed in steps this high. */
 const CONTOUR_STEP = 2;
@@ -19,8 +20,11 @@ const ROUNDING = 1 / 16;
 
 /** A rectangle in CSS pixels from the story's top left corner. */
 export interface Area { left: number; top: number; right: number; bottom: number }
-/** The parts of the column a horizontal band of the story leaves for text. */
-interface Row { top: number; bottom: number; slots: Array<[left: number, right: number]> }
+/** An outline that keeps text away on both of its sides, and the clearance there. */
+export interface Outline { points: Array<{ x: number; y: number }>; left: number; right: number }
+interface Cleared extends Area { object: HTMLElement; outline?: Outline }
+/** The parts of the column a horizontal band of the story leaves for text, and what takes the rest. */
+interface Row { top: number; bottom: number; slots: Array<[left: number, right: number]>; cleared: Cleared[] }
 
 export interface DrawingFlow {
   width: number;
@@ -33,6 +37,8 @@ export interface DrawingFlow {
    * Without it, as for text that is edited, a paragraph stays running text in the widest part.
    */
   setLines?(paragraph: HTMLElement, blocked: Area[]): void;
+  /** Whether the paragraph's text can be set around the one outline (in viewport pixels) beside it when it is painted. */
+  followsOutline?(paragraph: HTMLElement, outline: Outline): boolean;
   checkpoint?(): void;
 }
 
@@ -43,42 +49,55 @@ export function wrapsText(element: Element): boolean {
   return element.matches(EXCLUSION) || element.querySelector(EXCLUSION) !== null;
 }
 
-/** What one object keeps clear of text: a rectangle, or a step per contour slice. */
-function clearedAreas(drawing: HTMLElement, box: Area, width: number): Area[] {
-  const [top, right, bottom, left] = (drawing.dataset.docxAnchorClearance ?? '').split(' ').map(value => (Number(value) || 0) * 4 / 3);
-  const outer = { left: box.left - left, top: box.top - top + ROUNDING, right: box.right + right, bottom: box.bottom + bottom - ROUNDING };
-  if (outer.right <= 0 || outer.left >= width || !(outer.bottom > outer.top)) return [];
-  let side = drawing.dataset.docxAnchorExclusion;
-  if (side === 'largest') side = outer.left >= width - outer.right ? 'left' : 'right';
-  const all = side === 'topAndBottom';
-  const widen = (area: Area): Area => ({ ...area, left: all || side === 'right' ? -FAR : area.left, right: all || side === 'left' ? FAR : area.right });
+/** The outline of a tightly wrapped object that stands in this box. */
+export function outlineOf(drawing: HTMLElement, box: Area): Outline | null {
   const points = (drawing.dataset.docxAnchorContour ?? '').split(' ').filter(Boolean).map(point => {
     const [x, y] = point.split(',').map(Number);
     return { x: box.left + x * (box.right - box.left), y: box.top + y * (box.bottom - box.top) };
   });
-  if (points.length < 3 || points.some(point => !Number.isFinite(point.x + point.y))) return [widen(outer)];
-  const areas: Area[] = [], ys = points.map(point => point.y), end = Math.max(...ys);
-  for (let from = Math.min(...ys); from < end; from += CONTOUR_STEP) {
-    const to = Math.min(end, from + CONTOUR_STEP), xs: number[] = [];
+  const [, right, , left] = clearance(drawing);
+  return points.length < 3 || points.some(point => !Number.isFinite(point.x + point.y)) ? null : { points, left, right };
+}
+
+function clearance(drawing: HTMLElement): number[] {
+  return [0, 1, 2, 3].map(side => (Number((drawing.dataset.docxAnchorClearance ?? '').split(' ')[side]) || 0) * 4 / 3);
+}
+
+/** What one object keeps clear of text: a rectangle, or a step per slice of its outline. */
+function clearedAreas(drawing: HTMLElement, box: Area, { width, height, checkpoint }: DrawingFlow): Cleared[] {
+  const [top, right, bottom, left] = clearance(drawing);
+  const outer = { left: box.left - left, top: box.top - top + ROUNDING, right: box.right + right, bottom: box.bottom + bottom - ROUNDING };
+  if (outer.right <= 0 || outer.left >= width || !(outer.bottom > outer.top)) return [];
+  let side = drawing.dataset.docxAnchorExclusion;
+  if (side === 'largest') side = outer.left >= width - outer.right ? 'left' : 'right';
+  const all = side === 'topAndBottom', outline = outlineOf(drawing, box);
+  const widen = (area: Area): Cleared => ({ ...area, object: drawing, outline: outline && side === 'bothSides' ? outline : undefined,
+    left: all || side === 'right' ? -FAR : area.left, right: all || side === 'left' ? FAR : area.right });
+  if (!outline) return [widen(outer)];
+  // An outline's points can lie far outside the object, so take only the slices on the page.
+  const points = outline.points, areas: Cleared[] = [], ys = points.map(point => point.y), end = Math.min(height, Math.max(...ys));
+  for (let from = Math.max(0, Math.min(...ys)); from < end; from += CONTOUR_STEP) {
+    checkpoint?.();
+    const to = Math.min(end, from + CONTOUR_STEP), middle = (from + to) / 2, xs: number[] = [];
     points.forEach((a, index) => {
       const b = points[(index + 1) % points.length];
       if (a.y >= from && a.y <= to) xs.push(a.x);
-      for (const y of [from, to]) if ((a.y - y) * (b.y - y) < 0) xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+      if ((a.y - middle) * (b.y - middle) < 0) xs.push(a.x + (b.x - a.x) * (middle - a.y) / (b.y - a.y));
     });
     if (xs.length) areas.push(widen({ left: Math.min(...xs) - left, top: from, right: Math.max(...xs) + right, bottom: to }));
   }
   return areas;
 }
 
-function openRows(areas: Area[], width: number): Row[] {
+function openRows(areas: Cleared[], width: number): Row[] {
   const levels = [...new Set(areas.flatMap(area => [Math.max(0, area.top), Math.max(0, area.bottom)]))].sort((a, b) => a - b);
   return levels.slice(1).map((bottom, index) => {
-    const top = levels[index];
+    const top = levels[index], cleared = areas.filter(area => area.top < bottom && area.bottom > top);
     let slots: Row['slots'] = [[0, width]];
-    for (const area of areas) if (area.top < bottom && area.bottom > top)
+    for (const area of cleared)
       slots = slots.flatMap(([left, right]) => area.right <= left || area.left >= right ? [[left, right] as [number, number]]
-        : ([[left, area.left], [area.right, right]] as Row['slots']).filter(slot => slot[1] - slot[0] >= NARROWEST_SIDE));
-    return { top, bottom, slots };
+        : ([[left, area.left], [area.right, right]] as Row['slots']).filter(slot => slot[1] - slot[0] >= (area.outline ? 1 : NARROWEST_SIDE)));
+    return { top, bottom, slots, cleared };
   });
 }
 
@@ -183,8 +202,18 @@ function layBlocks(story: HTMLElement, blocks: HTMLElement[], rows: Row[], flow:
       return areas;
     }).map(area => ({ left: corner.left + area.left * scale, right: corner.left + area.right * scale,
       top: corner.top + area.top * scale, bottom: corner.top + area.bottom * scale }));
-    if (setLines) for (const paragraph of block.matches(PARAGRAPHS) ? [block] : Array.from(block.querySelectorAll<HTMLElement>(PARAGRAPHS)))
-      if (!paragraph.closest(APART) && beside(paragraph).some(row => row.slots.length > 1)) setLines(paragraph, blocked);
+    if (setLines) for (const paragraph of block.matches(PARAGRAPHS) ? [block] : Array.from(block.querySelectorAll<HTMLElement>(PARAGRAPHS))) {
+      if (paragraph.closest(APART)) continue;
+      const near = beside(paragraph), cleared = near.flatMap(row => row.cleared), outline = cleared[0]?.outline;
+      if (outline && !indent && cleared.every(area => area.object === cleared[0].object) && flow.followsOutline?.(paragraph, { ...outline,
+        points: outline.points.map(({ x, y }) => ({ x: corner.left + x * scale, y: corner.top + y * scale })) }))
+        paragraph.dataset.docxFollowsOutline = 'true';
+      // A paragraph that already has its lines around a paragraph frame keeps them.
+      else if (near.some(row => row.slots.length > 1) && !paragraph.querySelector(LINES)) {
+        setLines(paragraph, blocked);
+        paragraph.dataset.docxDrawingLines = 'true';
+      }
+    }
     const end = toStory(block.getBoundingClientRect().bottom);
     for (const float of floats) {
       const top = toStory(float.getBoundingClientRect().top);
@@ -200,10 +229,14 @@ function removeFloats(blocks: Element[]): void {
 
 function clear(blocks: Element[]): void {
   removeFloats(blocks);
-  const lines = blocks.flatMap(block => Array.from(block.querySelectorAll('[data-docx-frame-line],[data-docx-frame-slot]')));
-  const owners = new Set(lines.map(line => line.closest(PARAGRAPHS)));
-  for (const line of lines.reverse()) line.replaceWith(...Array.from(line.childNodes));
-  for (const owner of owners) owner?.normalize();
+  for (const block of blocks) for (const paragraph of [block, ...Array.from(block.querySelectorAll('[data-docx-follows-outline]'))])
+    paragraph.removeAttribute('data-docx-follows-outline');
+  for (const block of blocks) for (const owner of [block, ...Array.from(block.querySelectorAll('[data-docx-drawing-lines]'))]) {
+    if (!owner.hasAttribute('data-docx-drawing-lines')) continue;
+    for (const line of Array.from(owner.querySelectorAll(LINES)).reverse()) line.replaceWith(...Array.from(line.childNodes));
+    owner.normalize();
+    owner.removeAttribute('data-docx-drawing-lines');
+  }
 }
 
 function blocksOf(story: Element): HTMLElement[] {
@@ -237,14 +270,20 @@ export function flowAroundDrawings(story: HTMLElement, flow: DrawingFlow): boole
     const owner = ['paragraph', 'line'].includes(drawing.dataset.docxAnchorVRelative ?? '') ? drawing.closest(PARAGRAPHS) : null;
     groups.set(owner, [...(groups.get(owner) ?? []), index]);
   });
-  let areas: Area[] = [], highest = Infinity;
+  let areas: Cleared[] = [], highest = Infinity;
   for (const [, group] of [...groups].sort(([a], [b]) => Number(a !== null) - Number(b !== null))) {
     const all = drawings(), before = areas;
-    const cleared = group.map(index => clearedAreas(all[index], flow.place(all[index]), flow.width));
+    const cleared = group.map(index => clearedAreas(all[index], flow.place(all[index]), flow));
     group.forEach((index, at) => { if (last?.contains(all[index])) highest = Math.min(highest, ...cleared[at].map(area => area.top)); });
     const line = Number.parseFloat(story.ownerDocument.defaultView!.getComputedStyle(all[group[0]]).lineHeight) || 16;
     // Text must go somewhere: an object that would leave a page without a single line lies on the text.
-    for (const own of cleared) if (leavesRoom(openRows([...areas, ...own], flow.width), flow.height, line)) areas = [...areas, ...own];
+    cleared.forEach((own, at) => {
+      const fits = leavesRoom(openRows([...areas, ...own], flow.width), flow.height, line);
+      if (fits) areas = [...areas, ...own];
+      // The export reports a shape whose own lines above and below cannot be kept.
+      all[group[at]].toggleAttribute('data-docx-relaxed-clearance', !fits && all[group[at]].dataset.docxAnchorWrap === 'wrapTopAndBottom'
+        && all[group[at]].dataset.docxShapeAnchor === 'true');
+    });
     // Blocks that end above the new objects stay as they are.
     const top = Math.min(...areas.slice(before.length).map(area => area.top));
     const affected = blocks.slice(blocks.findIndex(block => edge(block, 'bottom') > top));

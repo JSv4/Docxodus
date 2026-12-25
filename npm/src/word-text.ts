@@ -10,6 +10,7 @@
 
 import { FONT_REQUEST_ATTRIBUTE } from './font-contract.js';
 import { gridTextOffset } from './line-metrics.js';
+import { outlineOf, type Outline } from './wrapped-drawings.js';
 
 const PREPARED = 'data-docx-word-text-prepared';
 // A positive value carries fitted-line natural height; zero certifies unchanged line choices.
@@ -211,9 +212,8 @@ function plainRun(paragraph: HTMLElement, rightToLeft = false, allowExact = fals
   return run;
 }
 
-/** Word excludes the contour across the native text band, with horizontal clearance. */
-function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLElement, lineCount: number, checkpoint?: () => void):
-  Map<number, Array<{ text: string; x: number }>> | null {
+/** The outline of a floating picture that wraps in its own paragraph's flow. */
+function pictureOutline(image: HTMLImageElement, paragraph: HTMLElement): Outline | null {
   const view = paragraph.ownerDocument.defaultView!;
   const wrapper = image.parentElement!;
   if (wrapper.dataset.docxWrapText !== 'bothSides' ||
@@ -222,33 +222,58 @@ function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLE
   if (wrapStyle.marginTop !== '0px' || wrapStyle.marginBottom !== '0px') return null;
   const polygon = /^polygon\((.*)\) border-box$/.exec(wrapStyle.shapeOutside);
   if (!polygon) return null;
+  const picture = image.getBoundingClientRect();
   const points = polygon[1].split(',').map(point => {
     const match = /^\s*([\d.+-]+)%\s+([\d.+-]+)%\s*$/.exec(point);
-    return match ? { x: Number(match[1]) / 100, y: Number(match[2]) / 100 } : null;
+    return match ? { x: picture.left + Number(match[1]) / 100 * picture.width, y: picture.top + Number(match[2]) / 100 * picture.height }
+      : { x: NaN, y: NaN };
   });
-  if (points.length < 3 || points.some(p => !p || !Number.isFinite(p.x + p.y))) return null;
-  const vertices = points as Array<{ x: number; y: number }>;
+  return { points, left: Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-left')) * 4 / 3,
+    right: Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-right')) * 4 / 3 };
+}
+
+/** The one outline on the paragraph's page that reaches down beside it. */
+function placedOutline(paragraph: HTMLElement): Outline | null {
+  const box = paragraph.getBoundingClientRect();
+  const outlines = Array.from(paragraph.closest('.page-box')?.querySelectorAll<HTMLElement>(`${WRAPPED_DRAWING}[data-docx-anchor-contour]`) ?? [])
+    .map(drawing => outlineOf(drawing, drawing.getBoundingClientRect()))
+    .filter(outline => outline?.points.some(point => point.y > box.top) && outline.points.some(point => point.y < box.bottom));
+  return outlines.length === 1 ? outlines[0] : null;
+}
+
+/** Whether the paragraph's words can be painted around the outline in the lines it has. */
+export function followsOutline(paragraph: HTMLElement, outline: Outline, checkpoint?: () => void): boolean {
+  const run = paragraph.hasAttribute(PREPARED) ? plainRun(paragraph) : null;
+  if (!run) return false;
+  const view = paragraph.ownerDocument.defaultView!, box = paragraph.getBoundingClientRect();
+  const lines = Math.round(box.height / Number.parseFloat(view.getComputedStyle(run).lineHeight));
+  return !Number.parseFloat(view.getComputedStyle(paragraph).textIndent) && contourRows(outline, paragraph, run, lines, checkpoint) !== null;
+}
+
+/** Word excludes the contour across the native text band, with horizontal clearance. */
+function contourRows({ points: vertices, left, right }: Outline, paragraph: HTMLElement, run: HTMLElement, lineCount: number, checkpoint?: () => void):
+  Map<number, Array<{ text: string; x: number }>> | null {
+  const view = paragraph.ownerDocument.defaultView!;
+  if (vertices.length < 3 || vertices.some(p => !Number.isFinite(p.x + p.y))) return null;
   // One convex contour has a single excluded interval at each height. More
   // complex contours keep the established CSS flow until they have a line model.
   let orientation = 0;
   for (let i = 0; i < vertices.length; i++) {
     const a = vertices[i], b = vertices[(i + 1) % vertices.length], c = vertices[(i + 2) % vertices.length];
     const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    if (Math.abs(cross) < 1e-8) continue;
+    if (Math.abs(cross) < 1e-4) continue;
     if (orientation && Math.sign(cross) !== orientation) return null;
     orientation = Math.sign(cross);
   }
   if (!orientation) return null;
-  const left = Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-left')) * 4 / 3;
-  const right = Number.parseFloat(wrapStyle.getPropertyValue('--docx-wrap-distance-right')) * 4 / 3;
   if (!Number.isFinite(left + right) || left < 0 || right < 0) return null;
-  const box = paragraph.getBoundingClientRect(); const picture = image.getBoundingClientRect();
-  if (box.top >= picture.bottom || box.bottom <= picture.top) return null;
+  const box = paragraph.getBoundingClientRect();
+  if (vertices.every(p => p.y <= box.top) || vertices.every(p => p.y >= box.bottom)) return null;
   const style = view.getComputedStyle(run);
   if (!['start', 'left'].includes(view.getComputedStyle(paragraph).textAlign)) return null;
   const pitch = Number.parseFloat(style.lineHeight);
   const nativeHeight = Number.parseFloat(style.getPropertyValue('--docx-word-native-height'));
-  if (!(nativeHeight > 0) || !(pitch > 0) || !(picture.width > 0) || !(picture.height > 0)) return null;
+  if (!(nativeHeight > 0) || !(pitch > 0)) return null;
   const context = fontContext(paragraph.ownerDocument, style);
   if (!context) return null;
   const measureScale = Number.parseFloat(style.fontSize) / 10000;
@@ -261,8 +286,8 @@ function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLE
   let next = 0;
   for (let line = 0; line < lineCount && next < words.length; line++) {
     checkpoint?.();
-    const top = (box.top + line * pitch + gridTextOffset(style) - picture.top) / picture.height;
-    const bottom = top + nativeHeight / picture.height;
+    const top = box.top + line * pitch + gridTextOffset(style);
+    const bottom = top + nativeHeight;
     const crossings: number[] = [];
     for (let i = 0; i < vertices.length; i++) {
       const a = vertices[i], b = vertices[(i + 1) % vertices.length];
@@ -272,8 +297,8 @@ function contourRows(image: HTMLImageElement, paragraph: HTMLElement, run: HTMLE
           crossings.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
     }
     const slots = crossings.length ? [
-      [box.left, Math.min(box.right, picture.left + Math.min(...crossings) * picture.width - left)],
-      [Math.max(box.left, picture.left + Math.max(...crossings) * picture.width + right), box.right],
+      [box.left, Math.min(box.right, Math.min(...crossings) - left)],
+      [Math.max(box.left, Math.max(...crossings) + right), box.right],
     ] : [[box.left, box.right]];
     const row: Array<{ text: string; x: number }> = [];
     for (const [start, end] of slots) {
@@ -1012,7 +1037,9 @@ export function paintWordText(root: HTMLElement, checkpoint?: () => void): numbe
     }
     if (!rows.size || splitWord) continue;
     if (!hasPictures && !column) positionWords(paragraph, run, rows, checkpoint);
-    if (pictures.length === 1) rows = contourRows(pictures[0], paragraph, run, rows.size, checkpoint) ?? rows;
+    const outline = paragraph.dataset.docxFollowsOutline ? placedOutline(paragraph)
+      : pictures.length === 1 ? pictureOutline(pictures[0], paragraph) : null;
+    if (outline) rows = contourRows(outline, paragraph, run, rows.size, checkpoint) ?? rows;
     // Cells flow independently: rounding inside one cell must not move a
     // neighboring cell or the body paragraph following the table.
     const flow = paragraph.closest('td, th') ??

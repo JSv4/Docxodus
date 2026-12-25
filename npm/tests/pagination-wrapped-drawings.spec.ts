@@ -95,6 +95,45 @@ test('text runs along the outline of a tightly wrapped picture', async ({ page }
   expectParts(between(lines, 192, 232), FULL);
 });
 
+test('text fills a narrow gap beside an outline when the next word fits', async ({ page }) => {
+  const { lines, text } = await layOut(page, besides({ wrap: 'diamond', h: ['column', 20], height: 120 }));
+  const beside = between(lines, 72, 192);
+  expect(beside).toHaveLength(6);
+  // The lines beside the tips have 51pt on the left, enough for one word. Those beside the middle have 11pt.
+  for (const [index, reach] of [80, 100, 120, 120, 100, 80].entries()) near(beside[index].spans.at(-1)![0], 72 + 20 + reach + 9, 2);
+  for (const line of [beside[0], beside[5]]) near(line.spans[0][0], 72);
+  for (const line of beside.slice(2, 4)) expect(line.spans).toHaveLength(1);
+  expect(text).toBe(TEXT);
+});
+
+test('an outline with points far outside its object takes no longer to lay out', async ({ page }) => {
+  const { lines, text } = await layOut(page, wrappedDrawingDocx(paragraph(TEXT, drawing({ wrap: 'tight', h: ['column', 0], v: ['paragraph', 0] })
+    .replace(/y="21600"/g, 'y="2147483000"'))));
+  // Its left side runs down along the text, and its slanted side leaves it at once.
+  expect(new Set(lines.map(line => line.page)).size).toBe(1);
+  for (const line of lines) near(line.spans[0][0], 81);
+  expect(text).toBe(TEXT);
+});
+
+test('text around a paragraph frame keeps its lines when an object stands further down', async ({ page }) => {
+  const frame = '<w:p><w:pPr><w:framePr w:w="2400" w:h="800" w:hRule="exact" w:hSpace="180" w:wrap="around" w:vAnchor="text" w:yAlign="inline" w:hAnchor="page" w:x="4920"/>' +
+    '<w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t>Framed</w:t></w:r></w:p>';
+  const besideFrame = async (...after: string[]) => (await layOut(page, wrappedDrawingDocx(paragraph('First'), frame, paragraph(TEXT), ...after)))
+    .lines.filter(line => line.top > 84 && line.top < 124);
+  const alone = await besideFrame(paragraph('Last'));
+  expect(alone.some(line => line.spans.length > 1)).toBe(true);
+  expect(await besideFrame(paragraph('Last', drawing({ h: ['column', 'center'], v: ['paragraph', 10] })))).toEqual(alone);
+});
+
+for (const relative of [false, true]) test(`a picture larger than the paper keeps its proportions${relative ? ' when its width is relative' : ''}`, async ({ page }) => {
+  const picture = drawing({ h: ['page', 'left'], v: ['page', 'top'], wrap: 'topAndBottom', width: 468, height: 1000 });
+  const wp14 = 'http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing';
+  const { objects: [[left, top, right, bottom]] } = await layOut(page, wrappedDrawingDocx(paragraph('Before'), paragraph('Beside', relative ? picture.replace('</wp:anchor>',
+    `<wp14:sizeRelH xmlns:wp14="${wp14}" relativeFrom="margin"><wp14:pctWidth>100000</wp14:pctWidth></wp14:sizeRelH></wp:anchor>`) : picture)));
+  near(bottom - top, 792);
+  near(right - left, 792 * 468 / 1000);
+});
+
 test('an object placed from the page moves the text of an earlier paragraph', async ({ page }) => {
   const { lines, objects } = await layOut(page, wrappedDrawingDocx(paragraph(TEXT), paragraph('Last', drawing({ h: ['margin', 'left'], v: ['page', 120] }))));
   near(objects[0][1], 120);

@@ -9,7 +9,7 @@
 import limitsContractJson from "./export-resource-limits-v1.json";
 import { assertWellFormedUnicode, canonicalJson } from "./canonical.js";
 import { alignBaselinesToWord, applyUnroundedNormalLineHeights, isPreservedExactLineInk, measureLaidOutBottoms, prepareMixedLineHeights } from "./line-metrics.js";
-import { prepareWordText, paintWordText, createFootnoteTextPreparer, prepareFitText, prepareSectionTextWidths } from "./word-text.js";
+import { prepareWordText, paintWordText, followsOutline, createFootnoteTextPreparer, prepareFitText, prepareSectionTextWidths } from "./word-text.js";
 import { preserveClippedExactRowText } from "./exact-row-text.js";
 import { prepareParagraphBorders, paintParagraphBorders } from "./paragraph-borders.js";
 import { prepareTableBorders, paintTableBorders, refreshTableBorderLayout } from "./table-borders.js";
@@ -3920,6 +3920,7 @@ export async function convertDocxToPaginatedHtml(
           prepareTableFragment: refreshTableBorderLayout,
           prepareTableText: section => prepareWordText(section, () => checkpointWordText(state), 'tables'),
           prepareStoryText: story => prepareWordText(story, () => checkpointWordText(state), 'running'),
+          followsOutline: (paragraph, outline) => followsOutline(paragraph, outline, () => checkpointWordText(state)),
           prepareFootnoteText: note => {
             if (!prepareFootnotes(note)) fail('pagination_failure', 'pagination',
               'Scaled footnote text cannot fit its continuation page width.',

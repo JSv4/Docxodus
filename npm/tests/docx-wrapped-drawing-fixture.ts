@@ -6,7 +6,7 @@ export interface WrappedDrawing {
   kind?: 'picture' | 'shape' | 'textbox';
   /** Points from the reference frame, or an alignment in it. */
   h: Place; v: Place;
-  wrap?: 'square' | 'tight' | 'topAndBottom' | 'none';
+  wrap?: 'square' | 'tight' | 'diamond' | 'topAndBottom' | 'none';
   side?: 'bothSides' | 'left' | 'right' | 'largest';
   width?: number; height?: number;
   /** Clearance in points: top, right, bottom, left. */
@@ -20,10 +20,12 @@ export function wrappedDrawing({ kind = 'picture', h, v, wrap = 'square', side =
   clear = [5, 9, 5, 9] }: WrappedDrawing): string {
   const position = (axis: string, [from, at]: Place) => `<wp:position${axis} relativeFrom="${from}">${typeof at === 'number'
     ? `<wp:posOffset>${emu(at)}</wp:posOffset>` : `<wp:align>${at}</wp:align>`}</wp:position${axis}>`;
-  // The outline of `tight` is a triangle with its right angle at the bottom left.
+  // The outline of `tight` is a triangle with its right angle at the bottom left, that of `diamond` joins the middles of the sides.
+  const outline = (...points: string[]) => `<wp:wrapTight wrapText="${side}"><wp:wrapPolygon edited="0"><wp:start ${points[0]}/>${
+    [...points.slice(1), points[0]].map(point => `<wp:lineTo ${point}/>`).join('')}</wp:wrapPolygon></wp:wrapTight>`;
   const wrapping = { none: '<wp:wrapNone/>', topAndBottom: '<wp:wrapTopAndBottom/>', square: `<wp:wrapSquare wrapText="${side}"/>`,
-    tight: `<wp:wrapTight wrapText="${side}"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="21600" y="21600"/>
-      <wp:lineTo x="0" y="21600"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>` }[wrap];
+    tight: outline('x="0" y="0"', 'x="21600" y="21600"', 'x="0" y="21600"'),
+    diamond: outline('x="10800" y="0"', 'x="21600" y="10800"', 'x="10800" y="21600"', 'x="0" y="10800"') }[wrap];
   const [top, right, bottom, left] = clear.map(emu);
   const shape = `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp xmlns:wps="${WPS}"><wps:cNvSpPr${kind === 'textbox' ? ' txBox="1"' : ''}/>
     <wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(width)}" cy="${emu(height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
