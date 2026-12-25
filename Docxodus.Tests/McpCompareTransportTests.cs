@@ -53,6 +53,26 @@ public sealed class McpCompareTransportTests
             Assert.Equal("Reviewer A", revision.GetProperty("author").GetString()));
     }
 
+    [Theory]
+    [InlineData(""" "revisedPath":"revised.docx","outputPath":"redline.docx" """, "redline.docx")]
+    [InlineData(""" "revisedPaths":["revised.docx","revised.docx"],"mode":"fan_out","outputPaths":["one.docx","two.docx"] """, "two.docx")]
+    public void TheRevisedDocumentsFormattingCanBeAskedFor(string form, string output)
+    {
+        using var workspace = new StoreWorkspace();
+        var (original, revised) = DocxDiffUntrackedFormattingTests.Pair("theme fonts");
+        workspace.Write("baseline.docx", original.DocumentByteArray);
+        workspace.Write("revised.docx", revised.DocumentByteArray);
+
+        string ThemeWith(string option)
+        {
+            workspace.Call("docxodus_compare", $$"""{"baselinePath":"baseline.docx",{{option}}{{form}}}""");
+            return DocxDiffUntrackedFormattingTests.ThemeXml(workspace.Read(output));
+        }
+
+        Assert.Contains("Arial", ThemeWith(""));
+        Assert.Contains("Georgia", ThemeWith("\"untrackedFormattingSource\":\"revised\","));
+    }
+
     [Fact]
     public void CT002_ConsolidateAttributesEachReviewersChangesToTheirAuthor()
     {
@@ -253,6 +273,8 @@ public sealed class McpCompareTransportTests
 
         public void Write(string name, byte[] bytes) =>
             File.WriteAllBytes(Path.Combine(_root, name), bytes);
+
+        public byte[] Read(string name) => File.ReadAllBytes(Path.Combine(_root, name));
 
         public string Call(string tool, string argsJson)
         {

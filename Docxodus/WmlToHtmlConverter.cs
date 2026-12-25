@@ -2223,24 +2223,23 @@ namespace Docxodus
                     string classNameToUse;
                     var firstOne = grp.First();
                     var styles = firstOne.Styles;
-                    if (styles.ContainsKey("PtStyleName"))
+                    if (styles.TryGetValue("PtStyleName", out var styleName))
                     {
-                        classNameToUse = htmlConverterSettings.CssClassPrefix + styles["PtStyleName"];
-                        if (usedCssClassNames.Contains(classNameToUse))
-                        {
-                            classNameToUse = htmlConverterSettings.CssClassPrefix +
-                                styles["PtStyleName"] + "-" +
-                                classCounter.ToString().Substring(1);
-                            classCounter++;
-                        }
+                        // A style id may be any string. As written, a space makes two classes of it and other
+                        // punctuation a selector the browser rejects, with every declaration of the rule.
+                        // Letters outside the basic plane are two surrogates, which CSS allows.
+                        styleName = Regex.Replace(styleName, @"[^\w\-\ud800-\udfff]", "_");
+                        classNameToUse = htmlConverterSettings.CssClassPrefix + styleName;
+                        while (!usedCssClassNames.Add(classNameToUse))
+                            classNameToUse = htmlConverterSettings.CssClassPrefix + styleName + "-" +
+                                classCounter++.ToString().Substring(1);
                     }
                     else
                     {
-                        classNameToUse = htmlConverterSettings.CssClassPrefix +
-                            classCounter.ToString().Substring(1);
-                        classCounter++;
+                        do
+                            classNameToUse = htmlConverterSettings.CssClassPrefix + classCounter++.ToString().Substring(1);
+                        while (!usedCssClassNames.Add(classNameToUse));
                     }
-                    usedCssClassNames.Add(classNameToUse);
                     sb.Append(firstOne.Element.Name.LocalName + "." + classNameToUse + " {" + LineEndings.Lf);
                     foreach (var st in firstOne.Styles.Where(s => s.Key != "PtStyleName"))
                     {

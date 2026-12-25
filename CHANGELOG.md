@@ -4,24 +4,42 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A comparison setting for whose formatting a redline uses where it cannot track a difference: the document defaults, the theme and shared table styles. `UntrackedFormattingSource` (`untrackedFormattingSource` in TypeScript and over MCP, `untracked_formatting_source` in Python, `redline --revised-formatting`) is `Original` by default, as before: rejecting every change gives back the original's look, but when a document's fonts come from its theme, or the themes or a table style's borders differ, accepting also keeps the original's look. With `Revised` the redline and its accepted view look like the revised document, and rejecting restores the original's text and tracked formatting without those three. Microsoft Word's compare takes the revised document's defaults too. `Consolidate` does not use the setting.
+
 ### Fixed
 
-- Printing tracked changes as Word does (`RevisionPresentation.Word`, `--markup-presentation word`) no longer lets the markup move or miscolour the text:
-  - A paragraph whose whole text is deleted takes the lines that text takes. It was given an empty paragraph's placeholder space as well, which could wrap onto a line of its own and push the rest of the page down. One that also holds a section break was squeezed to almost no height.
-  - Inserted, deleted and moved text that has a colour of its own prints in its author's colour, or in the green of a move. It kept its own colour, so the change could not be told from the text around it.
-- A run border of `nil` draws nothing, as `none` does (`w:bdr`). It was drawn as a box, which also moved the words after it.
+- Three kinds of large document no longer take far longer to convert or compare than their size explains. The output is the same as before.
+  - Fields nested in each other's codes: 200 levels convert in under a second instead of over 7, and 2,000 fields that are never closed in 2.4 seconds instead of over two minutes.
+  - Comparing a document whose paragraphs were nearly all rewritten: with 3,000 paragraphs, 7 seconds instead of 45. A long run of blank paragraphs removed from a document is also compared faster.
+  - Comparing a document that gains many headers and footers: the main document is written once, not once for each of them.
 - With `PreserveInputRevisions`, a tracked deletion the comparison keeps still marks the spaces at its ends as text (`xml:space="preserve"`). Without the mark Word trimmed them, so rejecting the deletion joined it to the words beside it: "Ship the blue crates" came back as "Ship the bluecrates". Accepting lost them the same way in a paragraph the original deletes and the revised document has as live text (#1998).
+- Accepting or rejecting a comparison gives back the document compared in four cases where it did not:
+  - A text box that gained or lost a paragraph, in a paragraph that follows an added or removed one, kept an empty paragraph too many. `RevisionProcessor` left the changes inside a text box half resolved when the paragraph around it was joined to another.
+  - Rejecting an added column and an added row together widened a cell in the rows that were there before.
+  - A field that moved over words both documents have, such as a cross-reference that now starts a word earlier, was not tracked, or its markers ended up in the wrong place. The paragraph is now shown as replaced.
+  - An empty paragraph beside rewritten text could exchange its alignment and other paragraph settings with its neighbour.
 - With `PreserveInputRevisions`, a paragraph or table whose pending removal both documents carry stays in the redline when the paragraph or table after it changes (#1999). An edit, insertion, deletion or format change just after a deleted or moved-away paragraph took the paragraph out of the redline, so rejecting everything lost its text, and a tracked move kept only its destination. The same happened to any such paragraph at the end of the document, and to any such table.
   - Every move range has its one closing marker, also when Word puts it after the last paragraph or inside the next one.
   - A tracked move is kept with both its halves or not at all. When one half cannot be kept, as when the revised document edits the moved text at its new place, the move is resolved as accepted, like a change only one document has; one half alone used to stay, and rejecting everything then repeated the text or lost it.
   - Still resolved as accepted: a removal inside a content control, or inside a table, a header or a footer that changes, one directly before a content control or a bookmark or comment mark that stands between paragraphs, one between two tables, and one that starts or ends partway through a paragraph that also changes.
+- A redline no longer marks the last paragraph mark of the body, a table cell, a header, a footer or a note as deleted or inserted when only one document has the last paragraphs. That mark has no paragraph after it to join, so accepting the deletion or rejecting the insertion in another application, such as LibreOffice, left an extra empty paragraph. The mark in front of those paragraphs carries the change instead, as when they are typed or deleted with tracking on.
+  - In such a redline the last kept paragraph has the inserted or deleted mark, and the last paragraph records a formatting change when the two documents end with different paragraph formatting. Accepting and rejecting in Docxodus give the same documents as before.
+  - `DocxSession` lists that formatting change as an entry of its own, so such an ending takes more than one accept or reject when its changes are resolved one at a time.
+  - Endings that contain a table, endings whose different formatting the settings keep out of the redline (`TrackBlockFormatChanges` off), comparisons with `PreserveInputRevisions`, and `DocxDiff.Consolidate` are unchanged.
 - Rejecting a redline puts every bookmark back on the text the original has it on, and accepting it on the revised document's (#1957). A bookmark that moved to other text, grew, shrank or stood in merged or split paragraphs used to stay at its revised place, vanish or lose one end. One that moved between the body and a note is still missing after rejection.
   - `Consolidate` does the same for each reviewer, and a bookmark whose two ends were edited by different reviewers stays whole. If a reviewer moved or removed it, that counts over the others' edits, and the first of two moves counts. When two reviewers change the same text in different ways, bookmarks are still placed as before, which can be wrong.
   - Where no one range covers both documents' text, the redline stores the bookmark twice, tracked as inserted and as deleted. Merged and split paragraphs with an edit used to store it once, at the revised place. Word and LibreOffice do not resolve tracked bookmarks, so after their own Accept All the name can mark the original's text.
   - Word's `_GoBack`, which marks the last edit, is stored once, at its revised place.
   - Bookmarks in headers, footers, text boxes and inline custom XML are not covered.
+- HTML and PDF keep the formatting of text whose style id holds spaces or punctuation, such as `Normal(Web)`. The generated class name repeated the id, which made a CSS rule browsers drop, so the text lost its spacing, indents and fonts. Such characters are now `_` in the class name.
 - In the editor, Enter, typed text or pasted lines over a selection that starts right after a note citation keep the citation where it is (#1958). When the citation ended the first of several selected paragraphs, it went after the typed text or into the new paragraph. What ends the first paragraph now stays there, what starts the text after the selection stays with that text, and Delete leaves the caret after the citation.
   - Text typed beside a note citation is saved on the caret's side of it when the words on the other side were deleted: after deleting the words behind a citation, text typed there was saved before it. `ReplaceTextAtSpan` with a `DeletedTextSide` does the same.
+- Printing tracked changes as Word does (`RevisionPresentation.Word`, `--markup-presentation word`) no longer lets the markup move or miscolour the text:
+  - A paragraph whose whole text is deleted takes the lines that text takes. It was given an empty paragraph's placeholder space as well, which could wrap onto a line of its own and push the rest of the page down. One that also holds a section break was squeezed to almost no height.
+  - Inserted, deleted and moved text that has a colour of its own prints in its author's colour, or in the green of a move. It kept its own colour, so the change could not be told from the text around it.
+- A run border of `nil` draws nothing, as `none` does (`w:bdr`). It was drawn as a box, which also moved the words after it.
 
 ## [17.3.0] - 2026-12-20
 

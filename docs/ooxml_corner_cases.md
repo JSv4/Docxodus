@@ -5414,6 +5414,54 @@ heading as the baseline, and reject would keep the heading that the pending chan
 Code: `DocxSession.SplitParagraph`, `TrackSplitOffProperties`, `RemoveMarkOwnedProperties`.
 Tests: `DocxSessionClonedRevisionTests` (RID003, RID004, RID007, RID010, RID011, RID020, RID022).
 
+## A story's last paragraph mark cannot be deleted or inserted
+
+A deleted paragraph mark means that the paragraph's text joins the paragraph after it; an inserted mark means the same
+when it is rejected (ECMA-376 Part 1, 17.13.5.15 and 17.13.5.20). The last mark of a story (the body, a table cell, a
+header, a footer, a note or a text box) has no paragraph after it, so it can do neither. When only one document has the
+last paragraph, a comparison has to put the revision on the mark *before* it. The original ends "Opening line.",
+"Closing line." and the revised document ends "Opening line.":
+
+```xml
+<!-- Before: the last mark is deleted -->
+<w:p><w:r><w:t>Opening line.</w:t></w:r></w:p>
+<w:p>
+  <w:pPr><w:rPr><w:del w:id="1" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>
+  <w:del w:id="2" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Closing line.</w:delText></w:r></w:del>
+</w:p>
+
+<!-- After: the mark between the two paragraphs is deleted -->
+<w:p>
+  <w:pPr><w:rPr><w:del w:id="1" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>
+  <w:r><w:t>Opening line.</w:t></w:r>
+</w:p>
+<w:p>
+  <w:del w:id="2" w:author="Docxodus" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Closing line.</w:delText></w:r></w:del>
+</w:p>
+```
+
+Paragraphs left after resolving every change (LibreOffice 24.2; not measured in Word):
+
+| Change at the end of the body or a cell | LibreOffice, before | LibreOffice, after | Docxodus, before and after |
+|---|---|---|---|
+| Last paragraph deleted, accept all | an extra empty paragraph | exactly the revised document | exactly the revised document |
+| Last paragraph added, reject all | an extra empty paragraph | exactly the original | exactly the original |
+| Three paragraphs deleted or added | an extra empty paragraph | exact | exact |
+| A paragraph moved to or from the end | an extra empty paragraph | exact | exact |
+
+The last mark stays live, so its paragraph takes the properties the accepted document's last paragraph has, and records
+the original's last paragraph in `w:pPrChange` and `w:rPrChange` when they differ. Whichever of the two paragraphs an
+application keeps after the join, both documents come back with their own properties.
+
+Unchanged: endings that hold or follow a deleted or added table, which leave an empty paragraph in LibreOffice in either
+form; endings inside a content control, which is not a story of its own; endings whose formatting differs in a way the
+settings do not report (`TrackBlockFormatChanges` off, or a property outside those `ModeledOnly` compares), as the last
+mark could not give it back; comparisons that keep the inputs' own pending changes (`PreserveInputRevisions`); and
+`DocxDiff.Consolidate`.
+
+- Code: `KeepStoriesLastMarks` in `Docxodus/Ir/Diff/IrMarkupRenderer.cs`, a pass over the finished stories.
+- Tests: `OneSidedTail_*` in `Docxodus.Tests/DocxDiffGapArrangementTests.cs`.
+
 ## Merging paragraphs under tracking: the deleted mark and whose properties survive (issue #1313)
 
 A tracked join (Delete at a paragraph's end, Backspace at the next one's start) is the inverse of
@@ -6293,7 +6341,9 @@ grid describes:
   removed a column narrows the grid, the cells that stay fill it, and nothing is widened.
 - The grid describes the table *with* its inserted cells, so it says nothing about a row without
   them, and a recorded old grid can fit no row (`RP035` records five columns for a three-column
-  table). Rejected insertions are measured against the rows that keep every cell. When no row does
+  table). Rejected insertions are measured against the rows that keep every cell and were there
+  before: an inserted row has the new table's columns, so in a comparison that added a column and a
+  row it would stretch a cell of every other row. When no such row is left
   (a whole inserted column, a different inserted cell in every row, a table of one row) nothing is
   widened. That is also what makes rejection reversible for a comparison that inserted a cell into
   a row already short of the grid: the original row comes back (the redline reversibility proof
@@ -8907,6 +8957,11 @@ therefore match Word's: both show the revised document's spacing. Reject All del
 differs. Copying Word's untracked adoption would make Reject All return the revised spacing,
 which breaks the guarantee that rejecting every change gives back the original. Where the definitions
 differ, Word tracks the change too, and the two outputs agree.
+
+`DocxDiffSettings.UntrackedFormattingSource = Revised` asks for Word's rule instead: the result takes the
+revised document's `w:docDefaults` and records nothing for them. It is also the way to an accepted view that
+looks like the revised document when the difference cannot be recorded on the styles: fonts that come from a
+theme, a changed theme, or a table style's borders and shading.
 
 Opening Docxodus's redlines in Word showed one real defect. Word's Reject All restores a style
 from its `w:pPrChange` and `w:rPrChange` together, and a style with only a `w:pPrChange` has its
