@@ -2797,6 +2797,13 @@ internal static class RevisionOps
             else if (after.Element(W.pPr) is { } pPr) pPr.AddAfterSelf(parts);
             else after.AddFirst(parts);
         }
+
+        // A reply has a reference and no range of its own.
+        foreach (var reference in referenceRuns.Where(r => r.Ancestors().Any(removedSet.Contains)))
+        {
+            reference.Remove();
+            host.Add(reference);
+        }
     }
 
     /// <summary>Whether the markup's payload survives resolution: an insertion survives
@@ -2882,11 +2889,12 @@ internal static class RevisionOps
     /// Word marks a moved row <c>w:ins</c>, a revision of its own that needs no help, but only <c>w:del</c> once the
     /// moved copy is deleted. The range around the rows is then the one record that they came with the move. A range that
     /// starts or ends in a cell of the table moved text into rows that were there. A row also stays for any text in it
-    /// that neither a move nor an insertion brought.</summary>
+    /// that neither this move nor an insertion brought: another move's text is still to be decided.</summary>
     private static IEnumerable<XElement> RowsTheMoveBrought(RevisionGroup move)
     {
         var ranges = PairMoveRanges(move.RangeMarkers, W.moveToRangeStart, W.moveToRangeEnd).Ranges;
-        foreach (var table in move.Units.Where(u => u.Element.Name == W.moveTo).SelectMany(u => u.Element.Ancestors(W.tbl)).Distinct())
+        var brought = move.Units.Select(u => u.Element).Where(e => e.Name == W.moveTo).ToHashSet();
+        foreach (var table in brought.Ancestors(W.tbl).Distinct())
         {
             var rows = WordprocessingMLUtil.TableRows(table).ToList();
             var around = ranges.Where(range => range.End is { } end
@@ -2894,7 +2902,7 @@ internal static class RevisionOps
             foreach (var row in rows)
                 if (row.Element(W.trPr)?.Element(W.ins) is null && EachInSomeRange(around, [row])
                     && row.Descendants().Where(e => e.Name == W.r || e.Name == M.r || e.Name == W.altChunk).All(e =>
-                        IsIgnorableBetween(e) || e.Ancestors().Any(a => a.Name == W.moveTo || a.Name == W.ins)))
+                        IsIgnorableBetween(e) || e.Ancestors().Any(a => a.Name == W.ins || brought.Contains(a))))
                     yield return row;
         }
     }

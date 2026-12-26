@@ -2202,7 +2202,7 @@ every entry with nothing to bracket (`RevisionNotFound`, "no commentable extent"
 enclosed deletion alone leaves the pair. Completeness is decided per story part: a source in a
 header and a destination in the body are a plain deletion, a plain insertion and inert range entries.
 A table row has no move mark, so rejecting a move also removes the rows its destination range brought: rows wholly inside the
-range, without a `w:ins` of their own, whose text is all moved or inserted. A range that starts or ends in a cell of the
+range, without a `w:ins` of their own, whose text this move or an insertion brought. A range that starts or ends in a cell of the
 same table moved text into rows that were there, which stay (`RowsTheMoveBrought`; `docs/ooxml_corner_cases.md`, "Rejecting a
 moved table whose copy was deleted").
 Because grouping now guarantees both sides, `malformed_move_topology` names only an unpaired range start, and

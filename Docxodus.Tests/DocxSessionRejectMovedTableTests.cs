@@ -210,6 +210,43 @@ public class DocxSessionRejectMovedTableTests
     }
 
     [Theory]
+    [InlineData(RevisionFamily.RowDelete)]
+    [InlineData(RevisionFamily.RowInsert)]
+    public void RejectAll_KeepsAReplyToACommentWhoseRowsGo(RevisionFamily commented)
+    {
+        var inserted = Table(Row(RowInserted, $"<w:ins w:id=\"#\" {Stamp}><w:r><w:t>a</w:t></w:r></w:ins>"));
+        using var session = new DocxSession(
+            Document(commented == RevisionFamily.RowInsert ? P("one") + inserted : DeletedCopy + Source).DocumentByteArray);
+        var revision = session.ListRevisions().First(r => r.Family == commented).Id;
+        Assert.True(session.AddCommentToRevision(revision, "Bo", "Why?").Success);
+        Assert.True(session.AddCommentReply(session.ListComments().Single().DefAnchorId, "Al", "Because.").Success);
+
+        Assert.True(session.RejectAllRevisions().Success);
+
+        // A comment with no place left in the text cannot be replied to.
+        Assert.Equal(2, session.ListComments().Count);
+        foreach (var comment in session.ListComments())
+            Assert.True(session.AddCommentReply(comment.DefAnchorId, "Bo", "Fine.").Success, comment.Text);
+    }
+
+    [Fact]
+    public void RejectTheMoveAlone_LeavesTextAnotherMoveBroughtIntoTheCopy()
+    {
+        const string bo = "w:author=\"Bo\" w:date=\"2026-01-02T00:00:00Z\"";
+        string OtherMove(string side, string id) => $"<w:move{side}RangeStart w:id=\"{id}\" {bo} w:name=\"move2\"/>" +
+            $"<w:move{side} w:id=\"#\" {bo}><w:r><w:t>x</w:t></w:r></w:move{side}><w:move{side}RangeEnd w:id=\"{id}\"/>";
+        using var session = new DocxSession(Document(
+            Side("To", "one", Row(RowDeleted, MovedHereThenDeleted("a") + OtherMove("To", "7"))) +
+            Side("From", "two", Row(RowDeleted, MovedAway("a"))) + P("mid", OtherMove("From", "8"))).DocumentByteArray);
+
+        var tableMove = session.ListRevisions().Single(r => r.Family == RevisionFamily.Move && r.Author == "Al");
+        Assert.True(session.RejectRevision(tableMove.Id).Success);
+
+        Assert.Equal("one|[x]|two|[a]|midx|end", Blocks(session));
+        Assert.Equal("Bo", Assert.Single(session.ListRevisions(), r => r.Family == RevisionFamily.Move).Author);
+    }
+
+    [Theory]
     [InlineData(false, "one|two|[a/b]|end")]
     [InlineData(true, "one|[a/b]|two|[/]|end")]
     public void RejectTheDeletion_ThenDecideTheMove(bool acceptMove, string expected)

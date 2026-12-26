@@ -11099,5 +11099,7 @@ later or not at all. Accepting the move and rejecting the deletion keeps the cop
 The range has to be around the rows. One that starts or ends in a cell of the same table can also be text moved into empty rows
 that were there, so those rows stay. This includes rows moved into another table if the range starts in the cell above them, where
 `RevisionProcessor` removes them. A move with only a destination is no move to the session, and its rows stay.
+So does a row holding text that a second move brought from elsewhere: that move is still to be decided. If every change is
+rejected, that row stays empty.
 
 Code: `RowsTheMoveBrought` in `Docxodus/Internal/RevisionOps.cs`. Tests: `DocxSessionRejectMovedTableTests`.
