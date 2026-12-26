@@ -2474,7 +2474,9 @@ internal static class RevisionOps
             .Select(u => u.MarkedRow!)
             .Distinct()
             .ToList();
-        CollapseCommentsFromRemovedRows(removedRows);
+        var movedRows = accept ? [] : RowsTheMoveBrought(g).ToList();
+        CollapseCommentsFromRemovedRows([.. removedRows, .. movedRows]);
+        foreach (var row in movedRows) RemoveRow(row, removedBlocks);
 
         foreach (var u in g.Units.Where(u => u.Kind == UnitKind.PropsChange))
         {
@@ -2743,6 +2745,7 @@ internal static class RevisionOps
     /// selective resolution removes that row. Move complete marker triples to the nearest
     /// surviving paragraph as collapsed points before detaching the rows. This also protects
     /// comments authored in Word, not only comments created through the revision-target API.
+    /// A comment only partly in the rows keeps its other end where it is.
     /// </summary>
     private static void CollapseCommentsFromRemovedRows(IReadOnlyCollection<XElement> removedRows)
     {
@@ -2760,28 +2763,46 @@ internal static class RevisionOps
             ?? candidates.LastOrDefault(p => XNode.DocumentOrderComparer.Compare(p, pivot) < 0);
         if (host is null) return;
 
-        var starts = removedRows.SelectMany(r => r.Descendants(W.commentRangeStart)).ToList();
-        var ends = removedRows.SelectMany(r => r.Descendants(W.commentRangeEnd)).ToList();
-        var referenceRuns = removedRows.SelectMany(r => r.Descendants(W.r))
-            .Where(r => r.Descendants(W.commentReference).Any())
-            .ToList();
+        // Distinct: a row and a row of a table inside it can both go.
+        List<XElement> Removed(XName name) => removedRows.SelectMany(r => r.Descendants(name)).Distinct().ToList();
+        var starts = Removed(W.commentRangeStart);
+        var ends = Removed(W.commentRangeEnd);
+        var referenceRuns = Removed(W.r).Where(r => r.Descendants(W.commentReference).Any()).ToList();
 
-        foreach (var start in starts)
+        foreach (var id in starts.Concat(ends).Select(marker => (string?)marker.Attribute(W.id)).OfType<string>().Distinct().ToList())
         {
-            var id = (string?)start.Attribute(W.id);
-            if (id is null) continue;
-            var end = ends.FirstOrDefault(e => (string?)e.Attribute(W.id) == id);
-            var references = referenceRuns
-                .Where(r => r.Descendants(W.commentReference)
-                    .Any(cr => (string?)cr.Attribute(W.id) == id))
-                .ToList();
-            if (end is null || references.Count == 0) continue;
+            bool IsOfComment(XElement e) => (string?)e.Attribute(W.id) == id;
+            var start = starts.FirstOrDefault(IsOfComment);
+            var end = ends.FirstOrDefault(IsOfComment);
+            var parts = referenceRuns.Where(r => r.Descendants(W.commentReference).Any(IsOfComment)).ToList();
+            if (start is not null && end is not null)
+            {
+                if (parts.Count == 0) continue;
+                parts.InsertRange(0, [start, end]);
+                foreach (var part in parts) part.Remove();
+                host.Add(parts);
+                continue;
+            }
 
-            start.Remove();
-            end.Remove();
-            foreach (var reference in references) reference.Remove();
-            host.Add(start, end);
-            host.Add(references);
+            // The other end is outside the rows. This one goes to where they were, so the comment keeps its reference
+            // and what is left of its range: before the next paragraph's text, or before the end when that comes first.
+            var other = root.Descendants(start is null ? W.commentRangeStart : W.commentRangeEnd).FirstOrDefault(IsOfComment);
+            if (other is null) continue;
+            var inside = (start ?? end)!;
+            var after = candidates.FirstOrDefault(p => IsBefore(inside, p));
+            parts.Insert(0, inside);
+            foreach (var part in parts) part.Remove();
+            if (start is not null && (after is null || IsBefore(other, after))) other.AddBeforeSelf(parts);
+            else if (after is null) host.Add(parts);
+            else if (after.Element(W.pPr) is { } pPr) pPr.AddAfterSelf(parts);
+            else after.AddFirst(parts);
+        }
+
+        // A reply has a reference and no range of its own.
+        foreach (var reference in referenceRuns.Where(r => r.Ancestors().Any(removedSet.Contains)))
+        {
+            reference.Remove();
+            host.Add(reference);
         }
     }
 
@@ -2862,6 +2883,28 @@ internal static class RevisionOps
         var trPr = mark.Parent;
         mark.Remove();
         RemoveEmptyPropertyAncestors(trPr, partUri, protectedEmptyContainerKeys);
+    }
+
+    /// <summary>The rows that are here only because <paramref name="move"/> brought them, so rejecting it removes them.
+    /// Word marks a moved row <c>w:ins</c>, a revision of its own that needs no help, but only <c>w:del</c> once the
+    /// moved copy is deleted. The range around the rows is then the one record that they came with the move. A range that
+    /// starts or ends in a cell of the table moved text into rows that were there. A row also stays for any text in it
+    /// that neither this move nor an insertion brought: another move's text is still to be decided.</summary>
+    private static IEnumerable<XElement> RowsTheMoveBrought(RevisionGroup move)
+    {
+        var ranges = PairMoveRanges(move.RangeMarkers, W.moveToRangeStart, W.moveToRangeEnd).Ranges;
+        var brought = move.Units.Select(u => u.Element).Where(e => e.Name == W.moveTo).ToHashSet();
+        foreach (var table in brought.Ancestors(W.tbl).Distinct())
+        {
+            var rows = WordprocessingMLUtil.TableRows(table).ToList();
+            var around = ranges.Where(range => range.End is { } end
+                && !range.Start.Ancestors().Concat(end.Ancestors()).Intersect(rows).Any()).ToList();
+            foreach (var row in rows)
+                if (row.Element(W.trPr)?.Element(W.ins) is null && EachInSomeRange(around, [row])
+                    && row.Descendants().Where(e => e.Name == W.r || e.Name == M.r || e.Name == W.altChunk).All(e =>
+                        IsIgnorableBetween(e) || e.Ancestors().Any(a => a.Name == W.ins || brought.Contains(a))))
+                    yield return row;
+        }
     }
 
     private static void RemoveRow(XElement tr, List<XElement> removedBlocks)
