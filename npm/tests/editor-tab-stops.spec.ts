@@ -68,10 +68,26 @@ test('the page view keeps text on its stops while the text before it is typed, a
 test('typing in text that wrapped after a tab keeps the caret where it is', async ({ page }) => {
   const words = Array.from({ length: 40 }, (_, i) => `w${100 + i}`).join(' ');
   await open(page, `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="8000"/></w:tabs><w:ind w:right="2000"/></w:pPr>${run('Lease')}${TAB}${run(words)}</w:p>`);
+  /** How far left of the paragraph's text the lines after the first one start, at most, and right of it. */
+  const starts = () => page.evaluate(() => {
+    const block = document.querySelector<HTMLElement>('[data-anchor][contenteditable="true"]')!, left = block.getBoundingClientRect().left, range = document.createRange();
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), lines = new Map<number, number>();
+    for (let text = walker.nextNode() as Text; text; text = walker.nextNode() as Text) for (const word of text.data.matchAll(/\S+/g)) {
+      range.setStart(text, word.index); range.setEnd(text, word.index + word[0].length);
+      const box = range.getBoundingClientRect(), line = Math.round(box.top);
+      lines.set(line, Math.min(lines.get(line) ?? Infinity, Math.round(box.left - left)));
+    }
+    return [...lines].sort(([a], [b]) => a - b).map(([, start]) => start);
+  });
+  const before = await starts();
+  expect(before.length).toBeGreaterThan(2);
+  expect(before.slice(1).every(start => start === before[0])).toBe(true);
   await caretIn(page, 'w130', 4);
   await page.keyboard.type('abcd');
+  expect(await starts()).toEqual(before);
   await caretIn(page, 'w100', 4);
   await page.keyboard.type('efgh');
+  expect(new Set(await starts()).size).toBe(1);
   await expect.poll(async () => (await page.locator('[data-anchor][contenteditable="true"]').first().textContent())!.replace(/\t/g, ''))
     .toContain(`Lease${words.replace('w100', 'w100efgh').replace('w130', 'w130abcd')}`);
 });

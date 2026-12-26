@@ -78,6 +78,17 @@ public class TableCellSpacingRenderingTests
     }
 
     [Fact]
+    public void ExactRowOfSpacedCells_LeavesEachCellRoomForItsOwnBorders()
+    {
+        // The cells of the 20pt row have their own 1pt borders, which a browser draws 0.75pt wide. The first has 6pt at its top.
+        var table = Table(Properties("<w:tblCellSpacing w:w='15' w:type='dxa'/>"), "<w:trPr><w:trHeight w:val='400' w:hRule='exact'/></w:trPr>",
+            firstCell: "<w:tcBorders><w:top w:val='single' w:sz='48'/></w:tcBorders>");
+
+        var heights = Cells(table).Select(cell => Style(cell.Elements().Single()).Split(';')[0]);
+        Assert.Equal(new[] { "height: 13.25pt", "height: 18.5pt", "height: 18.5pt" }, heights.Take(3));
+    }
+
+    [Fact]
     public void ARowsOwnSpacing_CountsForATableThatStatesNone()
     {
         var table = Table(Properties(""), "<w:trPr><w:tblCellSpacing w:w='20' w:type='dxa'/></w:trPr>");
@@ -116,12 +127,12 @@ public class TableCellSpacingRenderingTests
     private static string[] Columns(XElement table) => table.Descendants().Where(e => e.Name.LocalName == "col").Select(Style).ToArray();
 
     /// <summary>A table of two rows of three cells, as the converter writes it.</summary>
-    private static XElement Table(string properties, string rowProperties = "", string styles = "")
+    private static XElement Table(string properties, string rowProperties = "", string styles = "", string firstCell = "")
     {
         const string ns = "xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'";
-        static string Cell(int width, string text) =>
-            $"<w:tc><w:tcPr><w:tcW w:w='{width}' w:type='dxa'/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>";
-        string Row(string text) => $"<w:tr>{rowProperties}{Cell(1440, text)}{Cell(2960, text)}{Cell(1440, text)}</w:tr>";
+        static string Cell(int width, string text, string properties = "") =>
+            $"<w:tc><w:tcPr><w:tcW w:w='{width}' w:type='dxa'/>{properties}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>";
+        string Row(string text) => $"<w:tr>{rowProperties}{Cell(1440, text, firstCell)}{Cell(2960, text)}{Cell(1440, text)}</w:tr>";
         using var stream = new MemoryStream();
         using (var package = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
         {
