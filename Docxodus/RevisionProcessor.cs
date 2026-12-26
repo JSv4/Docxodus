@@ -74,6 +74,16 @@ namespace Docxodus
             part.PutXDocument();
         }
 
+        /// <summary>The properties <paramref name="change"/> stores, with the marks beside it that say the paragraph
+        /// mark or table row itself was inserted, deleted or moved. Those are revisions of their own, which the later
+        /// steps of the reject resolve; without them an inserted paragraph or row would stay.</summary>
+        private static XElement StoredPropertiesWithMarks(XElement properties, XName change)
+        {
+            var stored = new XElement(properties.Element(change)!.Element(properties.Name) ?? new XElement(properties.Name));
+            stored.AddFirst(properties.Elements().Where(e => Internal.RevisionOps.RevWrapperNames.Contains(e.Name)));
+            return stored;
+        }
+
         private static object? RejectRevisionsForPartTransform(XNode? node)
         {
             var element = node as XElement;
@@ -176,8 +186,7 @@ namespace Docxodus
                 if (element.Name == W.rPr &&
                     element.Element(W.rPrChange) != null)
                 {
-                    var new_rPr = element.Element(W.rPrChange)!.Element(W.rPr);
-                    return RejectRevisionsForPartTransform(new_rPr);
+                    return RejectRevisionsForPartTransform(StoredPropertiesWithMarks(element, W.rPrChange));
                 }
 
                 ////////////////////////////////////////////////////////////////////////////////////////
@@ -300,8 +309,7 @@ namespace Docxodus
                 if (element.Name == W.trPr &&
                     element.Element(W.trPrChange) != null)
                 {
-                    var newTrPr = element.Element(W.trPrChange)!.Element(W.trPr);
-                    return RejectRevisionsForPartTransform(newTrPr);
+                    return RejectRevisionsForPartTransform(StoredPropertiesWithMarks(element, W.trPrChange));
                 }
 
                 ////////////////////////////////////////////////////////////////////////////////////
@@ -3672,7 +3680,7 @@ namespace Docxodus
 ///   Semantics:
 ///     Remove these elements.
 ///   Reject:
-///     Replace rPr with the rPr in rPrChange.
+///     Replace rPr with the rPr in rPrChange, keeping the mark's own ins, del, moveFrom and moveTo.
 /// 
 /// numberingChange (previous numbering field properties)
 ///   Method: AcceptAllOtherRevisionsTransform
@@ -3746,7 +3754,7 @@ namespace Docxodus
 ///   Semantics:
 ///     Remove these elements.
 ///   Reject:
-///     Replace trPr with the trPr in trPrChange
+///     Replace trPr with the trPr in trPrChange, keeping the row's own ins and del.
 /// 
 /// celDel
 ///   Method: RemoveMarkedCells (Internal.TableGridModel.RemoveCells)
