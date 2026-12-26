@@ -156,18 +156,57 @@ public class DocxSessionRejectMovedTableTests
         Assert.Equal("one|two|[a]|end", Blocks(session));
     }
 
-    [Fact]
-    public void RejectAll_KeepsACommentMadeOnTheCopy()
+    private const string CommentStart = "<w:commentRangeStart w:id=\"1\"/>";
+    private const string CommentEnd = "<w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>";
+
+    /// <summary>A document with one comment, and what is left: the comment's range in braces, its reference as *.</summary>
+    public static TheoryData<string, string, string> CommentCases => new()
     {
-        var commented = "<w:commentRangeStart w:id=\"1\"/>" + MovedHereThenDeleted("a") +
-            "<w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>";
-        using var session = new DocxSession(Document(Side("To", "one", Row(RowDeleted, commented)) + Source).DocumentByteArray);
+        { "in the copy", Side("To", "one", Row(RowDeleted, CommentStart + MovedHereThenDeleted("a") + CommentEnd)) + Source,
+            "one|two{}*|[a/b]|end" },
+        { "from the paragraph before into the copy",
+            P("one", CommentStart + "<w:r><w:t> more</w:t></w:r>" + Start("To")) +
+                Table(Row(RowDeleted, MovedHereThenDeleted("a") + CommentEnd) + End("To")) + Source,
+            "one{ more|}*two|[a/b]|end" },
+        { "from the copy into the paragraph after",
+            Side("To", "one", Row(RowDeleted, CommentStart + MovedHereThenDeleted("a"))) + P("mid", CommentEnd) + Source,
+            "one|{mid}*|two|[a/b]|end" },
+        { "from the copy to right after it",
+            Side("To", "one", Row(RowDeleted, CommentStart + MovedHereThenDeleted("a"))) + "<w:commentRangeEnd w:id=\"1\"/>" +
+                "<w:p><w:r><w:commentReference w:id=\"1\"/></w:r><w:r><w:t>mid</w:t></w:r></w:p>" + Source,
+            "one|{|}|*mid|two|[a/b]|end" },
+        { "from between two copies into the second",
+            P("one", Start("To")) + Table(Row(RowDeleted, MovedHereThenDeleted("a"))) + P("mid", CommentStart + "<w:r><w:t> more</w:t></w:r>") +
+                Table(Row(RowDeleted, MovedHereThenDeleted("b") + CommentEnd) + End("To")) + Source,
+            "one|mid{ more|}*two|[a/b]|end" },
+        { "in a table inside the copy",
+            Side("To", "one", $"<w:tr>{RowDeleted}<w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>" +
+                Table(Row(RowDeleted, CommentStart + MovedHereThenDeleted("a") + CommentEnd)) + "<w:p/></w:tc></w:tr>") + Source,
+            "one|two{}*|[a/b]|end" },
+        { "from the paragraph before into an inserted table",
+            P("one", CommentStart + "<w:r><w:t> more</w:t></w:r>") +
+                Table(Row(RowInserted, $"<w:ins w:id=\"#\" {Stamp}><w:r><w:t>a</w:t></w:r></w:ins>" + CommentEnd)),
+            "one{ more|}*end" },
+    };
 
-        Assert.True(session.RejectAllRevisions().Success);
+    [Theory]
+    [MemberData(nameof(CommentCases))]
+    public void RejectAll_KeepsACommentWhoseRowsGo(string where, string body, string expected)
+    {
+        using var session = new DocxSession(Document(body).DocumentByteArray);
 
-        Assert.Equal("one|two|[a/b]|end", Blocks(session));
-        var comment = Assert.Single(Body(session.Save()).Descendants(W.commentReference));
-        Assert.Equal("two", comment.Ancestors(W.p).Single().Value);
+        var result = session.RejectAllRevisions();
+
+        Assert.True(result.Success, $"{where}: {result.Error?.Message}");
+        Assert.Equal(expected, Blocks(Shown(Body(session.Save()))));
+    }
+
+    /// <summary><paramref name="body"/> with the parts of a comment written as text.</summary>
+    private static XElement Shown(XElement body)
+    {
+        foreach (var part in body.Descendants().Where(e => e.Name == W.commentRangeStart || e.Name == W.commentRangeEnd || e.Name == W.commentReference).ToList())
+            part.ReplaceWith(new XElement(W.t, part.Name == W.commentRangeStart ? "{" : part.Name == W.commentRangeEnd ? "}" : "*"));
+        return body;
     }
 
     [Theory]
@@ -215,10 +254,12 @@ public class DocxSessionRejectMovedTableTests
     }
 
     /// <summary>The body's blocks: a paragraph as its text, a table as its rows' text in brackets.</summary>
-    private static string Blocks(byte[] document) =>
-        string.Join("|", Body(document).Elements().Where(e => e.Name == W.p || e.Name == W.tbl).Select(e => e.Name == W.p
-            ? e.Value
-            : $"[{string.Join("/", e.Elements(W.tr).Select(row => row.Value))}]"));
+    private static string Blocks(XElement body) =>
+        string.Join("|", body.Elements().Where(e => e.Name != W.sectPr).Select(e => e.Name == W.tbl
+            ? $"[{string.Join("/", e.Elements(W.tr).Select(row => row.Value))}]"
+            : e.Value));
+
+    private static string Blocks(byte[] document) => Blocks(Body(document));
 
     private static string Blocks(DocxSession session) => Blocks(session.Save());
 
