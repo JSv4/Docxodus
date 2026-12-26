@@ -2474,7 +2474,9 @@ internal static class RevisionOps
             .Select(u => u.MarkedRow!)
             .Distinct()
             .ToList();
-        CollapseCommentsFromRemovedRows(removedRows);
+        var movedRows = accept ? [] : RowsTheMoveBrought(g).ToList();
+        CollapseCommentsFromRemovedRows([.. removedRows, .. movedRows]);
+        foreach (var row in movedRows) RemoveRow(row, removedBlocks);
 
         foreach (var u in g.Units.Where(u => u.Kind == UnitKind.PropsChange))
         {
@@ -2862,6 +2864,27 @@ internal static class RevisionOps
         var trPr = mark.Parent;
         mark.Remove();
         RemoveEmptyPropertyAncestors(trPr, partUri, protectedEmptyContainerKeys);
+    }
+
+    /// <summary>The rows that are here only because <paramref name="move"/> brought them, so rejecting it removes them.
+    /// Word marks a moved row <c>w:ins</c>, a revision of its own that needs no help, but only <c>w:del</c> once the
+    /// moved copy is deleted. The range around the rows is then the one record that they came with the move. A range that
+    /// starts or ends in a cell of the table moved text into rows that were there. A row also stays for any text in it
+    /// that neither a move nor an insertion brought.</summary>
+    private static IEnumerable<XElement> RowsTheMoveBrought(RevisionGroup move)
+    {
+        var ranges = PairMoveRanges(move.RangeMarkers, W.moveToRangeStart, W.moveToRangeEnd).Ranges;
+        foreach (var table in move.Units.Where(u => u.Element.Name == W.moveTo).SelectMany(u => u.Element.Ancestors(W.tbl)).Distinct())
+        {
+            var rows = WordprocessingMLUtil.TableRows(table).ToList();
+            var around = ranges.Where(range => range.End is { } end
+                && !range.Start.Ancestors().Concat(end.Ancestors()).Intersect(rows).Any()).ToList();
+            foreach (var row in rows)
+                if (row.Element(W.trPr)?.Element(W.ins) is null && EachInSomeRange(around, [row])
+                    && row.Descendants().Where(e => e.Name == W.r || e.Name == M.r || e.Name == W.altChunk).All(e =>
+                        IsIgnorableBetween(e) || e.Ancestors().Any(a => a.Name == W.moveTo || a.Name == W.ins)))
+                    yield return row;
+        }
     }
 
     private static void RemoveRow(XElement tr, List<XElement> removedBlocks)
