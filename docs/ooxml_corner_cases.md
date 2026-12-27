@@ -11068,3 +11068,38 @@ stays in the order of the file, as do the vertical place of a table in a header 
 Code: `FloatingTablePosition` and `StampFloatingTablePosition` in `Docxodus/WmlToHtmlConverter.cs`,
 `alignFloatingTables` and `placeFloatingTable` in `npm/src/pagination.ts`. Tests: `FloatingTablePositionTests`,
 `npm/tests/floating-tables.spec.ts`, `npm/tests/export-floating-tables.spec.ts`.
+
+## Rejecting a moved table whose copy was deleted
+
+```xml
+<w:p>…<w:moveToRangeStart w:id="5" w:name="move1"/>…</w:p>   <!-- the paragraph before the table -->
+<w:tbl>…
+  <w:tr><w:trPr><w:del w:id="3"/></w:trPr><w:tc>…
+    <w:p><w:pPr><w:rPr><w:del w:id="4"/></w:rPr></w:pPr>
+      <w:moveTo w:id="2"><w:del w:id="1"><w:r><w:delText>cell</w:delText></w:r></w:del></w:moveTo></w:p></w:tc></w:tr>
+  <w:moveToRangeEnd w:id="5"/>
+</w:tbl>
+```
+
+A row can be marked inserted or deleted, but not moved. The rows of a moved table are marked `w:ins` at the new place. In the
+Word documents `TestFiles/RA001-Tracked-Revisions-01.docx` and `-02.docx` that copy was deleted later, and its rows and
+cell paragraphs carry only `w:del`: nothing on the row says that it was not there before. The move's range is the only record.
+
+| Rejecting every change | The copy | Source |
+|---|---|---|
+| `RevisionProcessor` | gone: everything inside the destination range goes, except content the move did not bring | whole |
+| `DocxSession` before #2025 | an empty table: the deletion was rejected, which keeps the row, and the move, which took its text | whole |
+| `DocxSession` now | gone | whole |
+| LibreOffice 24.2 | an empty table | whole |
+| Word | not captured | |
+
+`DocxSession` resolves each revision on its own, so the rows go with the move whether its deletion is decided first,
+later or not at all. Accepting the move and rejecting the deletion keeps the copy with its text.
+
+The range has to be around the rows. One that starts or ends in a cell of the same table can also be text moved into empty rows
+that were there, so those rows stay. This includes rows moved into another table if the range starts in the cell above them, where
+`RevisionProcessor` removes them. A move with only a destination is no move to the session, and its rows stay.
+So does a row holding text that a second move brought from elsewhere: that move is still to be decided. If every change is
+rejected, that row stays empty.
+
+Code: `RowsTheMoveBrought` in `Docxodus/Internal/RevisionOps.cs`. Tests: `DocxSessionRejectMovedTableTests`.
