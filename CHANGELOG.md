@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [17.4.0] - 2026-12-29
+
 ### Added
 
 - Each release lists `Docxodus.McpServer` in the official MCP registry as `io.github.JSv4/docxodus`, where MCP clients and other directories find servers. The manifest named NuGet by an address the registry refuses, so no earlier version could be listed with it. The server also has a `Dockerfile`, for directories that build a server before listing it and for clients without the .NET 10 SDK.
