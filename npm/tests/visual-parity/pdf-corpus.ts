@@ -74,11 +74,11 @@ export interface InternalPdfLinkExpectation {
    * Exact consecutive annotation count Chromium emits for this one logical link.
    *
    * MEASURED, not assumed: exporting VP004 through `convertDocxToPdf` and grouping Link
-   * annotations by consecutive target yields 11 logical links of exactly 5 annotations each
-   * (55 total across 3 pages) - Chromium emits one rectangle per line box the anchor covers, and
-   * every TOC entry here wraps the same way. HC023's single external link measures 1.
-   * Re-measure when the pinned Chromium revision changes; the count is pinned precisely so that
-   * a change in multiplicity surfaces instead of passing silently.
+   * annotations by consecutive target yields 11 logical links of exactly 8 annotations each
+   * (88 in total). They cover four areas, twice each: the whole entry, its text, its tab leader
+   * and its page number. HC023's single external link measures 1.
+   * Re-measure when the pinned Chromium revision or the markup inside a link changes; the count is
+   * pinned precisely so that a change in multiplicity surfaces instead of passing silently.
    */
   expectedPdfAnnotations: number;
 }
@@ -157,7 +157,7 @@ const LEGAL_CONTRACT_INTERNAL_LINKS = [
   sourceText,
   anchor,
   destinationText,
-  expectedPdfAnnotations: 5,
+  expectedPdfAnnotations: 8,
 }));
 
 /**
@@ -381,8 +381,9 @@ export const PDF_PARITY_CORPUS = {
         forbiddenText: ["scope of the recitals", "agree, keep it as drafted"],
       },
       disposition: {
-        kind: "unattributed",
-        rationale: "New PDF corpus case; strict until the first measured raster run is reviewed.",
+        kind: "reference-deviation",
+        rationale: "The styles part has no w:pPrDefault. Word 2024 then uses 8 pt after and 1.16 line spacing (issue #1652), and Docxodus follows it; LibreOffice sets the paragraphs single-spaced with no space between them, so every line after the title stands lower than in the reference.",
+        reference: "https://github.com/JSv4/Docxodus/issues/1652",
       },
     },
     {
