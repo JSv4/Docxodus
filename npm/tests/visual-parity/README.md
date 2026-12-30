@@ -56,6 +56,9 @@ or conversion error is severe regardless of a visually white or similar page. Pi
 the reviewed disposition contract below decide whether a remaining visual difference gates strict
 mode.
 
+The comparison with the record is printed, and written to `ratchet-comparison.json`, before those hard
+failures stop the run, so a failed link or text check does not hide a lower score.
+
 ## Deterministic rendering contract
 
 - The generated-PDF run uses the supported Node API and the exact Chromium revision owned by

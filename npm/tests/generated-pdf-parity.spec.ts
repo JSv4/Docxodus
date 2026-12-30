@@ -1005,6 +1005,20 @@ test('supported generated PDFs match reference PDFs through the fidelity ratchet
     const summaryPath = join(outputRoot, 'summary.json');
     const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
 
+    // Compare before the hard gate, so that a failed link or text check cannot hide a lower score.
+    phase = 'ratchet-comparison';
+    const complete = !process.env.DOCXODUS_GENERATED_PDF_PARITY_FILTER;
+    const updateRecord = process.env.DOCXODUS_GENERATED_PDF_PARITY_UPDATE_RECORD === '1';
+    const existingRecord = readRecord(GENERATED_PDF_RATCHET_RECORD_FILE);
+    const comparison = existingRecord && compareToRecord(existingRecord, summary, {
+      expectComplete: complete,
+      updateRecordEnv: 'DOCXODUS_GENERATED_PDF_PARITY_UPDATE_RECORD',
+    });
+    if (comparison) {
+      writeJsonAtomic(join(outputRoot, 'ratchet-comparison.json'), comparison);
+      console.log(`Generated-PDF ratchet [${comparison.status}]: ${comparison.message}`);
+    }
+
     phase = 'hard-gate';
     expect(cases.filter(hasHardParityFailure).map((entry) => ({
       id: entry.id,
@@ -1016,23 +1030,14 @@ test('supported generated PDFs match reference PDFs through the fidelity ratchet
     })), 'generated-PDF conversion, page-count, physical-geometry, semantic, and chart-vector contracts '
       + 'are unconditional; raster severity and disposition cannot waive them').toEqual([]);
 
-    phase = 'ratchet-comparison';
-    const complete = !process.env.DOCXODUS_GENERATED_PDF_PARITY_FILTER;
-    const updateRecord = process.env.DOCXODUS_GENERATED_PDF_PARITY_UPDATE_RECORD === '1';
+    phase = 'ratchet-gate';
     if (updateRecord && !complete) {
       throw new Error('Refusing to write a partial generated-PDF ratchet record; unset the filter.');
     }
-    const existingRecord = readRecord(GENERATED_PDF_RATCHET_RECORD_FILE);
-    if (!existingRecord) {
+    if (!comparison) {
       throw new Error('Generated-PDF ratchet record is missing. Run a complete benchmark with '
         + 'DOCXODUS_GENERATED_PDF_PARITY_UPDATE_RECORD=1 and commit the numbers-only record.');
     }
-    const comparison = compareToRecord(existingRecord, summary, {
-      expectComplete: complete,
-      updateRecordEnv: 'DOCXODUS_GENERATED_PDF_PARITY_UPDATE_RECORD',
-    });
-    writeJsonAtomic(join(outputRoot, 'ratchet-comparison.json'), comparison);
-    console.log(`Generated-PDF ratchet [${comparison.status}]: ${comparison.message}`);
     if (!updateRecord && process.env.DOCXODUS_VISUAL_PARITY_RATCHET !== '0') {
       expect(comparison.status, comparison.message).toBe('ok');
     }

@@ -165,6 +165,23 @@ test.describe('the committed generated-PDF parity ratchet', () => {
     }));
   });
 
+  test('a case that fails its link or text check still reports a lower score', () => {
+    const record = buildRecord(SEVERE_BASELINE, '2026-08-16');
+    const summary = structuredClone(SEVERE_BASELINE);
+    summary.cases[0].semanticChecksPassed = false;
+    summary.cases[0].pages[0].ssim = 0.4;
+
+    expect(compareToRecord(record, summary).findings.map((finding) => finding.signal))
+      .toEqual(['semantics', 'ssim']);
+  });
+
+  test('the benchmark reports the comparison before the hard gate can stop it', () => {
+    const spec = readFileSync(resolve(__dirname, 'generated-pdf-parity.spec.ts'), 'utf8');
+    const reported = spec.indexOf('console.log(`Generated-PDF ratchet [');
+    expect(reported).toBeGreaterThan(-1);
+    expect(reported).toBeLessThan(spec.indexOf("phase = 'hard-gate'"));
+  });
+
   test('remediation messages name THIS benchmark\'s refresh switch, not the other one', () => {
     const record = buildRecord(SEVERE_BASELINE, '2026-08-16');
     const drifted = structuredClone(SEVERE_BASELINE);
