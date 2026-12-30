@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
-  "description": "Generated-PDF visual-fidelity regression ratchet (issue #443). Numbers only; complete PDFs, rasters, semantic evidence, geometry, hashes, and fingerprints live in the uploaded artifact. See npm/tests/visual-parity/README.md. PROVENANCE: `sourceCommit` is the issue-#955 branch as measured in CI on the pinned reference environment (visual-parity run 37715886650, update_record), before the branch was squash-merged; after the merge it is not an ancestor of main, but main's rendering code at the merge is that tree's. The only change from the previous record (run 37703505935, #956) is pdf-footnote, an accepted drop approved by the maintainer: #955 makes a note's lines its FootnoteText paragraph's own, which moves the note text onto Word's baseline (716.25 -> 717.32 pt; Word 717.48) and the separator rule down onto the converter's documented model of Word, the baseline of an empty line above the first note (about 704.8 pt). LibreOffice draws its rule higher, at 702.4 pt; the old rule (699.75 pt) sat within the 2 px ink tolerance of it only because an oversized note strut pushed it up, so ink F1 against LibreOffice falls while the page moves toward Word.",
-  "recordedAt": "2026-10-08",
-  "sourceCommit": "a42fa5f70b170689656ec49d2b69611f6ac3eb13",
+  "description": "Generated-PDF visual-fidelity regression ratchet (issue #443). Numbers only; complete PDFs, rasters, semantic evidence, geometry, hashes, and fingerprints live in the uploaded artifact. See npm/tests/visual-parity/README.md. PROVENANCE: written by visual-parity run 52662455822 (update_record), which measured `sourceCommit` on the pinned reference environment from a clean tree. Its rendering code is that of main at c5dfa66d (v17.4.0). Accepted drops, approved by the maintainer: pdf-hidden-comments (its styles part has no w:pPrDefault, so Docxodus uses Word 2024's 8 pt / 1.16 spacing, issue #1652, and LibreOffice does not) and pdf-mixed-orientation-running-stories (mean SSIM 0.0006 lower, not traced to a commit).",
+  "recordedAt": "2026-12-30",
+  "sourceCommit": "ad6cd6fbb73e7fd291d841ed4168b39204ac3351",
   "environment": {
     "libreoffice": "25.8",
     "chromium": "143",
@@ -22,7 +22,7 @@
         "libreoffice": 1
       },
       "severity": "minor",
-      "ssim": 0.97896,
+      "ssim": 0.97894,
       "worstInkF1": 1
     },
     {
@@ -32,9 +32,9 @@
         "docxodus": 1,
         "libreoffice": 1
       },
-      "severity": "severe",
-      "ssim": 0.84443,
-      "worstInkF1": 0.9125
+      "severity": "major",
+      "ssim": 0.90787,
+      "worstInkF1": 1
     },
     {
       "id": "pdf-external-hyperlink",
@@ -44,7 +44,7 @@
         "libreoffice": 1
       },
       "severity": "close",
-      "ssim": 0.99875,
+      "ssim": 0.99928,
       "worstInkF1": 1
     },
     {
@@ -54,9 +54,9 @@
         "docxodus": 1,
         "libreoffice": 1
       },
-      "severity": "minor",
-      "ssim": 0.97866,
-      "worstInkF1": 0.99554
+      "severity": "close",
+      "ssim": 0.99824,
+      "worstInkF1": 1
     },
     {
       "id": "pdf-footnote",
@@ -66,19 +66,19 @@
         "libreoffice": 1
       },
       "severity": "severe",
-      "ssim": 0.99471,
-      "worstInkF1": 0.73864
+      "ssim": 0.99536,
+      "worstInkF1": 0.7444
     },
     {
       "id": "pdf-hidden-comments",
-      "disposition": "unattributed",
+      "disposition": "reference-deviation",
       "pages": {
         "docxodus": 1,
         "libreoffice": 1
       },
-      "severity": "close",
-      "ssim": 0.98903,
-      "worstInkF1": 1
+      "severity": "severe",
+      "ssim": 0.92723,
+      "worstInkF1": 0.39044
     },
     {
       "id": "pdf-legal-contract",
@@ -87,9 +87,9 @@
         "docxodus": 3,
         "libreoffice": 3
       },
-      "severity": "severe",
-      "ssim": 0.81275,
-      "worstInkF1": 0.83623
+      "severity": "major",
+      "ssim": 0.89339,
+      "worstInkF1": 0.88956
     },
     {
       "id": "pdf-mixed-orientation-running-stories",
@@ -99,7 +99,7 @@
         "libreoffice": 6
       },
       "severity": "close",
-      "ssim": 0.99986,
+      "ssim": 0.99929,
       "worstInkF1": 1
     },
     {
@@ -109,9 +109,9 @@
         "docxodus": 1,
         "libreoffice": 1
       },
-      "severity": "major",
-      "ssim": 0.93661,
-      "worstInkF1": 0.92176
+      "severity": "close",
+      "ssim": 0.98668,
+      "worstInkF1": 1
     },
     {
       "id": "pdf-two-column-section",
@@ -120,9 +120,9 @@
         "docxodus": 1,
         "libreoffice": 1
       },
-      "severity": "severe",
-      "ssim": 0.70871,
-      "worstInkF1": 0.45298
+      "severity": "major",
+      "ssim": 0.89604,
+      "worstInkF1": 0.8783
     }
   ]
 }
