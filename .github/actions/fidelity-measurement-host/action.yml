@@ -24,25 +24,48 @@ runs:
         sudo apt-get update
         sudo apt-get install -y libreoffice-writer poppler-utils qpdf fontconfig fonts-liberation2
 
+    # The archive server has been down for longer than the retries below last. The entry is the one
+    # visual-parity.yml saves, so the key, path and file names stay in step with that workflow and
+    # the key with the version. The signature is verified on every run, cached or not.
+    - name: Restore the LibreOffice archive
+      id: libreoffice-archive
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/libreoffice-archive
+        key: libreoffice-25.8.7.3-deb-x86_64
+
     - name: Install signed LibreOffice 25.8.7.3 reference runtime
       shell: bash
       run: |
         install_dir="$RUNNER_TEMP/lo-reference-install"
-        mkdir -p "$install_dir"
+        archive="$HOME/.cache/libreoffice-archive/libreoffice.tar.gz"
+        mkdir -p "$install_dir" "$(dirname "$archive")"
         archive_url='https://downloadarchive.documentfoundation.org/libreoffice/old/25.8.7.3/deb/x86_64/LibreOffice_25.8.7.3_Linux_x86-64_deb.tar.gz'
-        curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 "$archive_url" -o "$install_dir/runtime.tar.gz"
-        curl --fail --location --retry 5 --proto '=https' --tlsv1.2 "$archive_url.asc" -o "$install_dir/runtime.asc"
-        curl --fail --location --retry 5 --proto '=https' --tlsv1.2 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xC2839ECAD9408FBE9531C3E9F434A1EFAFEEAEA3' -o "$install_dir/signing-key.asc"
+        fetch() { curl --fail --location --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 "$1" -o "$2"; }
+        fetch 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xC2839ECAD9408FBE9531C3E9F434A1EFAFEEAEA3' "$install_dir/signing-key.asc"
         mkdir "$install_dir/keyring"
         chmod 700 "$install_dir/keyring"
         gpg --homedir "$install_dir/keyring" --batch --import "$install_dir/signing-key.asc"
         fingerprint=$(gpg --homedir "$install_dir/keyring" --with-colons --fingerprint C2839ECAD9408FBE9531C3E9F434A1EFAFEEAEA3 | awk -F: '$1 == "fpr" {print $10; exit}')
         test "$fingerprint" = 'C2839ECAD9408FBE9531C3E9F434A1EFAFEEAEA3'
-        gpg --homedir "$install_dir/keyring" --batch --verify "$install_dir/runtime.asc" "$install_dir/runtime.tar.gz"
-        tar -xzf "$install_dir/runtime.tar.gz" -C "$install_dir"
+        verify() { gpg --homedir "$install_dir/keyring" --batch --verify "$archive.asc" "$archive"; }
+        # Missing from the cache, or restored but not verifying: download it.
+        if ! verify; then
+          fetch "$archive_url" "$archive"
+          fetch "$archive_url.asc" "$archive.asc"
+          verify
+        fi
+        tar -xzf "$archive" -C "$install_dir"
         sudo dpkg -i "$install_dir"/LibreOffice_*/DEBS/*.deb
         sudo find /opt/libreoffice25.8/share/fonts -type f -iname '*.ttf' -delete
         "$BENCH_LIBREOFFICE" --version
+
+    - name: Save the verified LibreOffice archive
+      if: steps.libreoffice-archive.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/libreoffice-archive
+        key: libreoffice-25.8.7.3-deb-x86_64
 
     - name: Provision the Chromium sandbox host packages
       shell: bash

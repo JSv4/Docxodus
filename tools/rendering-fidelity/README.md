@@ -63,6 +63,10 @@ its candidate, which is always built fresh.
 - The `canary` job re-measures the cached baseline live beside every pull
   request; `check-cached-results.py` fails unless it reproduces exactly, apart
   from PDF byte hashes (PDFs embed per-run metadata).
+- The signed LibreOffice archive comes from the cache entry `visual-parity.yml`
+  also uses, so an outage of its download server fails a run only when that entry
+  is missing. Its signature is verified in every run. `CACHE_VERSION` does not
+  cover this entry; its key is the LibreOffice version.
 - Bump `CACHE_VERSION` in the workflow to discard every cached entry, or run
   the workflow with `mode: warm` from main to re-measure main.
 
