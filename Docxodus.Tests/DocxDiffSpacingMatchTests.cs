@@ -206,5 +206,12 @@ public class DocxDiffSpacingMatchTests
         var body = document.MainDocumentPart!.GetXDocument().Root!;
         Assert.Equal("\u00A0", string.Concat(body.Descendants(W.ins).Descendants(W.t).Select(t => t.Value)));
         Assert.Equal(" ", string.Concat(body.Descendants(W.del).Descendants(W.delText).Select(t => t.Value)));
+        // Both halves are one move, each in a range of its own.
+        var (from, to) = (body.Descendants(W.moveFromRangeStart).Single(), body.Descendants(W.moveToRangeStart).Single());
+        Assert.Equal((string?)from.Attribute(W.name), (string?)to.Attribute(W.name));
+        Assert.Equal((string?)from.Attribute(W.id), (string?)body.Descendants(W.moveFromRangeEnd).Single().Attribute(W.id));
+        Assert.Equal((string?)to.Attribute(W.id), (string?)body.Descendants(W.moveToRangeEnd).Single().Attribute(W.id));
+        Assert.NotEmpty(body.Descendants(W.moveFrom));
+        Assert.NotEmpty(body.Descendants(W.moveTo));
     }
 }
