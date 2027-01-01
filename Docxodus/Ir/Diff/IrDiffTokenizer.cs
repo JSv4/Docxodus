@@ -327,12 +327,13 @@ internal static class IrDiffTokenizer
     /// Key the tokens of each inline content control so that a comparison matches the control with the same one on the other
     /// side, whole, or not at all. The renderer copies a control whole, with the first change or kept text that reaches it.
     /// A space in the control that matched one outside it would put the control with kept text on one side and with an edit
-    /// on the other, and its text would be lost or written twice (issue #2034). The two paragraphs must hold the same
-    /// controls in the same order. Positions are unchanged, so a token diff still indexes the original tokens.
+    /// on the other, and its text would be lost or written twice (issue #2034). Paragraphs that do not hold the same controls
+    /// in the same order are left as they are. Positions are unchanged, so a token diff still indexes the original tokens.
     /// </summary>
     public static (IReadOnlyList<IrDiffToken> Left, IReadOnlyList<IrDiffToken> Right) WithWholeControls(
-        IReadOnlyList<IrDiffToken> left, IReadOnlyList<IrDiffToken> right)
+        IrParagraph leftParagraph, IrParagraph rightParagraph, IReadOnlyList<IrDiffToken> left, IReadOnlyList<IrDiffToken> right)
     {
+        if (leftParagraph.InlineEnvelopeDigest != rightParagraph.InlineEnvelopeDigest) return (left, right);
         static List<IGrouping<int, IrDiffToken>> Controls(IReadOnlyList<IrDiffToken> tokens) =>
             tokens.Where(t => t.InlineControl > 0).GroupBy(t => t.InlineControl).ToList();
         var (leftControls, rightControls) = (Controls(left), Controls(right));

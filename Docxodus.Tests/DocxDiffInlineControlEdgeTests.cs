@@ -144,6 +144,28 @@ public class DocxDiffInlineControlEdgeTests
         Assert.Equal("-{}-{}-{}-{today}-{}", Regex.Match(Checked(left, right, redline), @"\[(.*)\]").Groups[1].Value);
     }
 
+    /// <summary>An equation in a control that is replaced or deleted goes with it, and is not left in the other view.</summary>
+    [Theory]
+    [InlineData("Pay [about 1.]5 now.", "Pay [about 1.]a now.")]
+    [InlineData("Pay now.|The rent is [about one]", "Pay now.")]
+    [InlineData("Pay now.|The rent is []", "Pay now.")]
+    public void Compare_AnEquationInAnInlineControl_GoesWithTheControl(string original, string revised)
+    {
+        static string WithEquation(string text) => Control(text).Replace("<w:sdtContent>",
+            "<w:sdtContent><m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><m:r><m:t>x=1</m:t></m:r></m:oMath>");
+        static int Equations(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            using var document = WordprocessingDocument.Open(stream, false);
+            return document.MainDocumentPart!.GetXDocument().Descendants(M.oMath).Count();
+        }
+        var (left, right) = (Doc(original, WithEquation), Doc(revised, WithEquation));
+        var redline = DocxDiff.Compare(left, right);
+        Checked(left, right, redline);
+        Assert.Equal(Equations(right.DocumentByteArray), Equations(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+        Assert.Equal(Equations(left.DocumentByteArray), Equations(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+    }
+
     /// <summary>The same in a paragraph that also moved, and when reviewers' documents are combined.</summary>
     [Fact]
     public void CompareAndConsolidate_TextEditedBesideAnInlineControl_KeepTheControlWhole()
@@ -153,7 +175,9 @@ public class DocxDiffInlineControlEdgeTests
         const string others = "|The landlord repairs the roof.|The tenant insures the contents.";
         var (left, right) = (Doc(original + others), Doc(others[1..] + "|" + revised));
         var moved = Checked(left, right, DocxDiff.Compare(left, right));
-        Assert.Contains("on demand", moved);
+        // What moved is the same text where it was and where it went. (An empty mark is the paragraph's own.)
+        Assert.Equal("-{The quarterly service fee is due}[-{ monthly}]-{ in advance at the office.}" + others +
+            "|+{The quarterly service fee is due}+{ on demand}[+{ monthly}]+{ in advance at the office.}", Regex.Replace(moved, @"[+-]\{\}", ""));
 
         var (@base, edited) = (Doc(original), Doc(revised));
         var combined = DocxDiff.Consolidate(@base, new[]

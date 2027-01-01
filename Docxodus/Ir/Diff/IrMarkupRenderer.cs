@@ -7650,7 +7650,7 @@ internal static partial class IrMarkupRenderer
         }
 
         if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.fldSimple ||
-            IsDeletionInsideInsertion(child, kind, state))
+            child.Name == M.oMath || child.Name == M.oMathPara || IsDeletionInsideInsertion(child, kind, state))
         {
             var replacement = WrapFieldAware(child, kind, state).Cast<object>().ToArray();
             child.ReplaceWith(replacement);
