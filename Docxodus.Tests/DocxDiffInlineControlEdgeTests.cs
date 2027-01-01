@@ -142,6 +142,16 @@ public class DocxDiffInlineControlEdgeTests
         var right = IrTestDocuments.FromBodyXml(Tail);
         var redline = DocxDiff.Compare(left, right);
         Assert.Equal("-{}-{}-{}-{today}-{}", Regex.Match(Checked(left, right, redline), @"\[(.*)\]").Groups[1].Value);
+        // The field's code and its begin, separate and end marks, which the text above does not show.
+        static string FieldParts(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            using var document = WordprocessingDocument.Open(stream, false);
+            return string.Join(",", document.MainDocumentPart!.GetXDocument().Descendants()
+                .Where(e => e.Name == W.fldChar || e.Name == W.instrText).Select(e => (string?)e.Attribute(W.fldCharType) ?? e.Value));
+        }
+        Assert.Equal("begin, DATE ,separate,end", FieldParts(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        Assert.Equal("", FieldParts(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
     }
 
     /// <summary>An equation in a control that is replaced or deleted goes with it, and is not left in the other view.</summary>
