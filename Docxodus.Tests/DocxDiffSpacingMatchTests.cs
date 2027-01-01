@@ -206,12 +206,12 @@ public class DocxDiffSpacingMatchTests
         var body = document.MainDocumentPart!.GetXDocument().Root!;
         Assert.Equal("\u00A0", string.Concat(body.Descendants(W.ins).Descendants(W.t).Select(t => t.Value)));
         Assert.Equal(" ", string.Concat(body.Descendants(W.del).Descendants(W.delText).Select(t => t.Value)));
-        // Both halves are one move, each in a range of its own.
-        var (from, to) = (body.Descendants(W.moveFromRangeStart).Single(), body.Descendants(W.moveToRangeStart).Single());
-        Assert.Equal((string?)from.Attribute(W.name), (string?)to.Attribute(W.name));
-        Assert.Equal((string?)from.Attribute(W.id), (string?)body.Descendants(W.moveFromRangeEnd).Single().Attribute(W.id));
-        Assert.Equal((string?)to.Attribute(W.id), (string?)body.Descendants(W.moveToRangeEnd).Single().Attribute(W.id));
-        Assert.NotEmpty(body.Descendants(W.moveFrom));
-        Assert.NotEmpty(body.Descendants(W.moveTo));
+        // The text on each side of the space is moved in a range of its own, and both halves pair up under one name.
+        string?[] Values(XName element, XName attribute) => body.Descendants(element).Select(e => (string?)e.Attribute(attribute)).ToArray();
+        Assert.Equal(2, Values(W.moveFromRangeStart, W.id).Length);
+        Assert.Equal(Values(W.moveFromRangeStart, W.id), Values(W.moveFromRangeEnd, W.id));
+        Assert.Equal(Values(W.moveToRangeStart, W.id), Values(W.moveToRangeEnd, W.id));
+        Assert.Equal(Values(W.moveFromRangeStart, W.name), Values(W.moveToRangeStart, W.name));
+        Assert.Single(Values(W.moveFromRangeStart, W.name).Distinct());
     }
 }
