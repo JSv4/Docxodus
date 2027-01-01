@@ -186,6 +186,21 @@ test.describe('the word deleted is the one removed when more is edited before th
       expect(await saved(page)).toEqual({ text: 'Hoist the **red **-[red ]pennant at dawn.', failures: 0 });
     });
 
+  test('deleting a field first, then the word after it', async ({ page }) => {
+    await open(page, 'Hoist {}**red **red pennant.', true);
+    await page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNode((window as any).block.querySelector('[contenteditable="false"]'));
+      (window as any).block.focus();
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await page.keyboard.press('Delete');
+    await remove(page, 'red ');
+    // The field's own marks and code are deleted too, and show as nothing.
+    expect((await saved(page)).text.replaceAll('-[]', '')).toEqual('Hoist -[1]-[Yes]-[**red **]red pennant.');
+  });
+
   test('deleting the second, typing it again, then deleting the first', async ({ page }) => {
     await open(page, 'Hoist the red red pennant.', true);
     await remove(page, 'red ', 1);
