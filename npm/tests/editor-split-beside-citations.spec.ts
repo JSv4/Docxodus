@@ -254,11 +254,12 @@ test.describe('replacing a selection that starts beside a note citation', () => 
   // Enter over text selected within one paragraph deletes it and splits the paragraph there, as in Word; it kept the text,
   // at the start of the new paragraph (issue #2004). Each row: the body, the text selected, what is saved once `z` is
   // typed after Enter, and how the document is opened. A `*` in the body is a field's result.
-  const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> DATE </w:instrText></w:r>'
-    + `<w:r><w:fldChar w:fldCharType="separate"/></w:r>${run('*')}<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+  const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const code = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+  const fieldOf = (codes: string, result: string) => char('begin') + codes + char('separate') + run(result) + char('end');
+  const field = fieldOf(code(' DATE '), '*');
   // A field whose code holds another field: the editor deletes or keeps it whole.
-  const unit = field.replace(' DATE </w:instrText></w:r>', ' IF </w:instrText></w:r>' + field.replace(' DATE ', ' MERGEFIELD Flag ').replace('*', '1')
-    + '<w:r><w:instrText xml:space="preserve"> = 1 "Yes" "No" </w:instrText></w:r>').replace('>*<', '>Yes<');
+  const unit = fieldOf(code(' IF ') + fieldOf(code(' MERGEFIELD Flag '), '1') + code(' = 1 "Yes" "No" '), 'Yes');
   const flag = p(run('Hoist the pennant at dawn.'));
   const bordered = '<w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr></w:pPr>';
   const row = (content: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${content}</w:tc></w:tr></w:tbl>`;

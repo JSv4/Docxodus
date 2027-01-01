@@ -2221,8 +2221,8 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
  * The edit that turned `old`, the committed text of `el`, into `next`, as [start, length, text] spans of `old` in
  * ascending order (issue #1886). Each field atom the edit left (`alive`, recorded field to its element now) divides both
  * texts, and each part between atoms that changed is one span, from its first changed character to its last, covering
- * whole every atom the edit took out of it, and starting no later than `deletedFrom`,
- * where known. Diffed as one span, edits on both sides of an atom would cover it and
+ * whole every atom the edit took out of it, and starting no later than `deletedFrom`, where known. Diffed as one span,
+ * edits on both sides of an atom would cover it and
  * rewrite the field as plain text, its hidden code with it, and literal text alike an atom's counted text could be
  * matched with the atom instead of itself. Null when no atom is left, or the atoms left are not where their recorded
  * order and text put them in `next`.
