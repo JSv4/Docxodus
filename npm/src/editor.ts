@@ -1137,15 +1137,33 @@ function withoutCaretHolderMarks(range: Range, clone: Node): void {
   });
 }
 
-/** Where each block's last deletion started, in its text (see `restoreCaretHolder`). */
-const deletionStarts = new WeakMap<HTMLElement, number>();
+/** Where the edit being made to each block starts, in its text (see `restoreCaretHolder` and `noteEdit`). */
+const editStarts = new WeakMap<HTMLElement, number>();
 
-/** Note where a deletion in `block` starts, before the browser makes it; not one another handler made instead. */
-function noteDeletionStart(block: HTMLElement, ev: InputEvent): void {
-  const target = !ev.defaultPrevented && ev.inputType.startsWith("delete") && typeof ev.getTargetRanges === "function"
-    ? ev.getTargetRanges()[0] : undefined;
-  if (target && block.contains(target.startContainer)) deletionStarts.set(block, contentOffsetOf(block, target.startContainer, target.startOffset));
-  else deletionStarts.delete(block);
+/** Note where an edit of `block` starts, before the browser makes it; not one another handler made instead. */
+function noteEditStart(block: HTMLElement, ev: InputEvent): void {
+  const target = !ev.defaultPrevented && typeof ev.getTargetRanges === "function" ? ev.getTargetRanges()[0] : undefined;
+  if (target && block.contains(target.startContainer)) editStarts.set(block, contentOffsetOf(block, target.startContainer, target.startOffset));
+  else editStarts.delete(block);
+}
+
+/** Each block's text after its last edit and, for each character of it, its place in the committed text, or -1 for one
+ *  entered since. The texts before and after an edit are the same whichever of two equal words beside each other it took
+ *  (issue #2037); this tells which stayed. */
+const editedTexts = new WeakMap<HTMLElement, { text: string; places: number[] }>();
+
+/** Bring `block`'s entry in `editedTexts` up to date with an edit just made, which starts at `start` where that is known, and
+ *  return its places. The browser's own undo and redo say nothing of where they work, so after one (`history`) the entry is
+ *  made anew from the texts. */
+function noteEdit(block: HTMLElement, start?: number, history = false): number[] {
+  const text = blockContentText(block);
+  const committed = committedTexts.get(block) ?? "";
+  const last = (!history && editedTexts.get(block)) || { text: committed, places: Array.from({ length: committed.length }, (_, i) => i) };
+  const [head, tail] = wholeCharacters(last.text, text, ...sameEnds(last.text, text, start));
+  const places = [...last.places.slice(0, head), ...new Array<number>(text.length - head - tail).fill(-1),
+    ...last.places.slice(last.text.length - tail)];
+  editedTexts.set(block, { text, places });
+  return places;
 }
 
 /** A deletion that leaves a line break right before content that holds no place for the caret (a field atom, a shown
@@ -1153,8 +1171,7 @@ function noteDeletionStart(block: HTMLElement, ev: InputEvent): void {
  *  then puts the caret at the end of the line before, and text typed next lands before the break (issues #1912, #1914).
  *  A direction mark holds the caret after the break again, as Shift+Enter leaves it. */
 function restoreCaretHolder(block: HTMLElement, ev: InputEvent): void {
-  const start = deletionStarts.get(block);
-  deletionStarts.delete(block);
+  const start = editStarts.get(block);
   const selection = block.ownerDocument.defaultView?.getSelection();
   if (start === undefined || !ev.inputType.startsWith("delete") || !selection?.isCollapsed || !selection.rangeCount) return;
   if (blockContentText(block)[start - 1] !== "\n") return;
@@ -1677,7 +1694,7 @@ function takeSelectionHoldingFields(block: HTMLElement): TakenSelection | null {
  *  the deletion starts is noted (see `restoreCaretHolder`), and a field goes with its whole box. The browser would also take a
  *  space beside a word selected by a double click; selecting the same text again by script stops that. */
 function deleteSelectionIn(block: HTMLElement, selected: Range, inputType: string): void {
-  deletionStarts.set(block, contentOffsetOf(block, selected.startContainer, selected.startOffset));
+  editStarts.set(block, contentOffsetOf(block, selected.startContainer, selected.startOffset));
   if (takeSelectionHoldingFields(block)) {
     block.dispatchEvent(new InputEvent("input", { inputType, bubbles: true, composed: true }));
     return;
@@ -2156,6 +2173,7 @@ function markCommitted(el: HTMLElement): void {
   committedCitations.set(el, citationsIn(el));
   const text = blockContentText(el);
   committedTexts.set(el, text);
+  editedTexts.delete(el);
   const fields = liveFields(el);
   committedFields.set(el, fields.map((field) => [field, elementOffset(el, field), stripBidi(fieldText(field)).length]));
   const links = new Map<HTMLElement, HTMLElement[]>();
@@ -2220,15 +2238,13 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
 /**
  * The edit that turned `old`, the committed text of `el`, into `next`, as [start, length, text] spans of `old` in
  * ascending order (issue #1886). Each field atom the edit left (`alive`, recorded field to its element now) divides both
- * texts, and each part between atoms that changed is one span, from its first changed character to its last, covering
- * whole every atom the edit took out of it, and starting no later than `deletedFrom`, where known. Diffed as one span,
- * edits on both sides of an atom would cover it and
- * rewrite the field as plain text, its hidden code with it, and literal text alike an atom's counted text could be
- * matched with the atom instead of itself. Null when no atom is left, or the atoms left are not where their recorded
- * order and text put them in `next`.
+ * texts, and each part between atoms that changed gives spans of its own (`changedSpans`; `places` is as in `editedTexts`).
+ * Diffed as one span, edits on both sides of an atom would cover it and rewrite the field as plain text, its hidden code
+ * with it, and literal text alike an atom's counted text could be matched with the atom instead of itself. Null when no
+ * atom is left, or the atoms left are not where their recorded order and text put them in `next`.
  */
 function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLElement, number, number][],
-  alive: Map<HTMLElement, HTMLElement>, lead = 0, deletedFrom = Infinity): [number, number, string][] | null {
+  alive: Map<HTMLElement, HTMLElement>, lead: number, places: number[]): [number, number, string][] | null {
   const kept = committed.filter(([field]) => alive.has(field)).sort((a, b) => a[1] - b[1]);
   if (!kept.length) return null;
   const spans: [number, number, string][] = [];
@@ -2238,20 +2254,49 @@ function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLE
     const [at, now, n] = part;
     if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
     const was = old.slice(from, at), is = next.slice(to, now);
-    const gone = committed.filter(([field, start, length]) => !alive.has(field) && start >= from && start + length <= at);
-    const first = Math.min(was.length, deletedFrom - from, ...gone.map(([, start]) => start - from));
-    const last = Math.max(0, ...gone.map(([, start, length]) => start + length - from));
-    let p = 0;
-    while (p < Math.min(was.length, is.length) && p < first && was[p] === is[p]) p++;
-    let s = 0;
-    while (s < Math.min(was.length, is.length) - p && s < was.length - last
-      && was[was.length - 1 - s] === is[is.length - 1 - s]) s++;
-    [p, s] = wholeCharacters(was, is, p, s);
-    if (gone.length || p + s < Math.max(was.length, is.length)) spans.push([from + p, was.length - p - s, is.slice(p, is.length - s)]);
+    const gone = committed.filter(([field, start, length]) => !alive.has(field) && start >= from && start + length <= at)
+      .map(([, start, length]): [number, number] => [start - from, length]);
+    spans.push(...changedSpans(was, is, gone, places.slice(to, now).map((place) => place - from))
+      .map(([start, length, text]): [number, number, string] => [from + start, length, text]));
     from = at + n;
     to = now + n;
   }
   return spans;
+}
+
+/**
+ * The edit that turned `was` into `is`, as [start, length, text] spans of `was`: one between each two characters that stayed
+ * (`places`: for each character of `is`, its place in `was`, or a negative number), from the first changed character to the
+ * last, covering whole the atoms the edit took out (`gone`).
+ */
+function changedSpans(was: string, is: string, gone: [number, number][], places: number[]): [number, number, string][] {
+  const spans: [number, number, string][] = [];
+  let from = 0, to = 0; // where the text after the last character that stayed starts, in each
+  for (let now = 0; now <= is.length; now++) {
+    const at = now < is.length ? places[now] : was.length;
+    if (now < is.length && !(at >= from && was[at] === is[now] && !gone.some(([start, n]) => at >= start && at < start + n))) continue;
+    const taken = gone.filter(([start]) => start >= from && start <= at);
+    if (at > from || now > to || taken.length) {
+      const old = was.slice(from, at), next = is.slice(to, now);
+      const [p, s] = wholeCharacters(old, next, ...sameEnds(old, next, Math.min(...taken.map(([start]) => start - from)),
+        Math.max(0, ...taken.map(([start, n]) => start + n - from))));
+      if (taken.length || p + s < Math.max(old.length, next.length)) spans.push([from + p, old.length - p - s, next.slice(p, next.length - s)]);
+    }
+    from = at + 1;
+    to = now + 1;
+  }
+  return spans;
+}
+
+/** How many characters two texts start and end with alike: no more than `first` at the start, and none before `last` at
+ *  the end. */
+function sameEnds(was: string, is: string, first = Infinity, last = 0): [number, number] {
+  const length = Math.min(was.length, is.length);
+  let p = 0;
+  while (p < length && p < first && was[p] === is[p]) p++;
+  let s = 0;
+  while (s < length - p && s < was.length - last && was[was.length - 1 - s] === is[is.length - 1 - s]) s++;
+  return [p, s];
 }
 
 /** A common prefix of `p` and suffix of `s` characters of two texts, shortened so neither cuts a character written as two
@@ -3120,9 +3165,6 @@ export class DocxEditor {
   private activeBlock: HTMLElement | null = null;
   /** Failures a multi-span commit holds until its batch is rolled back (see `commitTextChange`). */
   private heldFailures: EditResultLite["error"][] | null = null;
-  /** Where the text Enter deletes started in its paragraph, while that deletion is committed. The edit is otherwise told from
-   *  the text alone, which cannot say which of two equal words beside each other went. */
-  private deletedFrom = Infinity;
   private closed = false;
   /**
    * Re-entrancy guard for node replacement. Replacing a contenteditable block that still holds
@@ -4944,6 +4986,8 @@ export class DocxEditor {
       noteEnteredNbsp(el, ev);
       keepPlaceholderBreakLast(el, ev);
       restoreCaretHolder(el, ev as InputEvent);
+      noteEdit(el, editStarts.get(el), (ev as InputEvent).inputType?.startsWith("history"));
+      editStarts.delete(el);
       noteTypedSpace(el, ev);
       // Once the edit is done: a command that fires this event (Shift+Enter's line break, a deletion of its own) goes on.
       if (!(ev as InputEvent).isComposing) queueMicrotask(settle);
@@ -4956,7 +5000,7 @@ export class DocxEditor {
       deleteAdjacentWhitespaceAtom(el, ev as InputEvent);
       deleteAdjacentFieldAtom(el, ev as InputEvent);
       pasteFieldsAsShown(ev as InputEvent);
-      noteDeletionStart(el, ev as InputEvent);
+      noteEditStart(el, ev as InputEvent);
     });
     el.addEventListener("keydown", (ev) => this.onKeydown(el, ev as KeyboardEvent));
     el.addEventListener("dragstart", keepAtomsFromDrag);
@@ -5413,13 +5457,11 @@ export class DocxEditor {
     try {
       deleteSelectionIn(el, selected, "deleteContentForward");
       stepOverCodeMarkers(el, true); // as onKeydown does for a caret
-      this.deletedFrom = start;
       const id = this.syncBlock(el, fullId, []);
       if (id) res = split(id);
       return res;
     } finally {
       this.heldFailures = outer;
-      this.deletedFrom = Infinity;
       if (tx !== undefined) {
         if (res?.success) bridge.CommitTransaction!(tx);
         else {
@@ -5864,23 +5906,13 @@ export class DocxEditor {
       committedPadding.set(el, { start: now.leading, end: now.trailing });
     }
 
-    // The edit as spans of the committed text, each to be replaced by text of `next`: one per part between the field
-    // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
-    // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
-    // character of its counted text is matched with the same character beside it or typed in its place.
-    const deletedFrom = this.deletedFrom - was.leading;
-    let spans = editSpans(el, old, next, fields, alive, lead, deletedFrom);
-    if (!spans) {
-      const first = Math.min(deletedFrom, ...gone.map(([, at]) => at));
-      const last = Math.max(0, ...gone.map(([, at, n]) => at + n));
-      const minLen = Math.min(old.length, next.length);
-      let p = 0;
-      while (p < minLen && p < first && old[p] === next[p]) p++;
-      let s = 0;
-      while (s < minLen - p && s < old.length - last && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
-      [p, s] = wholeCharacters(old, next, p, s);
-      spans = [[p, old.length - p - s, next.slice(p, next.length - s)]];
-    }
+    // The edit as spans of the committed text, each to be replaced by text of `next`: within each part between the field
+    // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with atoms not in their recorded
+    // order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no character of its counted
+    // text is matched with the same character beside it or typed in its place.
+    const places = noteEdit(el).slice(now.leading).map((place) => place - was.leading);
+    const spans = editSpans(el, old, next, fields, alive, lead, places)
+      ?? changedSpans(old, next, gone.map(([, at, n]) => [at, n]), alive.size ? [] : places);
     if (!spans.length) return null;
 
     // One span is the commit. Several go in one undo step, the last first, so the offsets of the others still hold.

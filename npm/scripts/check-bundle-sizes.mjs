@@ -307,7 +307,9 @@ const budgetsKiB = {
   // Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   // Enter over text selected within a paragraph deletes it first: 377/411/361 gzip bytes in embed/IIFE/editor, now
   // 195476/195556/173822. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 191,
+  // Which of two equal words was deleted: 184/192/182 gzip bytes in embed/IIFE/editor, now 195660/195748/174004. Raise the
+  // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  'embed.bundle.js': 191.2,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -362,7 +364,8 @@ const budgetsKiB = {
   // Text around floating objects (above).
   // Floating tables on facing pages (above).
   // Enter over a selection (above).
-  'embed.iife.js': 191.1,
+  // Which of two equal words was deleted (above).
+  'embed.iife.js': 191.3,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).
@@ -405,7 +408,8 @@ const budgetsKiB = {
   // Text around floating objects (above).
   // Floating tables on facing pages (above).
   // Enter over a selection (above).
-  'editor.bundle.js': 169.8,
+  // Which of two equal words was deleted (above).
+  'editor.bundle.js': 170,
   // Whole inline-image continuation adds about 0.25 KiB to the shared paginator.
   // Oversized floating-picture fitting adds 0.20 KiB here (34.902 -> 35.105).
   // Whole inline-layout continuation adds 0.24 KiB (35.801 -> 36.038 on main).
