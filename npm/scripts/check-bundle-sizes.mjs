@@ -307,9 +307,9 @@ const budgetsKiB = {
   // Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   // Enter over text selected within a paragraph deletes it first: 377/411/361 gzip bytes in embed/IIFE/editor, now
   // 195476/195556/173822. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  // Which of two equal words was deleted: 203/212/212 gzip bytes in embed/IIFE/editor, now 195679/195768/174034. Raise the
+  // Which of two equal words was deleted: 287/292/292 gzip bytes in embed/IIFE/editor, now 195763/195848/174114. Raise the
   // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  'embed.bundle.js': 191.2,
+  'embed.bundle.js': 191.3,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
   // The appended bullet-normalization option adds 29 gzip bytes (161996 -> 162025).
@@ -365,7 +365,7 @@ const budgetsKiB = {
   // Floating tables on facing pages (above).
   // Enter over a selection (above).
   // Which of two equal words was deleted (above).
-  'embed.iife.js': 191.3,
+  'embed.iife.js': 191.4,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).

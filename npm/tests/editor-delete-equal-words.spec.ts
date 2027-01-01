@@ -186,6 +186,24 @@ test.describe('the word deleted is the one removed when more is edited before th
       expect(await saved(page)).toEqual({ text: 'Hoist the **red **-[red ]pennant at dawn.', failures: 0 });
     });
 
+  test('deleting the second, typing it again, then deleting the first', async ({ page }) => {
+    await open(page, 'Hoist the red red pennant.', true);
+    await remove(page, 'red ', 1);
+    await page.keyboard.type('red ');
+    await remove(page, 'red ');
+    expect(await saved(page)).toEqual({ text: 'Hoist the -[red ]red pennant.', failures: 0 });
+  });
+
+  test('deleting the second and typing it before the first, then deleting the first after leaving the paragraph', async ({ page }) => {
+    await open(page, 'Hoist the red red pennant.', true);
+    await remove(page, 'red ', 1);
+    await select(page, 'red ', 0);
+    await page.keyboard.type('red ');
+    await page.evaluate(() => (window as any).block.blur());
+    await remove(page, 'red ');
+    expect(await saved(page)).toEqual({ text: 'Hoist the -[red ]red pennant.', failures: 0 });
+  });
+
   test('cancelling a composition over a field first, then deleting the second', async ({ page }) => {
     await open(page, 'Hoist {} **red **red pennant.', true);
     await page.evaluate(() => {

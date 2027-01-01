@@ -1162,6 +1162,14 @@ function noteEdit(block: HTMLElement, start?: number, history = false): number[]
   const [head, tail] = wholeCharacters(last.text, text, ...sameEnds(last.text, text, start));
   const places = [...last.places.slice(0, head), ...new Array<number>(text.length - head - tail).fill(-1),
     ...last.places.slice(last.text.length - tail)];
+  // Text that went and was entered again in the same place is the same text.
+  for (let at = places.indexOf(-1); at >= 0; at = places.indexOf(-1, at)) {
+    const start = at;
+    while (places[at] === -1) at++;
+    const from = (places[start - 1] ?? -1) + 1;
+    if (text.slice(start, at) === committed.slice(from, places[at] ?? committed.length))
+      for (let i = start; i < at; i++) places[i] = from + i - start;
+  }
   editedTexts.set(block, { text, places });
   return places;
 }
@@ -6255,6 +6263,7 @@ export class DocxEditor {
     try {
       result = this.commitTextChange(el, fullId);
       if (result && !result.success) this.restoreBlock(el, fullId);
+      else if (!result) editedTexts.delete(el); // the text is as it was, so what is edited next starts from it
       return result;
     } finally {
       this.heldFailures = outer;
