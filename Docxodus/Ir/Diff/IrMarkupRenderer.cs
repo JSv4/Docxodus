@@ -8995,20 +8995,28 @@ internal static partial class IrMarkupRenderer
         if (leftRuns.HasAtomicContent || sources.Values.Any(source => source.Runs.HasAtomicContent) ||
             (sources.Count == 1 && leftRuns.HasRangeMarkers))
         {
-            var leftMarkers = leftRuns.StandaloneMarkers(left);
+            // A part of a split or merged paragraph places only the markers in it that no earlier part has written.
+            static List<SourceRunModel.SourceBoundary> MarkersIn(
+                SourceRunModel model, IReadOnlyList<IrDiffToken> tokens, List<SourceRunModel.SourceBoundary> fields) =>
+                model.StandaloneMarkers(fields).Where(marker => !IsOutside(tokens, marker) && !model.IsClaimed(marker)).ToList();
+            var leftMarkers = MarkersIn(leftRuns, leftTokens, left);
             var rightMarkers = right.ToDictionary(pair => pair.Key,
-                pair => sources[pair.Key].Runs.StandaloneMarkers(pair.Value));
+                pair => MarkersIn(sources[pair.Key].Runs, sources[pair.Key].Tokens, pair.Value));
             var common = leftMarkers.Select(marker => marker.Type)
                 .Where(key => leftMarkers.Count(marker => marker.Type == key) == 1 &&
                     rightMarkers.Values.All(markers => markers.Count(marker => marker.Type == key) == 1))
                 .Distinct().ToList();
             // A range that starts or ends inside a word is left to the ops: placing its other end alone would part the two.
             static string RangeOf(string type) => type[(type.IndexOf(':') + 1)..];
-            var insideWords = leftMarkers.Where(marker => SourceBoundaryTokenIndex(leftTokens, marker) < 0)
+            var leftToOps = leftMarkers.Where(marker => SourceBoundaryTokenIndex(leftTokens, marker) < 0)
                 .Concat(rightMarkers.SelectMany(pair => pair.Value.Where(marker =>
                     SourceBoundaryTokenIndex(sources[pair.Key].Tokens, marker) < 0)))
                 .Select(marker => RangeOf(marker.Type)).ToHashSet();
-            common.RemoveAll(key => insideWords.Contains(RangeOf(key)));
+            // So is one whose other end only one side has here.
+            if (sources.Count == 1)
+                leftToOps.UnionWith(leftMarkers.Concat(rightMarkers.Values.Single()).GroupBy(marker => marker.Type)
+                    .Where(group => group.Count() == 1).Select(group => RangeOf(group.Key)));
+            common.RemoveAll(key => leftToOps.Contains(RangeOf(key)));
             // A composed one-sided endpoint may share this gap with a common endpoint. Plan that
             // entire marker sequence together below, retaining its source order around the edit.
             if (sources.Count > 1)
@@ -9364,12 +9372,14 @@ internal static partial class IrMarkupRenderer
         return new[] { container };
     }
 
+    private static bool IsOutside(IReadOnlyList<IrDiffToken> tokens, SourceRunModel.SourceBoundary boundary) =>
+        tokens.Count > 0 && (boundary.Position < tokens[0].StartChar || boundary.Position > tokens[^1].EndChar);
+
     /// <summary>The token boundary at a source position, or -1 if a token straddles it or it is outside the tokens, which
     /// can be a slice of a paragraph that was split or merged.</summary>
     private static int SourceBoundaryTokenIndex(IReadOnlyList<IrDiffToken> tokens, SourceRunModel.SourceBoundary boundary)
     {
-        if (tokens.Count > 0 && (boundary.Position < tokens[0].StartChar || boundary.Position > tokens[^1].EndChar))
-            return -1;
+        if (IsOutside(tokens, boundary)) return -1;
         int before = 0;
         foreach (var token in tokens)
             if (token.EndChar <= boundary.Position) before++;
@@ -13609,6 +13619,9 @@ internal static partial class IrMarkupRenderer
         /// are emitted on their own (<see cref="EmitSourceBoundary"/>), or the other side's copy stands in for
         /// them.</summary>
         public void WithholdSourceBoundary(IEnumerable<XElement> members) => _claimedSourceElements.UnionWith(members);
+
+        /// <summary>Whether a slice has already written <paramref name="boundary"/>.</summary>
+        public bool IsClaimed(SourceBoundary boundary) => boundary.Members.Any(_claimedSourceElements.Contains);
 
         /// <summary>The run-level elements of a field character's <paramref name="members"/>, bare, in source order,
         /// inside clones of the containers (a hyperlink) that hold them in the source.</summary>

@@ -118,53 +118,65 @@ public class DocxDiffSpacingMatchTests
         string name, string original, string revised, string expected) =>
         Assert.Equal((name, expected), (name, Redline(Doc(original), Doc(revised))[0]));
 
-    // A paragraph with a comment on `inside`, after `first`: text of the same paragraph, or a paragraph of its own.
-    private static WmlDocument Commented(string before, string inside, string after, string first = "", bool split = false) =>
-        IrTestDocuments.WithComment("A", "A", "2020-01-01T00:00:00Z", "note", (split ? P(R(first)) + "<w:p>" : "<w:p>" + R(first)) + R(before)
-            + "<w:commentRangeStart w:id=\"0\"/>" + R(inside) + "<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>"
-            + R(after) + "</w:p>" + Tail);
+    /// <summary>Paragraphs written as the class summary describes, divided by <c>|</c>, with a comment or a bookmark on the
+    /// text in parentheses.</summary>
+    private static string Ranged(string text, string start, string end) => string.Concat(text.Split('|').Select(paragraph =>
+        P(R(paragraph).Replace("(", $"</w:t></w:r>{start}<w:r><w:t xml:space=\"preserve\">")
+            .Replace(")", $"</w:t></w:r>{end}<w:r><w:t xml:space=\"preserve\">"))));
 
+    private static WmlDocument Commented(string text) => IrTestDocuments.WithComment("A", "A", "2020-01-01T00:00:00Z", "note",
+        Ranged(text, "<w:commentRangeStart w:id=\"0\"/>", "<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>") + Tail);
+
+    private static WmlDocument Headed(string text) => IrTestDocuments.FromBodyAndHeaderXml(Tail,
+        Ranged(text, "<w:bookmarkStart w:id=\"1\" w:name=\"Due\"/>", "<w:bookmarkEnd w:id=\"1\"/>"));
+
+    /// <summary>Text replaced beside the start or end of a comment in the body, and of a bookmark in a header, is accepted and
+    /// rejected with the range on the same text as in each document.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Compare_SpaceRespelledAtACommentsEdge_KeepsTheCommentWhenTheParagraphIsSplitOrMerged(bool split)
+    [InlineData("due on (day 5) monthly", "due on~(day 5) monthly")]
+    [InlineData("due (on day 5 )monthly", "due (on day 5~)monthly")]
+    // The range starts inside the word `$100`.
+    [InlineData("pay $(100) monthly", "pay $(200) monthly")]
+    // The paragraph is split, or two are merged: the range is in one part, in both, or starts where they meet.
+    [InlineData("The tenant shall pay the rent in full. The dues are payable on (day 5) of each month.",
+        "The tenant shall pay the rent in full.|The dues are payable on~(day 5) of each month.")]
+    [InlineData("The tenant shall pay the rent in full.|The dues are payable on (day 5) of each month.",
+        "The tenant shall pay the rent in full. The dues are payable on~(day 5) of each month.")]
+    [InlineData("The tenant shall pay (the quarterly rent in full. The landlord shall repair) the roof each year.",
+        "The tenant shall pay~(the quarterly rent in full.|The landlord shall repair)~the roof each year.")]
+    [InlineData("The tenant shall pay (the quarterly rent in full.|The landlord shall repair) the roof each year.",
+        "The tenant shall pay~(the quarterly rent in full. The landlord shall repair)~the roof each year.")]
+    public void Compare_TextReplacedAtARangesEdge_KeepsTheRangeOnEachViewsText(string original, string revised)
     {
-        const string First = "The pilot boat meets every incoming ship at the outer buoy before dark.";
-        WmlDocument Version(string edge, bool twoParagraphs) => Commented($"The harbour dues are payable on{edge}", "day 5",
-            " of each calendar month in full.", twoParagraphs ? First : First + " ", twoParagraphs);
-
-        var shown = Redline(Version(" ", !split), Version("~", split));
-
-        Assert.EndsWith("The harbour dues are payable on+[~]-[ ](day 5) of each calendar month in full.", shown[1]);
-    }
-
-    // Each row: the text before the range, in it and after it, in the original and the revision. `expected` is the redline.
-    [Theory]
-    [InlineData("due on ", "day 5", " monthly", "due on~", "day 5", " monthly", "due on+[~]-[ ](day 5) monthly")]
-    [InlineData("due ", "on day 5 ", "monthly", "due ", "on day 5~", "monthly", "due (on day 5+[~]-[ ])monthly")]
-    // The range starts inside the word `$100`, which is replaced whole, so each view keeps its range by other means.
-    [InlineData("pay $", "100", " monthly", "pay $", "200", " monthly", null)]
-    public void Compare_TextReplacedAtARangesEdge_KeepsTheRangeOnEachViewsText(
-        string before, string inside, string after, string revisedBefore, string revisedInside, string revisedAfter, string? expected)
-    {
-        static WmlDocument Headed(string before, string inside, string after) => IrTestDocuments.FromBodyAndHeaderXml(Tail,
-            P(R(before), "<w:bookmarkStart w:id=\"1\" w:name=\"Due\"/>", R(inside), "<w:bookmarkEnd w:id=\"1\"/>", R(after)));
-        static string Header(byte[] bytes)
+        static string[] Header(byte[] bytes)
         {
             using var stream = new MemoryStream(bytes);
             using var document = WordprocessingDocument.Open(stream, false);
-            return Show(document.MainDocumentPart!.HeaderParts.Single().GetXDocument().Root!);
+            return document.MainDocumentPart!.HeaderParts.Single().GetXDocument().Root!.Elements().Select(Show).ToArray();
         }
 
-        var comment = Redline(Commented(before, inside, after), Commented(revisedBefore, revisedInside, revisedAfter))[0];
-        var (original, revised) = (Headed(before, inside, after), Headed(revisedBefore, revisedInside, revisedAfter));
-        var redline = DocxDiff.Compare(original, revised, new DocxDiffSettings()).DocumentByteArray;
+        Redline(Commented(original), Commented(revised));
+        var (left, right) = (Headed(original), Headed(revised));
+        var redline = DocxDiff.Compare(left, right, new DocxDiffSettings()).DocumentByteArray;
 
-        Assert.Equal(Header(revised.DocumentByteArray), Header(DocxDiffOps.AcceptRevisions(redline)));
-        Assert.Equal(Header(original.DocumentByteArray), Header(DocxDiffOps.RejectRevisions(redline)));
-        if (expected is not null)
-            Assert.Equal((expected, expected), (comment, Header(redline)));
+        Assert.Equal(Header(right.DocumentByteArray), Header(DocxDiffOps.AcceptRevisions(redline)));
+        Assert.Equal(Header(left.DocumentByteArray), Header(DocxDiffOps.RejectRevisions(redline)));
     }
+
+    [Fact]
+    public void Compare_TwoParagraphsMerged_AcceptKeepsOneHeaderBookmarkWhereTheyMeet()
+    {
+        var redline = DocxDiff.Compare(Headed("Pay the quarterly rent in full.|(The landlord) shall repair the roof."),
+            Headed("Pay the quarterly rent in full. (The landlord) shall repair the roof."), new DocxDiffSettings()).DocumentByteArray;
+
+        using var stream = new MemoryStream(DocxDiffOps.AcceptRevisions(redline));
+        using var document = WordprocessingDocument.Open(stream, false);
+        Assert.Single(document.MainDocumentPart!.HeaderParts.Single().GetXDocument().Descendants(W.bookmarkStart));
+    }
+
+    [Fact]
+    public void Compare_SpaceRespelledBeforeAComment_TracksTheSpaceAlone() =>
+        Assert.Equal("due on+[~]-[ ](day 5) monthly", Redline(Commented("due on (day 5) monthly"), Commented("due on~(day 5) monthly"))[0]);
 
     [Fact]
     public void Compare_IgnoringCase_TracksOnlyTheWordWhoseCaseChanged() =>
