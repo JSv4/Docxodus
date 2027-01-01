@@ -1005,6 +1005,7 @@ function deleteLiveCharacterBeyond(block: HTMLElement, inputType: string): void 
   if (between.querySelector("a.footnote-ref, a.endnote-ref")) return;
   between.querySelectorAll(GENERATED_CHROME_SELECTOR).forEach((chrome) => chrome.remove());
   if (between.querySelector(STEP_BLOCKER_SELECTOR)) return;
+  editStarts.set(block, contentOffsetOf(block, node, from));
   node.textContent = text.slice(0, from) + text.slice(to);
   selection.collapse(node, from);
   block.dispatchEvent(new InputEvent("input", { inputType, bubbles: true, composed: true }));
@@ -1784,6 +1785,7 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
     return mark;
   });
   at.collapse(true);
+  const back = contentOffsetOf(block, at.startContainer, at.startOffset);
   at.insertNode(content);
   rejoin(head, before, "append");
   rejoin(tail, after, "prepend");
@@ -1791,7 +1793,7 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
   if (placed) at.setStartBefore(start), at.setEndAfter(end);
   start.remove();
   end.remove();
-  noteEdit(block); // no input event says it is back
+  noteEdit(block, back); // no input event says it is back
   if (!placed) return;
   const selection = block.ownerDocument.defaultView?.getSelection();
   selection?.removeAllRanges();

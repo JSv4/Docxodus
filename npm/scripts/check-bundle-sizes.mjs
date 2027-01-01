@@ -307,7 +307,7 @@ const budgetsKiB = {
   // Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   // Enter over text selected within a paragraph deletes it first: 377/411/361 gzip bytes in embed/IIFE/editor, now
   // 195476/195556/173822. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  // Which of two equal words was deleted: 305/313/318 gzip bytes in embed/IIFE/editor, now 195781/195869/174140. Raise the
+  // Which of two equal words was deleted: 319/336/338 gzip bytes in embed/IIFE/editor, now 195795/195892/174160. Raise the
   // three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   'embed.bundle.js': 191.3,
   // Floating-picture height measurement brings this bundle just above 138 KiB.

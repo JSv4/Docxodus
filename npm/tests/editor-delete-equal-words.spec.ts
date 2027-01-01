@@ -236,21 +236,29 @@ test.describe('the word deleted is the one removed when more is edited before th
     expect(await saved(page)).toEqual({ text: 'Hoist the -[red ]red pennant.', failures: 0 });
   });
 
-  test('cancelling a composition over a field first, then deleting the second', async ({ page }) => {
-    await open(page, 'Hoist {} **red **red pennant.', true);
-    await page.evaluate(() => {
-      const w = window as any;
-      w.block.focus();
-      const range = document.createRange();
-      range.selectNode(w.block.querySelector('[contenteditable="false"]'));
-      window.getSelection()!.removeAllRanges();
-      window.getSelection()!.addRange(range);
-    });
+  test('cancelling a composition over a field first, then editing elsewhere', async ({ page }) => {
     const cdp = await page.context().newCDPSession(page);
-    await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
-    await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
-    await remove(page, 'red ', 1);
-    expect(await saved(page)).toEqual({ text: 'Hoist 1Yes **red **-[red ]pennant.', failures: 0 });
+    // The second field reads as the words after it do. (The page shows only its last `red `.)
+    for (const [content, edit, expected] of [
+      ['Hoist {} **red **red pennant.', () => remove(page, 'red ', 1), 'Hoist 1Yes **red **-[red ]pennant.'],
+      ['Hoist {red }**red **red red pennant.', () => remove(page, 'red ', 2), 'Hoist red red **red **-[red ]red pennant.'],
+      ['Hoist {red }**red **red red pennant.', async () => { await select(page, 'pennant', 0); await page.keyboard.type('z'); },
+        'Hoist red red **red **red red +[z]pennant.'],
+    ] as const) {
+      await open(page, content, true);
+      await page.evaluate(() => {
+        const w = window as any;
+        w.block.focus();
+        const range = document.createRange();
+        range.selectNode(w.block.querySelector('[contenteditable="false"]'));
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      });
+      await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+      await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+      await edit();
+      expect.soft(await saved(page)).toEqual({ text: expected, failures: 0 });
+    }
   });
 
   test('control: a word deleted and typed again is no change, and what is typed elsewhere is the only one', async ({ page }) => {
