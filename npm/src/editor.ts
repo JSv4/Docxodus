@@ -1780,6 +1780,7 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
   if (placed) at.setStartBefore(start), at.setEndAfter(end);
   start.remove();
   end.remove();
+  noteEdit(block); // no input event says it is back
   if (!placed) return;
   const selection = block.ownerDocument.defaultView?.getSelection();
   selection?.removeAllRanges();
@@ -6022,8 +6023,11 @@ export class DocxEditor {
         this.reportEditFailure(inserted.error);
         return inserted;
       }
-      if (start > 0) { start -= 1; len = 1; middle = held[start] + middle; }
-      else { len = 1; middle = middle + held[0]; }
+      // A whole character: an emoji is two UTF-16 units.
+      const beside = Array.from(start > 0 ? held.slice(0, start) : held).at(start > 0 ? -1 : 0)!;
+      middle = start > 0 ? beside + middle : middle + beside;
+      len = beside.length;
+      if (start > 0) start -= len;
     }
 
     return this.parseEdit(

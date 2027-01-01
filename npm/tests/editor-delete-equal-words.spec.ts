@@ -8,15 +8,18 @@ import { storedZip, xml, W_NS, R_NS } from './docx-zip.js';
 const text = (value: string, bold: boolean) => `<w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${value}</w:t></w:r>`;
 const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
 const code = (value: string) => `<w:r><w:instrText xml:space="preserve">${value}</w:instrText></w:r>`;
+const HREF = `<w:hyperlink w:anchor="Top">`;
 // A field whose code holds another field: the editor deletes or keeps it whole.
 const unit = char('begin') + code(' IF ') + char('begin') + code(' MERGEFIELD Flag ') + char('separate') + text('1', false) + char('end')
   + code(' = 1 "Yes" "No" ') + char('separate') + text('Yes', false) + char('end');
 
-/** A document with one paragraph, `content`, before another. `**` turns bold on and off, and `{}` is the field. */
+/** A document with one paragraph, `content`, before another. `**` turns bold on and off, `{}` is the field and `<>` encloses a
+ *  link. */
 function docx(content: string): Uint8Array {
   let bold = false;
-  const runs = content.split(/(\*\*|\{\})/).map((part) => {
+  const runs = content.split(/(\*\*|\{\}|<|>)/).map((part) => {
     if (part === '**') bold = !bold;
+    if (part === '<' || part === '>') return part === '<' ? HREF : '</w:hyperlink>';
     return part === '{}' ? unit : part === '**' || !part ? '' : text(part, bold);
   }).join('');
   const rels = (rel: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel}</Relationships>`;
@@ -183,6 +186,23 @@ test.describe('the word deleted is the one removed when more is edited before th
       expect(await saved(page)).toEqual({ text: 'Hoist the **red **-[red ]pennant at dawn.', failures: 0 });
     });
 
+  test('cancelling a composition over a field first, then deleting the second', async ({ page }) => {
+    await open(page, 'Hoist {} **red **red pennant.', true);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.block.focus();
+      const range = document.createRange();
+      range.selectNode(w.block.querySelector('[contenteditable="false"]'));
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+    await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+    await remove(page, 'red ', 1);
+    expect(await saved(page)).toEqual({ text: 'Hoist 1Yes **red **-[red ]pennant.', failures: 0 });
+  });
+
   test('control: a word deleted and typed again is no change, and what is typed elsewhere is the only one', async ({ page }) => {
     await open(page, 'Hoist the red **red** pennant.', true);
     await select(page, 'red ', 4);
@@ -192,4 +212,14 @@ test.describe('the word deleted is the one removed when more is edited before th
     await page.keyboard.type('z');
     expect(await saved(page)).toEqual({ text: 'Hoist the red **red** +[z]pennant.', failures: 0 });
   });
+});
+
+// In a link the session takes no plain insertion, so the character beside it is replaced with it: a whole one.
+test('typing before and after an emoji in a link keeps both', async ({ page }) => {
+  await open(page, 'See <A😀B> now.', false);
+  await select(page, '😀', 0);
+  await page.keyboard.type('x');
+  await select(page, 'B', 0);
+  await page.keyboard.type('y');
+  expect(await saved(page)).toEqual({ text: 'See Ax😀yB now.', failures: 0 });
 });
