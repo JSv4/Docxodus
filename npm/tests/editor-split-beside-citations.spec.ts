@@ -273,6 +273,9 @@ test.describe('replacing a selection that starts beside a note citation', () => 
     ['a word in a table cell', row(flag), ['pennant', 'pennant'], ['Hoist the ', 'z at dawn.']],
     // The deleted word stays where it was typed, at the end of the first paragraph, and what follows it starts the new one.
     ['a word, tracked', flag, ['pennant', 'pennant'], ['Hoist the -[pennant]', '+[z] at dawn.'], { tracked: true }],
+    // The text selected is what is deleted, where the same text stands beside it.
+    ['the first of two equal words, tracked', p(run('Hoist the red red pennant.')), ['red', 'the red '], ['Hoist the -[red ]', '+[z]red pennant.'], { tracked: true }],
+    ['a word and the space before it, tracked', flag, [' pennant', 'pennant'], ['Hoist the-[ pennant]', '+[z] at dawn.'], { tracked: true }],
     ['the whole paragraph, tracked', flag, ['Hoist', 'dawn.'], ['-[Hoist the pennant at dawn.]', '+[z]'], { tracked: true }],
     // The citation starts the new paragraph. The deleted word shares its offset, so it goes with it, and the text typed there
     // goes past both (#1940).

@@ -3119,6 +3119,9 @@ export class DocxEditor {
   private activeBlock: HTMLElement | null = null;
   /** Failures a multi-span commit holds until its batch is rolled back (see `commitTextChange`). */
   private heldFailures: EditResultLite["error"][] | null = null;
+  /** Where the text Enter deletes started in its paragraph, while that deletion is committed. The edit is otherwise told from
+   *  the text alone, which cannot say which of two equal words beside each other went. */
+  private deletedFrom = Infinity;
   private closed = false;
   /**
    * Re-entrancy guard for node replacement. Replacing a contenteditable block that still holds
@@ -5409,11 +5412,13 @@ export class DocxEditor {
     try {
       deleteSelectionIn(el, selected, "deleteContentForward");
       stepOverCodeMarkers(el, true); // as onKeydown does for a caret
+      this.deletedFrom = start;
       const id = this.syncBlock(el, fullId, []);
       if (id) res = split(id);
       return res;
     } finally {
       this.heldFailures = outer;
+      this.deletedFrom = Infinity;
       if (tx !== undefined) {
         if (res?.success) bridge.CommitTransaction!(tx);
         else {
@@ -5864,7 +5869,8 @@ export class DocxEditor {
     // character of its counted text is matched with the same character beside it or typed in its place.
     let spans = editSpans(el, old, next, fields, alive, lead);
     if (!spans) {
-      const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
+      const first = Math.min(this.deletedFrom - was.leading, ...gone.map(([, at]) => at));
+      const last = Math.max(0, ...gone.map(([, at, n]) => at + n));
       const minLen = Math.min(old.length, next.length);
       let p = 0;
       while (p < minLen && p < first && old[p] === next[p]) p++;
