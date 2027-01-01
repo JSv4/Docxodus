@@ -7650,7 +7650,7 @@ internal static partial class IrMarkupRenderer
         }
 
         if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.fldSimple ||
-            child.Name == M.oMath || child.Name == M.oMathPara || IsDeletionInsideInsertion(child, kind, state))
+            IsEquation(child) || IsDeletionInsideInsertion(child, kind, state))
         {
             var replacement = WrapFieldAware(child, kind, state).Cast<object>().ToArray();
             child.ReplaceWith(replacement);
@@ -7816,7 +7816,7 @@ internal static partial class IrMarkupRenderer
         if (child.Name == W.fldSimple || NeedsEnvelopeMarks(child) || IsDeletionInsideInsertion(child, kind, state))
             return WrapFieldAware(child, kind, state);
         if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt ||
-            child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd)
+            child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd || IsEquation(child))
             return new[] { WrapRunLevel(child, kind, state) };
         if (child.Name == W.sdtContent)
         {
@@ -9612,8 +9612,10 @@ internal static partial class IrMarkupRenderer
     /// control that holds no diff token is not: an edit beside one that both documents have brings it along, and marked, it
     /// would be lost from one view.</summary>
     private static bool NeedsEnvelopeMarks(XElement inline) => inline.Name == W.customXml ||
-        inline.Name == W.sdt && inline.Elements(W.sdtContent).Descendants(W.r).Elements()
-            .Any(e => !TokenlessRunChildren.Contains(e.Name) && !(e.Name == W.t && e.Value.Length == 0));
+        inline.Name == W.sdt && inline.Elements(W.sdtContent).Descendants().Any(e => IsEquation(e) ||
+            e.Parent!.Name == W.r && !TokenlessRunChildren.Contains(e.Name) && !(e.Name == W.t && e.Value.Length == 0));
+
+    private static bool IsEquation(XElement e) => e.Name == M.oMath || e.Name == M.oMathPara;
 
     /// <summary>What a run can hold that gives no diff token.</summary>
     private static readonly HashSet<XName> TokenlessRunChildren = new()

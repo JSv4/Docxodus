@@ -154,26 +154,45 @@ public class DocxDiffInlineControlEdgeTests
         Assert.Equal("", FieldParts(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
     }
 
-    /// <summary>An equation in a control that is replaced or deleted goes with it, and is not left in the other view.</summary>
+    /// <summary>An equation in a control that is replaced or deleted goes with it, also from a link in the control, and is not
+    /// left in the other view.</summary>
     [Theory]
     [InlineData("Pay [about 1.]5 now.", "Pay [about 1.]a now.")]
     [InlineData("Pay now.|The rent is [about one]", "Pay now.")]
     [InlineData("Pay now.|The rent is []", "Pay now.")]
+    [InlineData("Rent is due and payable[] here.", "Rent[] is due and payable here.")]
     public void Compare_AnEquationInAnInlineControl_GoesWithTheControl(string original, string revised)
     {
-        static string WithEquation(string text) => Control(text).Replace("<w:sdtContent>",
-            "<w:sdtContent><m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><m:r><m:t>x=1</m:t></m:r></m:oMath>");
+        const string equation = "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><m:r><m:t>x=1</m:t></m:r></m:oMath>";
         static int Equations(byte[] bytes)
         {
             using var stream = new MemoryStream(bytes);
             using var document = WordprocessingDocument.Open(stream, false);
             return document.MainDocumentPart!.GetXDocument().Descendants(M.oMath).Count();
         }
-        var (left, right) = (Doc(original, WithEquation), Doc(revised, WithEquation));
-        var redline = DocxDiff.Compare(left, right);
-        Checked(left, right, redline);
-        Assert.Equal(Equations(right.DocumentByteArray), Equations(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
-        Assert.Equal(Equations(left.DocumentByteArray), Equations(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        foreach (var content in new[] { equation, $"<w:hyperlink w:anchor=\"Terms\">{Run("see ")}{equation}</w:hyperlink>" })
+        {
+            string WithEquation(string text) => Control(text).Replace("<w:sdtContent>", "<w:sdtContent>" + content);
+            var (left, right) = (Doc(original, WithEquation), Doc(revised, WithEquation));
+            var redline = DocxDiff.Compare(left, right);
+            Checked(left, right, redline);
+            Assert.Equal(Equations(right.DocumentByteArray), Equations(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+            Assert.Equal(Equations(left.DocumentByteArray), Equations(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        }
+    }
+
+    /// <summary>A deleted paragraph whose words are also inserted beside a control reads as moved there. Fitting the two
+    /// together must not take the same words in the control for the moved ones.</summary>
+    [Theory]
+    [InlineData("shall insure the stored goods fully The tenant", "Under the lease [The tenant pays] today.",
+        "Under the lease The tenant shall insure the stored goods fully [The tenant pays] today.")]
+    [InlineData("tenant pays shall insure the stored goods fully", "Under the lease the [tenant pays] today.",
+        "Under the lease the [tenant pays] shall insure the stored goods fully tenant pays today.")]
+    public void Compare_DeletedWordsInsertedBesideAnInlineControl_KeepTheControlWhole(string moved, string original, string revised)
+    {
+        const string between = "Rent is due monthly in advance.|";
+        var (left, right) = (Doc($"{moved}|{between}{original}"), Doc(between + revised));
+        Assert.Contains(original[original.IndexOf('[')..(original.IndexOf(']') + 1)], Checked(left, right, DocxDiff.Compare(left, right)));
     }
 
     /// <summary>The same in a paragraph that also moved, and when reviewers' documents are combined.</summary>
