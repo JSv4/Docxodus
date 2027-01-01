@@ -1948,7 +1948,8 @@ internal static class IrReader
                 if (ctx.RetainSources || sink[i] is not IrTextRun) ctx.SourceContent.Register(sink[i], child);
     }
 
-    private static bool IsShapetypeOnlyPicture(XElement child) =>
+    /// <summary>A <c>w:pict</c> that only defines shape types, and so draws nothing.</summary>
+    internal static bool IsShapetypeOnlyPicture(XElement child) =>
         child.Name == W + "pict" && child.HasElements && child.Elements().All(e => e.Name == Docxodus.VML.shapetype);
 
     // --- textbox bodies (w:txbxContent inside w:drawing/wps:txbx or w:pict/v:textbox) -------------

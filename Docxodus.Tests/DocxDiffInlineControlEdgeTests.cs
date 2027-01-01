@@ -125,6 +125,7 @@ public class DocxDiffInlineControlEdgeTests
     [Theory]
     [InlineData("")]
     [InlineData("<w:r><w:t/></w:r>")]
+    [InlineData("<w:r><w:pict><v:shapetype xmlns:v=\"urn:schemas-microsoft-com:vml\" id=\"_x0000_t202\"/></w:pict></w:r>")]
     public void Compare_TextAddedBesideAnEmptyInlineControl_KeepsTheControl(string content)
     {
         string Empty(string _) => Control("").Replace("<w:sdtContent>", "<w:sdtContent>" + content);

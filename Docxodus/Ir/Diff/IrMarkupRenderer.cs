@@ -9613,7 +9613,8 @@ internal static partial class IrMarkupRenderer
     /// would be lost from one view.</summary>
     private static bool NeedsEnvelopeMarks(XElement inline) => inline.Name == W.customXml ||
         inline.Name == W.sdt && inline.Elements(W.sdtContent).Descendants().Any(e => IsEquation(e) ||
-            e.Parent!.Name == W.r && !TokenlessRunChildren.Contains(e.Name) && !(e.Name == W.t && e.Value.Length == 0));
+            e.Parent!.Name == W.r && !TokenlessRunChildren.Contains(e.Name) && !(e.Name == W.t && e.Value.Length == 0) &&
+            !IrReader.IsShapetypeOnlyPicture(e));
 
     private static bool IsEquation(XElement e) => e.Name == M.oMath || e.Name == M.oMathPara;
 
