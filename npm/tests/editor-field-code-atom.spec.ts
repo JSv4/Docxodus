@@ -1809,6 +1809,17 @@ test.describe('a link built from a merged address keeps its address', () => {
       expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
     });
 
+    // Enter over the display text's first letters deletes them, then splits there too (issue #2004).
+    test(`Enter over the display text's start deletes it and splits the paragraph before the link${suffix}`, async ({ page }) => {
+      await open(page, mergedLink, tracked);
+      await inDisplayText(page, 0);
+      for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.press('Enter');
+      expect((await savedParagraphs(page)).map(({ text, links }) => ({ text: text.trim(), links })))
+        .toEqual([{ text: 'Lead', links: [] }, { text: '#mergedsit tail', links: [{ href: '#merged', text: 'sit' }] }]);
+      expect(await page.evaluate(() => (window as any).failures)).toEqual([]);
+    });
+
     // A selection from the start of the display text, or from between two markers, to the next paragraph holds all the
     // link shows: the field goes whole, its address too, as when the same selection is in one paragraph.
     for (const [from, linkXml] of [['the display text\'s start', mergedLink], ['between the code markers', twoPartLink]] as const) {
