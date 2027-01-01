@@ -1966,7 +1966,7 @@ internal static partial class IrMarkupRenderer
             // (reference compare output does — the ¶INS members are new paragraphs and carry none).
             if (member.LeftMark)
                 ApplyBlockFormatChanges(newPara, leftPara, memberPara, state);
-            newPara.Add(BuildTokenOpContent(diff, slice, memberTokens, leftRuns, rightRuns, state));
+            newPara.Add(BuildTokenOpContent(diff, slice, memberTokens, leftRuns, rightRuns, state, syncSourceBoundaries: true));
             if (!member.LeftMark)
                 MarkParagraphMark(newPara, RevKind.Ins, state); // the new pilcrow (RevKind.Ins — spec §3.3 nit)
             sink.Add(newPara);
@@ -2029,7 +2029,7 @@ internal static partial class IrMarkupRenderer
             // the ¶DEL members keep their left pPr verbatim and carry none.
             if (last)
                 ApplyBlockFormatChanges(newPara, memberPara, rightPara, state);
-            newPara.Add(BuildTokenOpContent(diff, memberTokens, slice, leftRuns, rightRuns, state));
+            newPara.Add(BuildTokenOpContent(diff, memberTokens, slice, leftRuns, rightRuns, state, syncSourceBoundaries: true));
             if (!last)
                 MarkParagraphMark(newPara, RevKind.Del, state); // the joining mark accept removes
             sink.Add(newPara);
@@ -2140,7 +2140,7 @@ internal static partial class IrMarkupRenderer
             if (cell.Mark == IrCrossParagraphMark.Equal && leftPara != null && rightPara != null)
                 ApplyBlockFormatChanges(newPara, leftPara, rightPara, state);
 
-            newPara.Add(BuildTokenOpContent(cell.Diff, leftTokens, rightTokens, leftRuns, rightRuns, state));
+            newPara.Add(BuildTokenOpContent(cell.Diff, leftTokens, rightTokens, leftRuns, rightRuns, state, syncSourceBoundaries: true));
 
             switch (cell.Mark)
             {
@@ -7244,16 +7244,16 @@ internal static partial class IrMarkupRenderer
         var rightRuns = new SourceRunModel(rightPara);
         var leftTokens = ParagraphRenderTokens(leftAnchor, state.Left, state.Settings);
         var rightTokens = ParagraphRenderTokens(rightAnchor, state.RightSource, state.Settings);
+        var shaped = CoalesceTokenOpsWordShaped(
+            diff.Ops, leftTokens, rightTokens, state.Settings.FormatComparison, leftRuns, rightRuns);
         if (leftRuns.HasSimpleFields || rightRuns.HasSimpleFields)
         {
-            var changedOps = diff.Ops.Where(op => op.Kind != IrTokenOpKind.Equal).ToList();
+            var changedOps = shaped.Where(op => op.Kind != IrTokenOpKind.Equal).ToList();
             ExpandSimpleFieldsUnderEdits(
                 (leftRuns, changedOps.Select(op => LeftSpanPositions(leftTokens, op))),
                 (rightRuns, changedOps.Select(op => RightSpanPositions(rightTokens, op))));
         }
-        // An equal span whose raw text differs (an NBSP against a space) is a deletion plus an insertion.
-        bool Shares(IrTokenOp op) => op.Kind is IrTokenOpKind.Equal or IrTokenOpKind.FormatChanged &&
-            RawSpanText(leftTokens, op.LeftStart, op.LeftEnd) == RawSpanText(rightTokens, op.RightStart, op.RightEnd);
+        static bool Shares(IrTokenOp op) => op.Kind is IrTokenOpKind.Equal or IrTokenOpKind.FormatChanged;
         // Move ranges are paragraph-level: Word loses an edit beside a range inside a hyperlink, and a link split at
         // the ranges would not accept or reject to one link. So shared text is cut at hyperlink edges, and the text
         // of a hyperlink that holds an edit, on either side, is part of the edit.
@@ -7269,9 +7269,7 @@ internal static partial class IrMarkupRenderer
                 yield return op with { LeftStart = start, LeftEnd = end, RightStart = start + shift, RightEnd = end + shift };
             }
         }
-        var ops = CoalesceTokenOpsWordShaped(
-                diff.Ops, leftTokens, rightTokens, state.Settings.FormatComparison, leftRuns, rightRuns)
-            .SelectMany(op => Shares(op) ? CutAtLinks(op) : new[] { op }).ToList();
+        var ops = shaped.SelectMany(op => Shares(op) ? CutAtLinks(op) : new[] { op }).ToList();
         var spans = ops.Select(op => (Left: LeftSpanPositions(leftTokens, op), Right: RightSpanPositions(rightTokens, op)))
             .ToList();
         IEnumerable<XElement> Links(int i) => leftRuns.HyperlinksIn(spans[i].Left.Start, spans[i].Left.End)
@@ -8470,6 +8468,8 @@ internal static partial class IrMarkupRenderer
             return shaped;
         }
 
+        ops = SplitAtSpellingDifferences(ops, leftTokens, rightTokens);
+
         // Re-pairing an otherwise transparent token match is safe only when both source paragraphs
         // are ordinary direct text runs. Fields, content controls, hyperlinks, revision containers,
         // and zero-width inline plumbing are deliberately transparent to the tokenizer, but their
@@ -8550,6 +8550,43 @@ internal static partial class IrMarkupRenderer
                     result.Add(g);
                 else if (g.Kind is IrTokenOpKind.Equal or IrTokenOpKind.FormatChanged)
                     result.Add(new IrTokenOp(IrTokenOpKind.Delete, g.LeftStart, g.LeftEnd, g.RightStart, g.RightStart));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Matched words can still be spelled differently: the comparison reads a no-break space as a space and, when
+    /// asked, ignores case. The redline has to give back each document's own spelling, so the tokens that differ
+    /// become an insertion and a deletion here. The matched text around them stays matched (issue #2033), and every
+    /// Equal or FormatChanged op returned has the same text on both sides.
+    /// </summary>
+    private static List<IrTokenOp> SplitAtSpellingDifferences(
+        IReadOnlyList<IrTokenOp> ops, IReadOnlyList<IrDiffToken> leftTokens, IReadOnlyList<IrDiffToken> rightTokens)
+    {
+        var result = new List<IrTokenOp>(ops.Count);
+        foreach (var op in ops)
+        {
+            if (op.Kind is not (IrTokenOpKind.Equal or IrTokenOpKind.FormatChanged))
+            {
+                result.Add(op);
+                continue;
+            }
+            // Matched tokens pair one to one, so the two sides are walked together.
+            bool SameSpelling(int i) => string.Equals(
+                leftTokens[op.LeftStart + i].Text, rightTokens[op.RightStart + i].Text, StringComparison.Ordinal);
+            for (int start = 0, end; start < op.LeftLength; start = end)
+            {
+                bool same = SameSpelling(start);
+                for (end = start + 1; end < op.LeftLength && SameSpelling(end) == same; end++) { }
+                int left = op.LeftStart + start, right = op.RightStart + start, length = end - start;
+                if (same)
+                    result.Add(op with { LeftStart = left, LeftEnd = left + length, RightStart = right, RightEnd = right + length });
+                else
+                {
+                    result.Add(new IrTokenOp(IrTokenOpKind.Insert, left, left, right, right + length));
+                    result.Add(new IrTokenOp(IrTokenOpKind.Delete, left, left + length, right + length, right + length));
+                }
             }
         }
         return result;
@@ -8740,11 +8777,7 @@ internal static partial class IrMarkupRenderer
         var right = rightTokens[op.RightStart];
         return left.Kind == IrDiffTokenKind.Word && right.Kind == IrDiffTokenKind.Word &&
                left.MatchKey == right.MatchKey &&
-               string.Equals(left.Text, right.Text, StringComparison.Ordinal) &&
-               string.Equals(
-                   RawSpanText(leftTokens, op.LeftStart, op.LeftEnd),
-                   RawSpanText(rightTokens, op.RightStart, op.RightEnd),
-                   StringComparison.Ordinal);
+               string.Equals(left.Text, right.Text, StringComparison.Ordinal);
     }
 
     private static bool SameRawWhitespaceToken(IrDiffToken left, IrDiffToken right) =>
@@ -8794,8 +8827,7 @@ internal static partial class IrMarkupRenderer
         }
 
         // The field characters both sides of a paired paragraph carry are emitted once each, where both sides
-        // reach them (issue #1165); see SyncSourceBoundaries. Only a whole-paragraph pair is planned this way: the
-        // other callers render a slice of a paragraph's tokens, or one reviewer's ops at a time.
+        // reach them (issue #1165); see SyncSourceBoundaries. The other callers render one reviewer's ops at a time.
         List<List<SourceBoundaryStep>>[]? fieldCharactersBefore = null;
         if (syncSourceBoundaries)
             ops = SyncSourceBoundaries(ops, leftTokens, rightTokens, leftRuns, rightRuns, out fieldCharactersBefore);
@@ -8812,18 +8844,9 @@ internal static partial class IrMarkupRenderer
                 case IrTokenOpKind.Equal:
                 case IrTokenOpKind.FormatChanged:
                 {
-                    // Right-side runs as-is. BUT a span that is "Equal" by MATCH KEY can still differ in RAW
-                    // text — the tokenizer conflates NBSP↔space and case-folds keys, so e.g. a left space vs
-                    // right NBSP at the same position is an Equal token op whose raw bytes differ. Emitting the
-                    // unwrapped right run there would make reject-all keep the RIGHT byte (NBSP) instead of
-                    // restoring the LEFT (space). So when the span's raw left/right text is NOT byte-identical,
-                    // fall back to del(left)+ins(right) for that span — the accept/reject text invariant then
-                    // holds byte-for-byte.
+                    // Right-side runs as-is: both sides have the same text here (see SplitAtSpellingDifferences).
                     var (rs, re) = RightSpanPositions(rightTokens, tokenOp);
                     var (ls, le) = LeftSpanPositions(leftTokens, tokenOp);
-                    string rawRight = RawSpanText(rightTokens, tokenOp.RightStart, tokenOp.RightEnd);
-                    string rawLeft = RawSpanText(leftTokens, tokenOp.LeftStart, tokenOp.LeftEnd);
-                    bool rawEqual = string.Equals(rawLeft, rawRight, StringComparison.Ordinal);
                     // Keys of the markers the right-only rendering below emits: they stand in for the left copies of
                     // the same markers in this span, which no later left-side op may then emit again.
                     var representedMarkers = new HashSet<string>(StringComparer.Ordinal);
@@ -8857,14 +8880,7 @@ internal static partial class IrMarkupRenderer
                         TakeRight(end);
                         return result;
                     }
-                    if (!rawEqual)
-                    {
-                        foreach (var r in leftRuns.Slice(ls, le))
-                            content.AddRange(WrapFieldAware(r, RevKind.Del, state));
-                        foreach (var r in rightRuns.Slice(rs, re))
-                            content.AddRange(WrapFieldAware(r, RevKind.Ins, state));   // registers media on its clone
-                    }
-                    else if (tokenOp.Kind == IrTokenOpKind.FormatChanged)
+                    if (tokenOp.Kind == IrTokenOpKind.FormatChanged)
                     {
                         var stamped = FormatChangedRuns(leftRuns, ls, le, rs, re, (start, end) =>
                         {
@@ -8882,10 +8898,7 @@ internal static partial class IrMarkupRenderer
                         foreach (var r in span)
                             AddStableSpan(r);
                     }
-                    if (rawEqual)
-                    {
-                        leftRuns.ClaimRepresented(ls, le, representedMarkers);
-                    }
+                    leftRuns.ClaimRepresented(ls, le, representedMarkers);
                     break;
                 }
                 case IrTokenOpKind.Insert:
@@ -8977,16 +8990,33 @@ internal static partial class IrMarkupRenderer
         left ??= new();
 
         // Shared endpoints are synchronization boundaries too. A bookmark after a replaced atom must
-        // follow both its insertion and deletion, independent of which side the diff emits first.
-        if (leftRuns.HasAtomicContent || sources.Values.Any(source => source.Runs.HasAtomicContent))
+        // follow both its insertion and deletion, independent of which side the diff emits first. So must a comment
+        // or bookmark that starts or ends at replaced text, such as a space spelled differently (#2033).
+        if (leftRuns.HasAtomicContent || sources.Values.Any(source => source.Runs.HasAtomicContent) ||
+            (sources.Count == 1 && leftRuns.HasRangeMarkers))
         {
-            var leftMarkers = leftRuns.StandaloneMarkers(left);
+            // A part of a split or merged paragraph places only the markers in it that no earlier part has written.
+            static List<SourceRunModel.SourceBoundary> MarkersIn(
+                SourceRunModel model, IReadOnlyList<IrDiffToken> tokens, List<SourceRunModel.SourceBoundary> fields) =>
+                model.StandaloneMarkers(fields).Where(marker => !IsOutside(tokens, marker) && !model.IsClaimed(marker)).ToList();
+            var leftMarkers = MarkersIn(leftRuns, leftTokens, left);
             var rightMarkers = right.ToDictionary(pair => pair.Key,
-                pair => sources[pair.Key].Runs.StandaloneMarkers(pair.Value));
+                pair => MarkersIn(sources[pair.Key].Runs, sources[pair.Key].Tokens, pair.Value));
             var common = leftMarkers.Select(marker => marker.Type)
                 .Where(key => leftMarkers.Count(marker => marker.Type == key) == 1 &&
                     rightMarkers.Values.All(markers => markers.Count(marker => marker.Type == key) == 1))
                 .Distinct().ToList();
+            // A range that starts or ends inside a word is left to the ops: placing its other end alone would part the two.
+            static string RangeOf(string type) => type[(type.IndexOf(':') + 1)..];
+            var leftToOps = leftMarkers.Where(marker => SourceBoundaryTokenIndex(leftTokens, marker) < 0)
+                .Concat(rightMarkers.SelectMany(pair => pair.Value.Where(marker =>
+                    SourceBoundaryTokenIndex(sources[pair.Key].Tokens, marker) < 0)))
+                .Select(marker => RangeOf(marker.Type)).ToHashSet();
+            // So is one whose other end only one side has here.
+            if (sources.Count == 1)
+                leftToOps.UnionWith(leftMarkers.Concat(rightMarkers.Values.Single()).GroupBy(marker => marker.Type)
+                    .Where(group => group.Count() == 1).Select(group => RangeOf(group.Key)));
+            common.RemoveAll(key => leftToOps.Contains(RangeOf(key)));
             // A composed one-sided endpoint may share this gap with a common endpoint. Plan that
             // entire marker sequence together below, retaining its source order around the edit.
             if (sources.Count > 1)
@@ -9342,9 +9372,14 @@ internal static partial class IrMarkupRenderer
         return new[] { container };
     }
 
-    /// <summary>The token boundary at a source position, or -1 if a token straddles it.</summary>
+    private static bool IsOutside(IReadOnlyList<IrDiffToken> tokens, SourceRunModel.SourceBoundary boundary) =>
+        tokens.Count > 0 && (boundary.Position < tokens[0].StartChar || boundary.Position > tokens[^1].EndChar);
+
+    /// <summary>The token boundary at a source position, or -1 if a token straddles it or it is outside the tokens, which
+    /// can be a slice of a paragraph that was split or merged.</summary>
     private static int SourceBoundaryTokenIndex(IReadOnlyList<IrDiffToken> tokens, SourceRunModel.SourceBoundary boundary)
     {
+        if (IsOutside(tokens, boundary)) return -1;
         int before = 0;
         foreach (var token in tokens)
             if (token.EndChar <= boundary.Position) before++;
@@ -13584,6 +13619,9 @@ internal static partial class IrMarkupRenderer
         /// are emitted on their own (<see cref="EmitSourceBoundary"/>), or the other side's copy stands in for
         /// them.</summary>
         public void WithholdSourceBoundary(IEnumerable<XElement> members) => _claimedSourceElements.UnionWith(members);
+
+        /// <summary>Whether a slice has already written <paramref name="boundary"/>.</summary>
+        public bool IsClaimed(SourceBoundary boundary) => boundary.Members.Any(_claimedSourceElements.Contains);
 
         /// <summary>The run-level elements of a field character's <paramref name="members"/>, bare, in source order,
         /// inside clones of the containers (a hyperlink) that hold them in the source.</summary>

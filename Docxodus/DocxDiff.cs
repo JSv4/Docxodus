@@ -742,8 +742,9 @@ public sealed class DocxDiffSettings
 
     /// <summary>
     /// When true (the DEFAULT), a non-breaking space (U+00A0) folds to an ordinary space (U+0020) in match
-    /// keys, so NBSP-separated text matches space-separated text. The non-breaking hyphen (U+2011) is not
-    /// folded. Mirrors <c>WmlComparerSettings.ConflateBreakingAndNonbreakingSpaces</c>.
+    /// keys, so NBSP-separated text matches space-separated text. A redline still tracks the space itself as
+    /// deleted and inserted, so accepting and rejecting give back each document's own; <see cref="DocxDiff.GetRevisions(WmlDocument, WmlDocument, DocxDiffSettings?)"/>
+    /// does not list it. The non-breaking hyphen (U+2011) is not folded. Mirrors <c>WmlComparerSettings.ConflateBreakingAndNonbreakingSpaces</c>.
     /// </summary>
     public bool ConflateBreakingAndNonbreakingSpaces { get; set; } = true;
 
