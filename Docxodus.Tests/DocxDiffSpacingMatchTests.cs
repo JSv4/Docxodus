@@ -118,6 +118,26 @@ public class DocxDiffSpacingMatchTests
         string name, string original, string revised, string expected) =>
         Assert.Equal((name, expected), (name, Redline(Doc(original), Doc(revised))[0]));
 
+    // A paragraph with a comment on `inside`, after `first`: text of the same paragraph, or a paragraph of its own.
+    private static WmlDocument Commented(string before, string inside, string after, string first = "", bool split = false) =>
+        IrTestDocuments.WithComment("A", "A", "2020-01-01T00:00:00Z", "note", (split ? P(R(first)) + "<w:p>" : "<w:p>" + R(first)) + R(before)
+            + "<w:commentRangeStart w:id=\"0\"/>" + R(inside) + "<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>"
+            + R(after) + "</w:p>" + Tail);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Compare_SpaceRespelledAtACommentsEdge_KeepsTheCommentWhenTheParagraphIsSplitOrMerged(bool split)
+    {
+        const string First = "The pilot boat meets every incoming ship at the outer buoy before dark.";
+        WmlDocument Version(string edge, bool twoParagraphs) => Commented($"The harbour dues are payable on{edge}", "day 5",
+            " of each calendar month in full.", twoParagraphs ? First : First + " ", twoParagraphs);
+
+        var shown = Redline(Version(" ", !split), Version("~", split));
+
+        Assert.EndsWith("The harbour dues are payable on+[~]-[ ](day 5) of each calendar month in full.", shown[1]);
+    }
+
     // Each row: the text before the range, in it and after it, in the original and the revision. `expected` is the redline.
     [Theory]
     [InlineData("due on ", "day 5", " monthly", "due on~", "day 5", " monthly", "due on+[~]-[ ](day 5) monthly")]
@@ -127,9 +147,6 @@ public class DocxDiffSpacingMatchTests
     public void Compare_TextReplacedAtARangesEdge_KeepsTheRangeOnEachViewsText(
         string before, string inside, string after, string revisedBefore, string revisedInside, string revisedAfter, string? expected)
     {
-        static WmlDocument Commented(string before, string inside, string after) => IrTestDocuments.WithComment("A", "A", "2020-01-01T00:00:00Z", "note",
-            P(R(before), "<w:commentRangeStart w:id=\"0\"/>", R(inside), "<w:commentRangeEnd w:id=\"0\"/>",
-                "<w:r><w:commentReference w:id=\"0\"/></w:r>", R(after)) + Tail);
         static WmlDocument Headed(string before, string inside, string after) => IrTestDocuments.FromBodyAndHeaderXml(Tail,
             P(R(before), "<w:bookmarkStart w:id=\"1\" w:name=\"Due\"/>", R(inside), "<w:bookmarkEnd w:id=\"1\"/>", R(after)));
         static string Header(byte[] bytes)

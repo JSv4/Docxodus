@@ -1966,7 +1966,7 @@ internal static partial class IrMarkupRenderer
             // (reference compare output does — the ¶INS members are new paragraphs and carry none).
             if (member.LeftMark)
                 ApplyBlockFormatChanges(newPara, leftPara, memberPara, state);
-            newPara.Add(BuildTokenOpContent(diff, slice, memberTokens, leftRuns, rightRuns, state));
+            newPara.Add(BuildTokenOpContent(diff, slice, memberTokens, leftRuns, rightRuns, state, syncSourceBoundaries: true));
             if (!member.LeftMark)
                 MarkParagraphMark(newPara, RevKind.Ins, state); // the new pilcrow (RevKind.Ins — spec §3.3 nit)
             sink.Add(newPara);
@@ -2029,7 +2029,7 @@ internal static partial class IrMarkupRenderer
             // the ¶DEL members keep their left pPr verbatim and carry none.
             if (last)
                 ApplyBlockFormatChanges(newPara, memberPara, rightPara, state);
-            newPara.Add(BuildTokenOpContent(diff, memberTokens, slice, leftRuns, rightRuns, state));
+            newPara.Add(BuildTokenOpContent(diff, memberTokens, slice, leftRuns, rightRuns, state, syncSourceBoundaries: true));
             if (!last)
                 MarkParagraphMark(newPara, RevKind.Del, state); // the joining mark accept removes
             sink.Add(newPara);
@@ -2140,7 +2140,7 @@ internal static partial class IrMarkupRenderer
             if (cell.Mark == IrCrossParagraphMark.Equal && leftPara != null && rightPara != null)
                 ApplyBlockFormatChanges(newPara, leftPara, rightPara, state);
 
-            newPara.Add(BuildTokenOpContent(cell.Diff, leftTokens, rightTokens, leftRuns, rightRuns, state));
+            newPara.Add(BuildTokenOpContent(cell.Diff, leftTokens, rightTokens, leftRuns, rightRuns, state, syncSourceBoundaries: true));
 
             switch (cell.Mark)
             {
@@ -8827,8 +8827,7 @@ internal static partial class IrMarkupRenderer
         }
 
         // The field characters both sides of a paired paragraph carry are emitted once each, where both sides
-        // reach them (issue #1165); see SyncSourceBoundaries. Only a whole-paragraph pair is planned this way: the
-        // other callers render a slice of a paragraph's tokens, or one reviewer's ops at a time.
+        // reach them (issue #1165); see SyncSourceBoundaries. The other callers render one reviewer's ops at a time.
         List<List<SourceBoundaryStep>>[]? fieldCharactersBefore = null;
         if (syncSourceBoundaries)
             ops = SyncSourceBoundaries(ops, leftTokens, rightTokens, leftRuns, rightRuns, out fieldCharactersBefore);
@@ -9365,9 +9364,12 @@ internal static partial class IrMarkupRenderer
         return new[] { container };
     }
 
-    /// <summary>The token boundary at a source position, or -1 if a token straddles it.</summary>
+    /// <summary>The token boundary at a source position, or -1 if a token straddles it or it is outside the tokens, which
+    /// can be a slice of a paragraph that was split or merged.</summary>
     private static int SourceBoundaryTokenIndex(IReadOnlyList<IrDiffToken> tokens, SourceRunModel.SourceBoundary boundary)
     {
+        if (tokens.Count > 0 && (boundary.Position < tokens[0].StartChar || boundary.Position > tokens[^1].EndChar))
+            return -1;
         int before = 0;
         foreach (var token in tokens)
             if (token.EndChar <= boundary.Position) before++;
