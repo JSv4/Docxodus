@@ -10,17 +10,18 @@ const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
 const code = (value: string) => `<w:r><w:instrText xml:space="preserve">${value}</w:instrText></w:r>`;
 const HREF = `<w:hyperlink w:anchor="Top">`;
 // A field whose code holds another field: the editor deletes or keeps it whole.
-const unit = char('begin') + code(' IF ') + char('begin') + code(' MERGEFIELD Flag ') + char('separate') + text('1', false) + char('end')
-  + code(' = 1 "Yes" "No" ') + char('separate') + text('Yes', false) + char('end');
+const field = (flag: string, result: string) => char('begin') + code(' IF ') + char('begin') + code(' MERGEFIELD Flag ')
+  + char('separate') + text(flag, false) + char('end') + code(' = 1 "Yes" "No" ') + char('separate') + text(result, false) + char('end');
 
-/** A document with one paragraph, `content`, before another. `**` turns bold on and off, `{}` is the field and `<>` encloses a
- *  link. */
+/** A document with one paragraph, `content`, before another. `**` turns bold on and off, `{}` is the field, `{red }` one that
+ *  reads `red red `, and `<>` encloses a link. */
 function docx(content: string): Uint8Array {
   let bold = false;
-  const runs = content.split(/(\*\*|\{\}|<|>)/).map((part) => {
+  const runs = content.split(/(\*\*|\{.*?\}|<|>)/).map((part) => {
     if (part === '**') bold = !bold;
     if (part === '<' || part === '>') return part === '<' ? HREF : '</w:hyperlink>';
-    return part === '{}' ? unit : part === '**' || !part ? '' : text(part, bold);
+    if (part.startsWith('{')) return part === '{}' ? field('1', 'Yes') : field(part.slice(1, -1), part.slice(1, -1));
+    return part === '**' || !part ? '' : text(part, bold);
   }).join('');
   const rels = (rel: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel}</Relationships>`;
   const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
@@ -198,7 +199,23 @@ test.describe('the word deleted is the one removed when more is edited before th
     await page.keyboard.press('Delete');
     await remove(page, 'red ');
     // The field's own marks and code are deleted too, and show as nothing.
-    expect((await saved(page)).text.replaceAll('-[]', '')).toEqual('Hoist -[1]-[Yes]-[**red **]red pennant.');
+    expect((await saved(page)).text.replace(/-\[\]/g, '')).toEqual('Hoist -[1]-[Yes]-[**red **]red pennant.');
+  });
+
+  test('deleting only a field that reads as the words after it do', async ({ page }) => {
+    for (const how of ['selected', 'beside the caret']) {
+      await open(page, 'Hoist {red }**red **red red pennant.', true);
+      await page.evaluate((how) => {
+        const range = document.createRange();
+        range.selectNode((window as any).block.querySelector('[contenteditable="false"]'));
+        if (how !== 'selected') range.collapse(true);
+        (window as any).block.focus();
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      }, how);
+      await page.keyboard.press('Delete');
+      expect((await saved(page)).text.replace(/-\[\]/g, '')).toEqual('Hoist -[red ]-[red ]**red **red red pennant.');
+    }
   });
 
   test('deleting the second, typing it again, then deleting the first', async ({ page }) => {

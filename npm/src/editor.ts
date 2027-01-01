@@ -1353,6 +1353,7 @@ function deleteAdjacentWhitespaceAtom(block: HTMLElement, ev: InputEvent): void 
   const inText = !atom && text === "\n" && lf.nodeType === 3 && !isInMarker(lf) && lf.textContent?.[past - 1] === "\n";
   if (!atom && !inText) return;
   ev.preventDefault();
+  editStarts.set(block, at);
   if (atom) atom.remove();
   else (lf as Text).deleteData(past - 1, 1);
   placeCaretAtOffset(block, at);
@@ -1582,6 +1583,7 @@ function deleteAdjacentFieldAtom(block: HTMLElement, ev: InputEvent): void {
   // The caret goes where the box was: an image beside it takes no offset, so an offset could put the caret past it.
   const where = block.ownerDocument.createRange();
   where.setStartBefore(box);
+  editStarts.set(block, contentOffsetOf(block, where.startContainer, where.startOffset));
   box.remove();
   collapseTo(block, where);
   block.dispatchEvent(new InputEvent("input", { inputType: ev.inputType, bubbles: true, composed: true }));
@@ -1689,6 +1691,7 @@ function takeSelectionHoldingFields(block: HTMLElement): TakenSelection | null {
   };
   const cut: [Element[], Element[]] = [cuts(range.startContainer, range.endContainer),
     cuts(range.endContainer, range.startContainer)];
+  editStarts.set(block, contentOffsetOf(block, range.startContainer, range.startOffset));
   const taken = range.extractContents();
   // A link built around an atom goes with it.
   for (const box of boxes) if (box.isConnected && !box.textContent) box.remove();
