@@ -1977,6 +1977,8 @@ internal static class IrEditScriptBuilder
         var rightTokens = IrDiffTokenizer.Tokenize(rp, settings);
         var diffLeft = nest ? MaskTextboxKeys(leftTokens) : leftTokens;
         var diffRight = nest ? MaskTextboxKeys(rightTokens) : rightTokens;
+        if (lp.InlineEnvelopeDigest == rp.InlineEnvelopeDigest)
+            (diffLeft, diffRight) = IrDiffTokenizer.WithWholeControls(diffLeft, diffRight);
         var tokenDiff = IrTokenDiffer.Diff(diffLeft, diffRight, settings,
             suppressLonePunctuation: PlainTextPair(lp, rp));
 

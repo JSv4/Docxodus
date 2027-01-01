@@ -63,6 +63,9 @@ internal sealed record IrDiffToken(
     int EndChar,
     IrRunFormat? Format)
 {
+    /// <summary>The inline content control or smart tag the token came from (<see cref="IrInlineControl"/>), or 0.</summary>
+    public int InlineControl { get; init; }
+
     /// <summary>True for a token that stands for an object rather than for text: a note reference, image, opaque
     /// inline or text box. Every other kind (a word, separator, tab or break) is a character of the paragraph's
     /// text. An object's key is coarse (every footnote reference keys alike), so it is paired in full context,

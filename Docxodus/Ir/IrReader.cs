@@ -339,6 +339,9 @@ internal static class IrReader
         public IrSourceContent.Builder SourceContent => _sourceContent ??= new();
         public void ResetSourceContent() => _sourceContent = null;
 
+        // How many inline content controls and smart tags this context has read; numbers each one (IrInlineControl).
+        public int InlineControls { get; set; }
+
         // How many w:txbxContent bodies deep this context is. Bounds textbox nesting recursion
         // (textboxes can legally nest) the same way MaxSdtDepth bounds content-control nesting.
         // A textbox walked at the cap is preserved opaquely instead of recursing further.
@@ -1532,8 +1535,8 @@ internal static class IrReader
             else if (child.Name == W + "sdt")
             {
                 // N12: inline content control — splice w:sdtContent's children into the inline
-                // stream so the runs inside join the paragraph. The spliced text runs are flagged
-                // FromInlineSdt (equality-neutral) so they keep the control's boundary: they never
+                // stream so the runs inside join the paragraph. The spliced content is marked with its
+                // InlineControl (equality-neutral), so it keeps the control's boundary: its runs never
                 // coalesce with the runs outside it.
                 var content = child.Element(W + "sdtContent");
                 if (content is not null)
@@ -1852,31 +1855,31 @@ internal static class IrReader
         }
 
         /// <summary>
-        /// Run an inline-SDT/smartTag splice, then flag every <see cref="IrTextRun"/> it appended to the
-        /// active sink (<see cref="_output"/> outside a field, <see cref="_result"/> inside one's result)
-        /// with <see cref="IrTextRun.FromInlineSdt"/>. The flag is equality-neutral so this preserves the
+        /// Run an inline-SDT/smartTag splice, then mark everything it appended to the active sink
+        /// (<see cref="_output"/> outside a field, <see cref="_result"/> inside one's result) as from one
+        /// <see cref="IrInline.InlineControl"/>. The mark is equality-neutral so this preserves the
         /// content-transparency of content controls while keeping the spliced runs from coalescing
-        /// across the control's boundary. Nested splices compound naturally:
-        /// an inner splice marks its runs, and the outer pass re-marking an already-true flag is a no-op.
+        /// across the control's boundary. Content of nested controls ends with the outermost one's mark.
         /// </summary>
         private void SpliceWithInlineSdtMark(Action splice)
         {
             int outBefore = _output.Count;
             int resBefore = _result.Count;
             splice();
-            MarkInlineSdt(_output, outBefore);
-            MarkInlineSdt(_result, resBefore);
+            var control = new IrInlineControl(++_ctx.InlineControls);
+            MarkInlineSdt(_output, outBefore, control);
+            MarkInlineSdt(_result, resBefore, control);
         }
 
-        private void MarkInlineSdt(List<IrInline> sink, int from)
+        private void MarkInlineSdt(List<IrInline> sink, int from, IrInlineControl control)
         {
             for (int i = from; i < sink.Count; i++)
-                if (sink[i] is IrTextRun tr && !tr.FromInlineSdt)
-                {
-                    var marked = tr with { FromInlineSdt = true };
-                    if (_ctx.RetainSources && !_ctx.ProjectCustomXml) _ctx.SourceContent.Transfer(tr, marked);
-                    sink[i] = marked;
-                }
+            {
+                var marked = sink[i] with { InlineControl = control };
+                // Also without RetainSources: the source of anything but text is always recorded.
+                if (!_ctx.ProjectCustomXml) _ctx.SourceContent.Transfer(sink[i], marked);
+                sink[i] = marked;
+            }
         }
     }
 
@@ -2475,9 +2478,8 @@ internal static class IrReader
                 && result.Count > 0
                 && result[^1] is IrTextRun prev
                 && prev.Format.Equals(run.Format)
-                // Don't coalesce across the inline-SDT boundary: a spliced run must not absorb (or be
-                // absorbed into) an unflagged neighbor.
-                && prev.FromInlineSdt == run.FromInlineSdt)
+                // Don't coalesce across an inline control's boundary.
+                && prev.InlineControl.Number == run.InlineControl.Number)
             {
                 var merged = prev with { Text = prev.Text + run.Text };
                 if (ctx.RetainSources && !ctx.ProjectCustomXml) ctx.SourceContent.Merge(prev, run, merged);

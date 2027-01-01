@@ -7649,7 +7649,7 @@ internal static partial class IrMarkupRenderer
             return;
         }
 
-        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag ||
+        if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.fldSimple ||
             IsDeletionInsideInsertion(child, kind, state))
         {
             var replacement = WrapFieldAware(child, kind, state).Cast<object>().ToArray();
@@ -7812,8 +7812,8 @@ internal static partial class IrMarkupRenderer
     /// </summary>
     private static IEnumerable<XElement> WrapContainerChild(XElement child, RevKind kind, RenderState state)
     {
-        // Fields need expansion and custom XML needs envelope marks, also inside another container.
-        if (child.Name == W.fldSimple || child.Name == W.customXml || IsDeletionInsideInsertion(child, kind, state))
+        // Fields need expansion and custom XML and content controls need envelope marks, also inside another container.
+        if (child.Name == W.fldSimple || NeedsEnvelopeMarks(child) || IsDeletionInsideInsertion(child, kind, state))
             return WrapFieldAware(child, kind, state);
         if (child.Name == W.r || child.Name == W.hyperlink || child.Name == W.smartTag || child.Name == W.sdt ||
             child.Name == W.bookmarkStart || child.Name == W.bookmarkEnd)
@@ -9586,13 +9586,14 @@ internal static partial class IrMarkupRenderer
 
     /// <summary>Wrap a run-level element in a revision (<see cref="WrapRunLevel"/>), first expanding a
     /// <c>w:fldSimple</c> via <see cref="ExpandFieldForRevision"/> so a field is fully deletable/insertable.
-    /// Inline custom XML uses the existing cross-boundary envelope marks so its shell resolves with its runs.
+    /// Inline custom XML and content controls use the existing cross-boundary envelope marks so their shells resolve
+    /// with their runs.
     /// Yields one or more wrapped run-level elements.</summary>
     private static IEnumerable<XElement> WrapFieldAware(XElement runLevel, RevKind kind, RenderState state)
     {
         foreach (var part in ExpandFieldForRevision(runLevel))
         {
-            if (part.Name == W.customXml)
+            if (NeedsEnvelopeMarks(part))
             {
                 var wrapper = new XElement(part);
                 if (!IsDeleteGrade(kind))
@@ -9606,6 +9607,17 @@ internal static partial class IrMarkupRenderer
                 yield return WrapRunLevel(part, kind, state);
         }
     }
+
+    /// <summary>Whether an inserted or deleted inline wrapper must itself be marked, so that it goes with its runs. A content
+    /// control that holds no diff token is not: an edit beside one that both documents have brings it along, and marked, it
+    /// would be lost from one view.</summary>
+    private static bool NeedsEnvelopeMarks(XElement inline) => inline.Name == W.customXml ||
+        inline.Name == W.sdt && inline.Elements(W.sdtContent).Descendants(W.r).Elements()
+            .Any(e => !TokenlessRunChildren.Contains(e.Name) && !(e.Name == W.t && e.Value.Length == 0));
+
+    /// <summary>What a run can hold that gives no diff token.</summary>
+    private static readonly HashSet<XName> TokenlessRunChildren = new()
+        { W.rPr, W.lastRenderedPageBreak, W.commentReference, W.fldChar, W.instrText, W.delInstrText };
 
     // ----------------------------------------------------------------- rPrChange (format change)
 
