@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A comparison marks only the characters that differ when matched words are spelled differently (#2033). By default a no-break space matches an ordinary space, so one such space that changed left its paragraph matched, but the redline then deleted and inserted all the matched text around it, often the whole paragraph. Now it deletes and inserts the space. With `CaseInsensitive`, the same goes for words whose case changed.
+  - A paragraph is still replaced whole when the space is inside an inline content control, or when a field's instruction changed too.
+- Rejecting a comparison leaves a comment, and a bookmark in a header or footer, on the text the original has it on when the word or space beside its start or end was replaced, unless it starts or ends inside a word or moved as well. It took in the replaced text, or a bookmark lost its end.
+
 ## [17.4.0] - 2026-12-29
 
 ### Added
