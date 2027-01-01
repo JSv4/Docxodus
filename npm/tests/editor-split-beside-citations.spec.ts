@@ -245,12 +245,99 @@ test.describe('replacing a selection that starts beside a note citation', () => 
   });
 
   test('Enter within a paragraph, after a citation, keeps the citation in it', async ({ page }) => {
-    // (Enter over a selection within one paragraph splits at its start and keeps the selected text, citation or not.)
     await open(page, citing, ' rest', 0);
     await selectTo(page, 0, ' rest', 5);
     await enter(page);
-    expect(await saved(page)).toEqual({ paragraphs: ['Keep[1]', ' rest', 'Second para', 'After'], failures: 0 });
+    expect(await saved(page)).toEqual({ paragraphs: ['Keep[1]', '', 'Second para', 'After'], failures: 0 });
   });
+
+  // Enter over text selected within one paragraph deletes it and splits the paragraph there, as in Word; it kept the text,
+  // at the start of the new paragraph (issue #2004). Each row: the body, the text selected, what is saved once `z` is
+  // typed after Enter, and how the document is opened. A `*` in the body is a field's result.
+  const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const code = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+  const fieldOf = (codes: string, result: string) => char('begin') + codes + char('separate') + run(result) + char('end');
+  const field = fieldOf(code(' DATE '), '*');
+  // A field whose code holds another field: the editor deletes or keeps it whole.
+  const unit = fieldOf(code(' IF ') + fieldOf(code(' MERGEFIELD Flag '), '1') + code(' = 1 "Yes" "No" '), 'Yes');
+  const flag = p(run('Hoist the pennant at dawn.'));
+  const bordered = '<w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr></w:pPr>';
+  const row = (content: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${content}</w:tc></w:tr></w:tbl>`;
+  for (const [name, body, [from, to], expected, options = {}] of [
+    ['a word', flag, ['pennant', 'pennant'], ['Hoist the ', 'z at dawn.']],
+    ['a word, in page view', flag, ['pennant', 'pennant'], ['Hoist the ', 'z at dawn.'], { paginated: true }],
+    ['the paragraph\'s start', flag, ['Hoist', 'the '], ['', 'zpennant at dawn.']],
+    ['the paragraph\'s end', flag, [' at', 'dawn.'], ['Hoist the pennant', 'z']],
+    ['the whole paragraph', flag, ['Hoist', 'dawn.'], ['', 'z']],
+    ['text across runs and a field', p(run('Hoist the ') + field + run(' pennant at dawn.')), ['the ', 'pennant'], ['Hoist ', 'z at dawn.']],
+    ['a word before a citation', p(run('Hoist the pennant') + citation() + run(' at dawn.')), ['pennant', 'pennant'], ['Hoist the ', 'z[1] at dawn.']],
+    // The session keeps a citation deleted with the text around it, as after Delete.
+    ['text holding a citation', p(run('Hoist the pennant') + citation() + run(' at dawn.')), ['pennant', ' at'], ['Hoist the [1]', 'z dawn.']],
+    ['a word in a bordered paragraph', p(bordered + run('Hoist the pennant at dawn.')), ['pennant', 'pennant'], ['Hoist the ', 'z at dawn.']],
+    ['a word in a table cell', row(flag), ['pennant', 'pennant'], ['Hoist the ', 'z at dawn.']],
+    // The deleted word stays where it was typed, at the end of the first paragraph, and what follows it starts the new one.
+    ['a word, tracked', flag, ['pennant', 'pennant'], ['Hoist the -[pennant]', '+[z] at dawn.'], { tracked: true }],
+    // The text selected is what is deleted, where the same text stands beside it.
+    ['the first of two equal words, tracked', p(run('Hoist the red red pennant.')), ['red', 'the red '], ['Hoist the -[red ]', '+[z]red pennant.'], { tracked: true }],
+    ['the first of two equal words before a field edited as one unit, tracked', p(run('Hoist the red red pennant ') + unit + run('.')),
+      ['red', 'the red '], ['Hoist the -[red ]', '+[z]red pennant 1Yes.'], { tracked: true }],
+    ['the first of two equal words after a field edited as one unit, tracked', p(run('Hoist ') + unit + run(' the red red pennant.')),
+      ['red', 'the red '], ['Hoist 1Yes the -[red ]', '+[z]red pennant.'], { tracked: true }],
+    ['a word and the space before it, tracked', flag, [' pennant', 'pennant'], ['Hoist the-[ pennant]', '+[z] at dawn.'], { tracked: true }],
+    ['the whole paragraph, tracked', flag, ['Hoist', 'dawn.'], ['-[Hoist the pennant at dawn.]', '+[z]'], { tracked: true }],
+    // The citation starts the new paragraph. The deleted word shares its offset, so it goes with it, and the text typed there
+    // goes past both (#1940).
+    ['a word before a citation, tracked', p(run('Hoist the pennant') + citation() + run(' at dawn.')), ['pennant', 'pennant'],
+      ['Hoist the ', '-[pennant][1]+[z] at dawn.'], { tracked: true }],
+  ] as [string, string, [string, string], string[], { tracked?: boolean; paginated?: boolean }?][]) {
+    test(`Enter over ${name}, then one undo`, async ({ page }) => {
+      await open(page, body, from, 0, options);
+      const before = await saved(page);
+      await caret(page, 0, from, 0);
+      await selectTo(page, 0, to, to.length);
+      await enter(page);
+      await page.keyboard.press('Control+z');
+      expect(await saved(page)).toEqual(before);
+
+      await caret(page, 0, from, 0);
+      await selectTo(page, 0, to, to.length);
+      await enter(page);
+      await page.keyboard.type('z');
+      expect(await saved(page)).toEqual({ paragraphs: [...expected, 'After'], failures: 0 });
+    });
+  }
+
+  for (const tracked of [false, true]) {
+    const suffix = tracked ? ', tracked' : '';
+    test(`Enter over a word picked by a double click leaves the spaces beside it, and undo the words typed before it${suffix}`, async ({ page }) => {
+      await open(page, flag, '', 0, { tracked });
+      await page.keyboard.type(' Salute.');
+      const word = await page.evaluate(() => {
+        const text = document.createTreeWalker((window as any).blocks()[0], NodeFilter.SHOW_TEXT).nextNode()!;
+        const range = document.createRange();
+        range.setStart(text, text.textContent!.indexOf('pennant'));
+        range.setEnd(text, range.startOffset + 'pennant'.length);
+        const { x, y, width, height } = range.getBoundingClientRect();
+        return { x: x + width / 2, y: y + height / 2 };
+      });
+      const typed = tracked ? '+[ Salute.]' : ' Salute.';
+      await page.mouse.dblclick(word.x, word.y);
+      await enter(page);
+      expect(await saved(page)).toEqual({ paragraphs: [tracked ? 'Hoist the -[pennant]' : 'Hoist the ', ` at dawn.${typed}`, 'After'], failures: 0 });
+      await caret(page, 1, '', 0);
+      await page.keyboard.press('Control+z');
+      expect(await saved(page)).toEqual({ paragraphs: [`Hoist the pennant at dawn.${typed}`, 'After'], failures: 0 });
+    });
+
+    test(`Enter over a word in a content control, which the session does not split, keeps the word${suffix}`, async ({ page }) => {
+      const control = `<w:sdt><w:sdtPr><w:tag w:val="flag"/></w:sdtPr><w:sdtContent>${run('red pennant now')}</w:sdtContent></w:sdt>`;
+      await open(page, p(run('Hoist the ') + control + run(' at dawn.')), 'pennant', 0, { tracked });
+      await selectTo(page, 0, 'pennant', 'pennant'.length);
+      await enter(page);
+      expect(await page.evaluate(() => window.getSelection()!.toString())).toBe('pennant');
+      expect(await saved(page)).toEqual({ paragraphs: ['Hoist the red pennant now at dawn.', 'After'], failures: 1 });
+    });
+  }
 });
 
 test.describe('typing into a paragraph whose only content is a note citation', () => {

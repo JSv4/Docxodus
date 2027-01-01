@@ -1672,6 +1672,21 @@ function takeSelectionHoldingFields(block: HTMLElement): TakenSelection | null {
   return { taken, at: range, cut };
 }
 
+/** Delete what is selected within `block`, as the Delete key does, and leave the caret there, for a command that deletes
+ *  by script. The browser's own deletion then fires no `beforeinput`, so what the editor does on one is done here: where
+ *  the deletion starts is noted (see `restoreCaretHolder`), and a field goes with its whole box. The browser would also take a
+ *  space beside a word selected by a double click; selecting the same text again by script stops that. */
+function deleteSelectionIn(block: HTMLElement, selected: Range, inputType: string): void {
+  deletionStarts.set(block, contentOffsetOf(block, selected.startContainer, selected.startOffset));
+  if (takeSelectionHoldingFields(block)) {
+    block.dispatchEvent(new InputEvent("input", { inputType, bubbles: true, composed: true }));
+    return;
+  }
+  const { startContainer, startOffset, endContainer, endOffset } = selected;
+  block.ownerDocument.defaultView?.getSelection()?.setBaseAndExtent(startContainer, startOffset, endContainer, endOffset);
+  block.ownerDocument.execCommand("delete");
+}
+
 /** A selection `takeSelectionHoldingFields` took: its content, where it was, and the elements taking it cut in two where
  *  it started and where it ended, outermost first, each keeping its part outside the selection: their copies, holding
  *  the rest, go along the content's first and last edges. */
@@ -2206,13 +2221,14 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
  * The edit that turned `old`, the committed text of `el`, into `next`, as [start, length, text] spans of `old` in
  * ascending order (issue #1886). Each field atom the edit left (`alive`, recorded field to its element now) divides both
  * texts, and each part between atoms that changed is one span, from its first changed character to its last, covering
- * whole every atom the edit took out of it. Diffed as one span, edits on both sides of an atom would cover it and
+ * whole every atom the edit took out of it, and starting no later than `deletedFrom`, where known. Diffed as one span,
+ * edits on both sides of an atom would cover it and
  * rewrite the field as plain text, its hidden code with it, and literal text alike an atom's counted text could be
  * matched with the atom instead of itself. Null when no atom is left, or the atoms left are not where their recorded
  * order and text put them in `next`.
  */
 function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLElement, number, number][],
-  alive: Map<HTMLElement, HTMLElement>, lead = 0): [number, number, string][] | null {
+  alive: Map<HTMLElement, HTMLElement>, lead = 0, deletedFrom = Infinity): [number, number, string][] | null {
   const kept = committed.filter(([field]) => alive.has(field)).sort((a, b) => a[1] - b[1]);
   if (!kept.length) return null;
   const spans: [number, number, string][] = [];
@@ -2223,7 +2239,7 @@ function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLE
     if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
     const was = old.slice(from, at), is = next.slice(to, now);
     const gone = committed.filter(([field, start, length]) => !alive.has(field) && start >= from && start + length <= at);
-    const first = Math.min(was.length, ...gone.map(([, start]) => start - from));
+    const first = Math.min(was.length, deletedFrom - from, ...gone.map(([, start]) => start - from));
     const last = Math.max(0, ...gone.map(([, start, length]) => start + length - from));
     let p = 0;
     while (p < Math.min(was.length, is.length) && p < first && was[p] === is[p]) p++;
@@ -3104,6 +3120,9 @@ export class DocxEditor {
   private activeBlock: HTMLElement | null = null;
   /** Failures a multi-span commit holds until its batch is rolled back (see `commitTextChange`). */
   private heldFailures: EditResultLite["error"][] | null = null;
+  /** Where the text Enter deletes started in its paragraph, while that deletion is committed. The edit is otherwise told from
+   *  the text alone, which cannot say which of two equal words beside each other went. */
+  private deletedFrom = Infinity;
   private closed = false;
   /**
    * Re-entrancy guard for node replacement. Replacing a contenteditable block that still holds
@@ -5295,14 +5314,15 @@ export class DocxEditor {
     }
   }
 
-  /** Enter: split the block at the caret into two paragraphs. */
+  /** Enter: split the block at the caret into two paragraphs. Text selected within the block is deleted first, as in Word
+   *  (issue #2004), and one undo brings back both. */
   private splitAtCaret(el: HTMLElement): void {
     if (this.refusesText(el)) return;
     const rawOffset = caretOffsetIn(el);
     // Content at the split that holds no caret stays on the side of the caret it was on: after it, at the end of this
     // paragraph (issue #1958); before it, it goes into the new one, and the caret goes back to its side there (issues
     // #1926, #1940).
-    const side = splitSideAt(el);
+    let side = splitSideAt(el);
     const placeCaret = (block: HTMLElement) => {
       if (side !== "before") return placeCaretAtOffset(block, 0);
       placeCaretAtStart(block);
@@ -5322,9 +5342,21 @@ export class DocxEditor {
     // The session commits trimmed text, so map the DOM caret offset into the trimmed run-text
     // offset (else an overshoot — e.g. a placeholder leading space — is rejected and Enter is lost), measured after the
     // sync.
-    const offset = trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset);
-    const res = this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(this.handle, fullId, offset, side ?? ""));
-    if (!res.success) return;
+    const split = (id: string) => this.parseEdit(this.exports.DocxSessionBridge.SplitParagraph(
+      this.handle, id, trimmedSplitOffset(el, caretOffsetIn(el) ?? rawOffset), side ?? ""));
+    const range = window.getSelection()!.getRangeAt(0);
+    let res: EditResultLite | null;
+    if (range.collapsed || !el.contains(range.endContainer)) res = split(fullId);
+    else {
+      // What holds no caret just after the selection goes into the new paragraph with the text it starts. With nothing
+      // there, text that stays as a tracked deletion is usually kept at the end of this one.
+      const end = range.cloneRange();
+      end.collapse(false);
+      const { here, before } = islandsAt(el, end);
+      side ??= here.length > before ? "before" : "after";
+      res = this.splitOverSelection(el, fullId, range.cloneRange(), split);
+    }
+    if (!res?.success) return;
     const first = res.modified?.[0];
     const second = res.created?.[0];
     if (!first || !second) return;
@@ -5364,6 +5396,41 @@ export class DocxEditor {
     if (inBand) this.region!.afterStoryEdit(secondEl);
     placeCaret(secondEl);
     this.options.onEdit?.({ anchorId: second.id, unid: second.unid });
+  }
+
+  /** Delete `selected` from `el` (block `fullId`) and `split` it there, in one undo step. When the session refuses, as inside
+   *  a content control, both are taken back and the paragraph is shown again with the selection, then the host hears why.
+   *  A bridge without transactions takes nothing back, and needs an undo for each. */
+  private splitOverSelection(el: HTMLElement, fullId: string, selected: Range, split: (id: string) => EditResultLite): EditResultLite | null {
+    const bridge = this.exports.DocxSessionBridge;
+    const start = contentOffsetOf(el, selected.startContainer, selected.startOffset);
+    const length = contentOffsetOf(el, selected.endContainer, selected.endOffset) - start;
+    const outer = this.heldFailures;
+    const refused: EditResultLite["error"][] = [];
+    this.heldFailures = refused;
+    const tx = undoesSteps(bridge) ? bridge.BeginTransaction!(this.handle) : undefined;
+    let res: EditResultLite | null = null;
+    try {
+      deleteSelectionIn(el, selected, "deleteContentForward");
+      stepOverCodeMarkers(el, true); // as onKeydown does for a caret
+      this.deletedFrom = start;
+      const id = this.syncBlock(el, fullId, []);
+      if (id) res = split(id);
+      return res;
+    } finally {
+      this.heldFailures = outer;
+      this.deletedFrom = Infinity;
+      if (tx !== undefined) {
+        if (res?.success) bridge.CommitTransaction!(tx);
+        else {
+          bridge.RollbackTransaction!(tx);
+          // (a refused deletion has already put another element in its place)
+          this.showAgain(el.isConnected ? el : this.activeBlock ?? el, undefined, true, start, false);
+          if (this.activeBlock) selectRange(this.activeBlock, start, length);
+        }
+      }
+      for (const error of refused) this.reportEditFailure(error);
+    }
   }
 
   /** Backspace at block start: merge this block into the previous one. */
@@ -5801,9 +5868,11 @@ export class DocxEditor {
     // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
     // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
     // character of its counted text is matched with the same character beside it or typed in its place.
-    let spans = editSpans(el, old, next, fields, alive, lead);
+    const deletedFrom = this.deletedFrom - was.leading;
+    let spans = editSpans(el, old, next, fields, alive, lead, deletedFrom);
     if (!spans) {
-      const first = Math.min(...gone.map(([, at]) => at)), last = Math.max(0, ...gone.map(([, at, n]) => at + n));
+      const first = Math.min(deletedFrom, ...gone.map(([, at]) => at));
+      const last = Math.max(0, ...gone.map(([, at, n]) => at + n));
       const minLen = Math.min(old.length, next.length);
       let p = 0;
       while (p < minLen && p < first && old[p] === next[p]) p++;
@@ -6873,12 +6942,9 @@ export class DocxEditor {
     ev.clipboardData.setData("text/html", html);
     ev.clipboardData.setData("text/plain", text);
     const spanning = this.crossBlockSelection();
-    // The deletion fires no `beforeinput`, so where it starts is noted here (see `restoreCaretHolder`).
-    if (blocks.length === 1) deletionStarts.set(blocks[0], contentOffsetOf(blocks[0], range.startContainer, range.startOffset));
     if (spanning && this.crossBlockEditable(spanning)) this.replaceCrossBlockSelection("");
-    else if (blocks.length === 1 && takeSelectionHoldingFields(blocks[0])) {
-      blocks[0].dispatchEvent(new InputEvent("input", { inputType: "deleteByCut", bubbles: true, composed: true }));
-    } else blocks[0].ownerDocument.execCommand("delete");
+    else if (blocks.length === 1) deleteSelectionIn(blocks[0], range, "deleteByCut");
+    else blocks[0].ownerDocument.execCommand("delete");
   };
 
   /** Paste over a selection spanning blocks: the selection goes, and the clipboard's text takes

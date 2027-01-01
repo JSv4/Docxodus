@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - Where matched text is spelled differently, a comparison marks only the words or spaces that differ (#2033). By default a no-break space matches an ordinary space, so one such space that changed left its paragraph matched, but the redline then deleted and inserted all the matched text around it, often the whole paragraph. Now it deletes and inserts the space. With `CaseInsensitive`, the same goes for words whose case changed.
   - A paragraph is still replaced whole when the space is inside an inline content control, or when a field's instruction changed too. In a moved paragraph that was also edited, a link that holds the space is replaced whole.
 - Rejecting a comparison leaves a comment, and a bookmark in a header or footer, on the text the original has it on when the word or space beside its start or end was replaced, unless it starts or ends inside a word, or where a paragraph was split or two were merged, or moved as well. It took in the replaced text, or a bookmark lost its end.
+- Enter over text selected within one paragraph deletes the text, then splits the paragraph there, as in Word (#2004). The editor kept the text and started the new paragraph with it. One undo brings back the text and the paragraph. Where the session cannot split, as inside a content control, the text stays.
 
 ## [17.4.0] - 2026-12-29
 
