@@ -2221,13 +2221,14 @@ function survivingFields(el: HTMLElement, committed: [HTMLElement, number, numbe
  * The edit that turned `old`, the committed text of `el`, into `next`, as [start, length, text] spans of `old` in
  * ascending order (issue #1886). Each field atom the edit left (`alive`, recorded field to its element now) divides both
  * texts, and each part between atoms that changed is one span, from its first changed character to its last, covering
- * whole every atom the edit took out of it. Diffed as one span, edits on both sides of an atom would cover it and
+ * whole every atom the edit took out of it, and starting no later than `deletedFrom`,
+ * where known. Diffed as one span, edits on both sides of an atom would cover it and
  * rewrite the field as plain text, its hidden code with it, and literal text alike an atom's counted text could be
  * matched with the atom instead of itself. Null when no atom is left, or the atoms left are not where their recorded
  * order and text put them in `next`.
  */
 function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLElement, number, number][],
-  alive: Map<HTMLElement, HTMLElement>, lead = 0): [number, number, string][] | null {
+  alive: Map<HTMLElement, HTMLElement>, lead = 0, deletedFrom = Infinity): [number, number, string][] | null {
   const kept = committed.filter(([field]) => alive.has(field)).sort((a, b) => a[1] - b[1]);
   if (!kept.length) return null;
   const spans: [number, number, string][] = [];
@@ -2238,7 +2239,7 @@ function editSpans(el: HTMLElement, old: string, next: string, committed: [HTMLE
     if (at < from || now < to || old.slice(at, at + n) !== next.slice(now, now + n)) return null;
     const was = old.slice(from, at), is = next.slice(to, now);
     const gone = committed.filter(([field, start, length]) => !alive.has(field) && start >= from && start + length <= at);
-    const first = Math.min(was.length, ...gone.map(([, start]) => start - from));
+    const first = Math.min(was.length, deletedFrom - from, ...gone.map(([, start]) => start - from));
     const last = Math.max(0, ...gone.map(([, start, length]) => start + length - from));
     let p = 0;
     while (p < Math.min(was.length, is.length) && p < first && was[p] === is[p]) p++;
@@ -5867,9 +5868,10 @@ export class DocxEditor {
     // atoms the edit left, so no span reaches into an atom still there (issue #1886); or, with no atom left, or atoms not
     // in their recorded order, one span. An atom the edit took out goes whole: the diff is bounded to cover it, so no
     // character of its counted text is matched with the same character beside it or typed in its place.
-    let spans = editSpans(el, old, next, fields, alive, lead);
+    const deletedFrom = this.deletedFrom - was.leading;
+    let spans = editSpans(el, old, next, fields, alive, lead, deletedFrom);
     if (!spans) {
-      const first = Math.min(this.deletedFrom - was.leading, ...gone.map(([, at]) => at));
+      const first = Math.min(deletedFrom, ...gone.map(([, at]) => at));
       const last = Math.max(0, ...gone.map(([, at, n]) => at + n));
       const minLen = Math.min(old.length, next.length);
       let p = 0;

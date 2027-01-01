@@ -305,8 +305,8 @@ const budgetsKiB = {
   // Placing floating tables by the margins of the page they stand on, and keeping wrapped text in place while text before
   // it is typed, adds 180/162/126/147 gzip bytes to embed/IIFE/editor/pagination, now 195099/195145/173461/68624.
   // Raise the four gates to the next 0.1 KiB with at least 0.05 KiB to spare.
-  // Enter over text selected within a paragraph deletes it first: 352/383/338 gzip bytes in embed/IIFE/editor, now
-  // 195451/195528/173799. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
+  // Enter over text selected within a paragraph deletes it first: 377/411/361 gzip bytes in embed/IIFE/editor, now
+  // 195476/195556/173822. Raise the three gates to the next 0.1 KiB with at least 0.05 KiB to spare.
   'embed.bundle.js': 191,
   // Floating-picture height measurement brings this bundle just above 138 KiB.
   // The same whole-box continuation moves IIFE from 138.989 to 139.234 KiB.
@@ -362,7 +362,7 @@ const budgetsKiB = {
   // Text around floating objects (above).
   // Floating tables on facing pages (above).
   // Enter over a selection (above).
-  'embed.iife.js': 191,
+  'embed.iife.js': 191.1,
   // Oversized merged-grid recovery adds 0.39 KiB (117.832 -> 118.220 on current main).
   // #1776 (above): 0.1 KiB.
   // #1789 (above).

@@ -256,6 +256,9 @@ test.describe('replacing a selection that starts beside a note citation', () => 
   // typed after Enter, and how the document is opened. A `*` in the body is a field's result.
   const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> DATE </w:instrText></w:r>'
     + `<w:r><w:fldChar w:fldCharType="separate"/></w:r>${run('*')}<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+  // A field whose code holds another field: the editor deletes or keeps it whole.
+  const unit = field.replace(' DATE </w:instrText></w:r>', ' IF </w:instrText></w:r>' + field.replace(' DATE ', ' MERGEFIELD Flag ').replace('*', '1')
+    + '<w:r><w:instrText xml:space="preserve"> = 1 "Yes" "No" </w:instrText></w:r>').replace('>*<', '>Yes<');
   const flag = p(run('Hoist the pennant at dawn.'));
   const bordered = '<w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr></w:pPr>';
   const row = (content: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${content}</w:tc></w:tr></w:tbl>`;
@@ -275,6 +278,10 @@ test.describe('replacing a selection that starts beside a note citation', () => 
     ['a word, tracked', flag, ['pennant', 'pennant'], ['Hoist the -[pennant]', '+[z] at dawn.'], { tracked: true }],
     // The text selected is what is deleted, where the same text stands beside it.
     ['the first of two equal words, tracked', p(run('Hoist the red red pennant.')), ['red', 'the red '], ['Hoist the -[red ]', '+[z]red pennant.'], { tracked: true }],
+    ['the first of two equal words before a field edited as one unit, tracked', p(run('Hoist the red red pennant ') + unit + run('.')),
+      ['red', 'the red '], ['Hoist the -[red ]', '+[z]red pennant 1Yes.'], { tracked: true }],
+    ['the first of two equal words after a field edited as one unit, tracked', p(run('Hoist ') + unit + run(' the red red pennant.')),
+      ['red', 'the red '], ['Hoist 1Yes the -[red ]', '+[z]red pennant.'], { tracked: true }],
     ['a word and the space before it, tracked', flag, [' pennant', 'pennant'], ['Hoist the-[ pennant]', '+[z] at dawn.'], { tracked: true }],
     ['the whole paragraph, tracked', flag, ['Hoist', 'dawn.'], ['-[Hoist the pennant at dawn.]', '+[z]'], { tracked: true }],
     // The citation starts the new paragraph. The deleted word shares its offset, so it goes with it, and the text typed there
