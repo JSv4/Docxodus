@@ -237,6 +237,25 @@ public class DocxDiffInlineControlEdgeTests
         }
     }
 
+    /// <summary>Where a paragraph moved away, a control marked deleted goes too. An unmarked control that only holds such a one
+    /// stays, without it.</summary>
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public void Accept_AMovedParagraphWithADeletedEmptyControl_DropsOnlyTheMarkedControl(bool inUnmarkedControl, int left)
+    {
+        const string By = "w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"";
+        var deleted = $"<w:customXmlDelRangeStart w:id=\"5\" {By}/><w:sdt><w:sdtPr><w:tag w:val=\"Gone\"/></w:sdtPr><w:sdtContent>" +
+            $"<w:customXmlDelRangeEnd w:id=\"5\"/><w:customXmlDelRangeStart w:id=\"6\" {By}/></w:sdtContent></w:sdt><w:customXmlDelRangeEnd w:id=\"6\"/>";
+        var moved = IrTestDocuments.FromBodyXml(
+            $"<w:moveFromRangeStart w:id=\"1\" {By} w:name=\"m\"/><w:p><w:pPr><w:rPr><w:moveFrom w:id=\"2\" {By}/></w:rPr></w:pPr>" +
+            $"<w:moveFrom w:id=\"3\" {By}>{Run("Pay rent.")}</w:moveFrom>{(inUnmarkedControl ? Control("").Replace("<w:sdtContent>", "<w:sdtContent>" + deleted) : deleted)}</w:p>" +
+            $"<w:moveFromRangeEnd w:id=\"1\"/>{Tail}" +
+            $"<w:moveToRangeStart w:id=\"7\" {By} w:name=\"m\"/><w:p><w:pPr><w:rPr><w:moveTo w:id=\"8\" {By}/></w:rPr></w:pPr>" +
+            $"<w:moveTo w:id=\"9\" {By}>{Run("Pay rent.")}</w:moveTo></w:p><w:moveToRangeEnd w:id=\"7\"/>");
+        Assert.Equal(left, RevisionProcessor.AcceptRevisions(moved).MainDocumentPart.Descendants(W.sdt).Count());
+    }
+
     /// <summary>A paragraph that moved takes its empty control with it, whether or not its text changed too.</summary>
     [Theory]
     [InlineData("rent")]

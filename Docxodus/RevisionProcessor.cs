@@ -1815,8 +1815,9 @@ namespace Docxodus
             bool IsLiveContent(XElement element) =>
                 element.Name == W.r || element.Name == M.r || element.Name == W.altChunk ||
                 ((element.Name == W.sdt || element.Name == W.fldSimple || element.Name == W.customXml)
-                    && !element.Descendants().Any(child => child.Name == W.moveFrom || child.Name == W.del ||
-                        child.Name == W.customXmlDelRangeEnd)) ||   // a control marked deleted, which may hold no run
+                    && !element.Descendants().Any(child => child.Name == W.moveFrom || child.Name == W.del)
+                    // A control marked deleted itself, which may hold no run, has the first of its two ranges end here.
+                    && element.Element(W.sdtContent)?.Elements().FirstOrDefault()?.Name != W.customXmlDelRangeEnd) ||
                 element.Name == W.bookmarkStart || element.Name == W.bookmarkEnd ||
                 element.Name == W.permStart || element.Name == W.permEnd ||
                 ((element.Name == W.commentRangeStart || element.Name == W.commentRangeEnd)
