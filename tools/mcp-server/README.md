@@ -3,9 +3,10 @@
 <!-- The MCP registry verifies ownership of a NuGet server by finding the next line in its package README. -->
 <!-- mcp-name: io.github.JSv4/docxodus -->
 
-A Model Context Protocol (MCP) server that lets AI agents open, read, and edit `.docx`
-files through Docxodus's `DocxSession` editing engine. Runs entirely locally over stdio —
-no network calls, no telemetry, nothing leaves the machine it runs on.
+A Model Context Protocol (MCP) server that lets AI agents open, read, edit, compare and redline
+Word `.docx` files, and record each edit as a native tracked change. It is built on
+[Docxodus](https://github.com/JSv4/Docxodus), the open-source Word engine, and runs entirely
+locally over stdio: no network calls, no telemetry, nothing leaves the machine it runs on.
 
 See `docs/architecture/docx_agent_server.md` for the full tool contract (every tool's
 arguments and result shape), the mapping of each action onto the underlying Docxodus API,

@@ -1,7 +1,7 @@
 # Docxodus
 
-**View, edit, and diff Word `.docx` files from JavaScript or TypeScript.** No server, no upload, no
-conversion round-trip — a real OOXML engine compiled to WebAssembly, wrapped in TypeScript.
+**The open-source Word engine for JavaScript and TypeScript.** Create, view, edit and diff Word
+`.docx` files with native tracked changes: no server, no upload, no conversion round-trip.
 
 It is an ordinary JavaScript package: ES modules you `import`, functions that take a `File` or
 `Uint8Array` and return promises, and type definitions in the box. It runs in the browser and in

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Every page and package introduces Docxodus the same way: the open-source Word engine for AI agents and the apps around them. The README opens with an agent's edit to a contract and what it changed in the file, and a test runs that example. The NuGet description no longer calls it a fork of OpenXmlPowerTools; the README still gives that credit. `llms.txt` lists how to start a blank document, and says that `WmlComparer`, `DocumentAssembler` and spreadsheet support, which older package pages still describe, were removed.
+
 ## [17.4.1] - 2027-01-01
 
 ### Fixed

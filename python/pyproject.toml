@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "docx-scalpel"
 version = "0.17.1"
-description = "Edit, compare and redline Word .docx files from Python: anchor-addressed DOCX editing for LLM agents, tracked changes, DOCX to HTML and markdown — a thin client over Docxodus."
+description = "Edit, compare and redline Word .docx files from Python, with native tracked changes and markdown an AI agent can edit by id. The Python client for Docxodus, the open-source Word engine."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
