@@ -50,8 +50,8 @@ JavaScript and the command line, and [For AI agents](#for-ai-agents) has the MCP
 | **Docxodus** | The model reads markdown with an id on every block and edits by id. The rest of the document is left alone, and a reviewer accepts or rejects each change in Word. |
 
 The same engine compares two documents into a redline, merges several reviewers' copies into one,
-renders to HTML and PDF, starts new documents from .NET or JavaScript, and runs a Word-style editor
-in the browser. It comes as a **.NET library**, a **JavaScript/TypeScript package**, a **Python
+renders to HTML and PDF, builds new documents from markdown or typed content, and runs a Word-style
+editor in the browser. It comes as a **.NET library**, a **JavaScript/TypeScript package**, a **Python
 client**, an **MCP server** and three **CLI tools**, so a document behaves the same everywhere.
 
 **From JavaScript it is an ordinary package.** Plain ES modules with TypeScript types bundled:
@@ -80,7 +80,7 @@ footnotes are exactly what they were.
 
 | The agent needs to… | Use |
 |---|---|
-| Call tools over the Model Context Protocol | [`Docxodus.McpServer`](tools/mcp-server/README.md) — 23 tools over stdio: open, search, edit, format, comment, compare, track changes, save |
+| Call tools over the Model Context Protocol | [`Docxodus.McpServer`](tools/mcp-server/README.md) — 23 tools over stdio: create, open, search, edit, format, comment, compare, track changes, save |
 | Script edits from Python | [`docx-scalpel`](python/README.md) — `pip install docx-scalpel`, no .NET install |
 | Call it from JavaScript or TypeScript, in a browser or Node, with no server | [`docxodus`](docs/npm-package.md) — `npm install docxodus`, import `docxodus/core`; ES modules with types included |
 | Shell out | `redline old.docx new.docx out.docx`, `docx2html document.docx` |
@@ -214,6 +214,29 @@ document. That gives an agent something a raw text dump can't: a way to *point*.
 
 ---
 
+## Create — a document from nothing
+
+Describe a document as markdown, as typed blocks, or as a mix, and get a finished `.docx`: native styles,
+numbering, tables, footnotes, cross-references, sections, headers and footers.
+
+```ts
+import { initialize, createDocx } from 'docxodus/core';
+
+await initialize();
+const docx = createDocx([
+  { type: 'paragraph', text: 'Services Agreement', styleId: 'Title' },
+  '# Fees\n\nFees are due in **30 days** of each invoice.',
+  { type: 'table', headerRows: 1, rows: [['Service', 'Fee'], ['Contract review', '$5,000']] },
+], { author: 'Smith LLP', footer: 'Page {page} of {pages}', headingNumbering: [{ text: '%1.' }] });
+```
+
+The same description works in .NET (`DocxSession.CreateDocxBytes`), Python (`create_docx`) and over MCP
+(`docxodus_open` with `create: true`), and the same blocks can be added to a document that is open. A mistake
+is refused with its place, such as `content[2].rows[1]`, rather than left for Word to find. See
+[`docs/architecture/document_creation.md`](docs/architecture/document_creation.md).
+
+---
+
 ## Edit — programmatically, or in a browser
 
 `DocxSession` is a stateful, anchor-addressed editor over the live document. Every mutation returns a
@@ -341,7 +364,7 @@ TypeScript API and React hooks.
 
 | | |
 |---|---|
-| **New documents** | Start from a blank document with `DocxSession.CreateBlankDocxBytes()` in .NET or `createBlankDocx()` in JavaScript, or from HTML with `HtmlToWmlConverter` in .NET |
+| **New documents** | [Create one](#create--a-document-from-nothing) from markdown or typed content on every surface, start from a blank one, or convert HTML with `HtmlToWmlConverter` in .NET |
 | **DocumentBuilder** | Merge and split DOCX files, with section and style fidelity |
 | **OpenXmlRegex** | Regex search/replace across DOCX |
 | **RevisionProcessor** | Accept and reject tracked revisions, byte-to-byte |
@@ -362,6 +385,7 @@ reading first:
 | [`semantic_diff.md`](docs/architecture/semantic_diff.md) | Stable semantic-change schema, package coverage, canonicalization, and limits |
 | [`docx_agent_server.md`](docs/architecture/docx_agent_server.md) | The MCP server — every tool, its arguments and result shape |
 | [`docx_mutation_api.md`](docs/architecture/docx_mutation_api.md) | `DocxSession` — full surface, anchor lifecycle, error catalog, markdown subset |
+| [`document_creation.md`](docs/architecture/document_creation.md) | Creating documents — content blocks, document options, and the same call on every surface |
 | [`native_content_controls.md`](docs/architecture/native_content_controls.md) | Native Word content-control registry, fills, binding/lock safety, and transports |
 | [`delivery_change_receipt.md`](docs/architecture/delivery_change_receipt.md) | Deterministic delivery receipts, LIFO lineage, exact semantic/package artifacts, privacy, citations, and verification |
 | [`markdown_projection.md`](docs/architecture/markdown_projection.md) | The projection spec and anchor format |

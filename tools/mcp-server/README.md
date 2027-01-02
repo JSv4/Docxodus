@@ -86,6 +86,29 @@ docker build -f tools/mcp-server/Dockerfile -t docxodus-mcp .
 docker run -i --rm --user "$(id -u):$(id -g)" -v "$PWD:/documents" docxodus-mcp
 ```
 
+## Start a new document
+
+An agent needs no seed file. `docxodus_open` with `create: true` starts a document at a path that holds
+none yet, blank or with its content, and `docxodus_save` writes it:
+
+```json
+{
+  "path": "drafts/engagement-letter.docx",
+  "create": true,
+  "content": [
+    { "type": "paragraph", "styleId": "Title", "text": "Engagement Letter" },
+    "We will charge the fees below. They are due in **30 days**.",
+    { "type": "table", "headerRows": 1, "rows": [["Service", "Fee"], ["Review", "$5,000"]] }
+  ],
+  "documentOptions": { "author": "Smith LLP", "footer": "Page {page} of {pages}" }
+}
+```
+
+`docxodus_create` with the action `insert_content` adds more of the same content, at the end of the document
+or beside an `anchorId`. A new document never replaces an existing file, at `path` or anywhere else it is saved,
+nor its own once someone has edited it, unless the call to `docxodus_open` says `overwrite: true`. The blocks and options are listed in
+[Creating documents](../../docs/architecture/document_creation.md).
+
 ## With OpenContracts: precedent in, tracked changes out
 
 Docxodus is the Word layer of the [Open Source Legal](https://opensource.legal) stack. Its MCP
@@ -187,7 +210,7 @@ transports do. The older flat spellings of those fields (`caseSensitive`, `ruleS
 
 | Tool | Kind | Purpose |
 |---|---|---|
-| `docxodus_open` | lifecycle | Open a `.docx` from the configured document scope into an in-memory session and return its `sessionId`. |
+| `docxodus_open` | lifecycle | Open a `.docx` from the configured document scope, or start a new one (`create: true`), in an in-memory session and return its `sessionId`. |
 | `docxodus_save` | lifecycle | Write the session's current bytes back into the scope, optionally to a different location. |
 | `docxodus_close` | lifecycle | Dispose the session and release its undo history and retry journal. |
 | `docxodus_get_content` | read | Read markdown/HTML/text, block or section facts, styles, direct/effective formatting, mutation-ready inline spans, a deterministic package manifest, the opening-to-current semantic change set, or a deliverable-verification report. |
@@ -197,7 +220,7 @@ transports do. The older flat spellings of those fields (`caseSensitive`, `ruleS
 | `docxodus_history` | grouped-intent | Publish/read exact versions, consume ordered timestamped log tails, reconstruct/render history, or append a guarded restore. Opt-in host storage; never overwrites the open session on restore. |
 | `docxodus_edit` | grouped-intent | Insert, replace, and delete text and blocks; split and merge paragraphs; undo and redo. |
 | `docxodus_format` | grouped-intent | Character and paragraph formatting, and list level. |
-| `docxodus_create` | grouped-intent | New paragraphs, headings, tables, horizontal rules, footnotes/endnotes, running headers/footers, and page-number fields; a section's page setup, page numbering and first-page/odd-even switches; and a read-only footnote/endnote listing. |
+| `docxodus_create` | grouped-intent | Any amount of structured content in one call (`insert_content`); new paragraphs, headings, tables, horizontal rules, footnotes/endnotes, running headers/footers, and page-number fields; a section's page setup, page numbering and first-page/odd-even switches; and a read-only footnote/endnote listing. |
 | `docxodus_list` | grouped-intent | Promote, demote, and renumber list membership; restart numbering (Word's *Set Numbering Value…*). |
 | `docxodus_comment` | grouped-intent | Native Word review comments (real `w:comment` markup): add on an anchor/span or tracked revision id, reply in-thread, resolve/reopen, update, remove, list. |
 | `docxodus_annotate` | grouped-intent | Anchor-addressed highlight/label annotations — a custom-XML overlay for external tools, distinct from comments. |
@@ -304,8 +327,6 @@ them):
   applies to `accept_all`/`reject_all` too, which used to be an always-succeeding
   whole-document transform — there is no `force` mode. See "Known gaps" in
   `docs/architecture/docx_agent_server.md` for the list of refusing shapes.
-- **New lists inserted via markdown don't get real numbering** unless promoted afterward
-  with `docxodus_list`'s `apply_format` action (which does write real `w:numPr`).
 - **Generated-id previews are semantic rather than necessarily byte-identical — unless retained.** Preview runs
   the same batch path on a complete isolated package clone and never touches live bytes,
   version, caches, configuration, or undo/redo history. Create/comment/note/image operations

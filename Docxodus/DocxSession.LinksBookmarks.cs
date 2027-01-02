@@ -368,12 +368,51 @@ public sealed partial class DocxSession
                 "choose a boundary before or after that container", anchorId);
 
         if (ResolveBookmarkPair(bookmarkName, hyperlinkTarget: true, anchorId,
-                out var bookmarkStart, out _) is { } pairError)
+                out var bookmarkStart, out var bookmarkEnd) is { } pairError)
             return pairError;
 
         var opts = options ?? new CrossReferenceOptions();
         if (opts.CachedPage is { } cachedPage && XmlText.ValidatePayload(cachedPage, anchorId) is { } textError)
             return EditResult.Fail(textError);
+        // Tracked, the field is the author's insertion, written as Word records one: its
+        // complex-field runs inside a w:ins, which cannot hold a w:fldSimple.
+        bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
+        var content = BuildCrossReferenceField(element, bookmarkName, bookmarkStart, bookmarkEnd, opts, asRuns: tracked);
+
+        _history.RecordPreOp(TakeSnapshot());
+        try
+        {
+            SplitRunsAtOffset(element, characterOffset, NextRevisionId);
+            SplitInlineContainersAtOffset(element, characterOffset, NextRevisionId);
+            var field = tracked
+                ? CreateRevisionEnvelope(W.ins, NewDistinctRevisionStamp(), content)
+                : content[0];
+            UnidHelper.AssignToSelfAndDescendants(field);
+            InsertInlineAtOffset(element, characterOffset, field);
+
+            InvalidateProjectionCache();
+            return new EditResult
+            {
+                Success = true,
+                Modified = new[] { target.Anchor },
+                Patch = PatchFor(target),
+            };
+        }
+        catch (Exception ex)
+        {
+            return FailInternal(ex, anchorId);
+        }
+    }
+
+    /// <summary>
+    /// The reference field that shows <paramref name="bookmarkName"/> in <paramref name="paragraph"/>,
+    /// with the result Word would show cached in it: one <c>w:fldSimple</c>, or with
+    /// <paramref name="asRuns"/> the runs of a complex field.
+    /// </summary>
+    private XElement[] BuildCrossReferenceField(
+        XElement paragraph, string bookmarkName, XElement bookmarkStart, XElement bookmarkEnd,
+        CrossReferenceOptions opts, bool asRuns)
+    {
         // One number switch at most: full context wins over no context over relative.
         string? numberSwitch = opts.PageNumber ? null
             : opts.NumberFullContext ? Internal.ReferenceNumber.FullContext
@@ -391,20 +430,27 @@ public sealed partial class DocxSession
         else if (numberSwitch is not null)
         {
             // A number whose text in Word is not known is cached without context and marked dirty.
-            var number = ReferenceNumberOf(bookmarkName, element, numberSwitch, numeralsOnly: false);
+            string? Number(string context) => OnlyParagraph(bookmarkStart, bookmarkEnd) is { } target
+                // (a bookmark inside one paragraph has that one's number; finding what another covers reads
+                // the document)
+                ? string.IsNullOrEmpty(Internal.ListNumberResolver.Resolve(target, _doc!)) ? "0"
+                    : Internal.ReferenceNumber.Resolve(_doc!, target, paragraph, context)
+                : ReferenceNumberOf(bookmarkName, paragraph, context, numeralsOnly: false);
+            var number = Number(numberSwitch);
             dirty = number is null;
-            cached = number ?? ReferenceNumberOf(bookmarkName, element, Internal.ReferenceNumber.NoContext, numeralsOnly: false) ?? "0";
+            cached = number ?? Number(Internal.ReferenceNumber.NoContext) ?? "0";
         }
         else
         {
-            cached = BookmarkedText(bookmarkName);
+            // (inside one paragraph the text is there to read; the list of bookmarks reads every one)
+            cached = TextBetween(bookmarkStart, bookmarkEnd) ?? BookmarkedText(bookmarkName);
         }
 
         if (opts.IncludePosition)
         {
             // The position word needs both nodes in one tree; a cross-story reference leaves it
             // to Word's field refresh (the instruction still carries \p either way).
-            var fieldRoot = element.AncestorsAndSelf().Last();
+            var fieldRoot = paragraph.AncestorsAndSelf().Last();
             var bookmarkRoot = bookmarkStart.AncestorsAndSelf().Last();
             if (opts.PageNumber)
             {
@@ -412,7 +458,7 @@ public sealed partial class DocxSession
             }
             else if (ReferenceEquals(fieldRoot, bookmarkRoot))
             {
-                var word = XNode.DocumentOrderComparer.Compare(bookmarkStart, element) < 0
+                var word = XNode.DocumentOrderComparer.Compare(bookmarkStart, paragraph) < 0
                     ? "above"
                     : "below";
                 cached = numberSwitch is not null ? cached + " " + word : word;
@@ -425,41 +471,24 @@ public sealed partial class DocxSession
         if (opts.IncludePosition) instruction.Append("\\p ");
         if (opts.Hyperlink) instruction.Append("\\h ");
 
-        _history.RecordPreOp(TakeSnapshot());
-        try
-        {
-            SplitRunsAtOffset(element, characterOffset, NextRevisionId);
-            SplitInlineContainersAtOffset(element, characterOffset, NextRevisionId);
-            var cachedText = TextContent(cached, W.t);
-            // Tracked, the field is the author's insertion, written as Word records one: its
-            // complex-field runs inside a w:ins, which cannot hold a w:fldSimple.
-            var field = _trackedChanges == TrackedChangeMode.RenderInline
-                ? CreateRevisionEnvelope(W.ins, NewDistinctRevisionStamp(),
-                    ComplexFieldRuns(instruction.ToString(), cachedText))
-                : new XElement(W.fldSimple,
+        var cachedText = TextContent(cached, W.t);
+        var field = asRuns
+            ? ComplexFieldRuns(instruction.ToString(), cachedText)
+            : new[]
+            {
+                new XElement(W.fldSimple,
                     new XAttribute(W.instr, instruction.ToString()),
-                    new XElement(W.r, cachedText));
-            if (dirty)
-            {
-                if (field.Name == W.fldSimple) field.Add(new XAttribute(W.dirty, "true"));
-                else field.Descendants(W.fldChar).First().Add(new XAttribute(W.dirty, "true"));
-            }
-            UnidHelper.AssignToSelfAndDescendants(field);
-            InsertInlineAtOffset(element, characterOffset, field);
-
-            InvalidateProjectionCache();
-            return new EditResult
-            {
-                Success = true,
-                Modified = new[] { target.Anchor },
-                Patch = PatchFor(target),
+                    new XElement(W.r, cachedText)),
             };
-        }
-        catch (Exception ex)
-        {
-            return FailInternal(ex, anchorId);
-        }
+        if (dirty)
+            (asRuns ? field[0].Element(W.fldChar)! : field[0]).Add(new XAttribute(W.dirty, "true"));
+        return field;
     }
+
+    /// <summary>The one paragraph a bookmark is inside, or null when it covers more, or a text box.</summary>
+    private static XElement? OnlyParagraph(XElement start, XElement end) =>
+        start.Ancestors(W.p).FirstOrDefault() is { } paragraph && ReferenceEquals(paragraph, end.Ancestors(W.p).FirstOrDefault())
+            && !paragraph.Descendants(W.p).Any() ? paragraph : null;
 
     /// <summary>The visible text the bookmark's start/end markers span — the value a
     /// <c>REF</c> field caches, taken from the same segment machinery
@@ -508,9 +537,9 @@ public sealed partial class DocxSession
 
     /// <summary>Put a bookmark around everything in <paramref name="paragraph"/>. Its ends are the
     /// paragraph's own, so what the paragraph holds (a field, a link) is never cut.</summary>
-    private void BookmarkWholeParagraph(XElement paragraph, string name)
+    private void BookmarkWholeParagraph(XElement paragraph, string name, string? id = null)
     {
-        var id = NextGlobalBookmarkId();
+        id ??= NextGlobalBookmarkId();
         var start = new XElement(W.bookmarkStart, new XAttribute(W.id, id), new XAttribute(W.name, name));
         if (paragraph.Element(W.pPr) is { } pPr) pPr.AddAfterSelf(start);
         else paragraph.AddFirst(start);

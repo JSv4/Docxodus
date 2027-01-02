@@ -19,6 +19,7 @@ import type {
   WorkerVerifyDeliverableRequest,
   WorkerProveRedlineReversibilityRequest,
   WorkerProjectReviewProfileRequest,
+  WorkerCreateDocxRequest,
   WorkerCompareRequest,
   WorkerCompareToHtmlRequest,
   WorkerGetSemanticChangesRequest,
@@ -888,6 +889,19 @@ function handleGetVersion(): {
 }
 
 /**
+ * Handle createDocx request.
+ */
+function handleCreateDocx(request: WorkerCreateDocxRequest): { documentBytes?: Uint8Array; error?: string } {
+  const exports = ensureInitialized();
+
+  try {
+    return { documentBytes: exports.DocxSessionBridge.CreateDocx(request.contentJson, request.optionsJson) };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
  * Main message handler.
  *
  * Registered via addEventListener rather than the `self.onmessage =` property
@@ -1152,6 +1166,23 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
           metadata: result.metadata,
           error: result.error,
         };
+        break;
+      }
+
+      case "createDocx": {
+        const result = handleCreateDocx(request as WorkerCreateDocxRequest);
+        response = {
+          id: request.id,
+          type: "createDocx",
+          success: !result.error,
+          documentBytes: result.documentBytes,
+          error: result.error,
+        };
+        // Transfer the bytes back (zero-copy)
+        if (result.documentBytes) {
+          self.postMessage(response, { transfer: [result.documentBytes.buffer as ArrayBuffer] });
+          return;
+        }
         break;
       }
 

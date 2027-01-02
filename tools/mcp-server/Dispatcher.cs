@@ -150,7 +150,17 @@ internal static partial class Dispatcher
         // Resolve THROUGH the store: this is where an out-of-scope location is rejected, and the
         // canonical form it returns is what the session records for a later write-back.
         var location = store.Documents.Resolve(Str(args, "path"));
-        var bytes = store.Documents.Read(location);
+        bool create = BoolOpt(args, "create", false);
+        bool overwrite = BoolOpt(args, "overwrite", false);
+        if (!create)
+        {
+            foreach (var name in new[] { "content", "documentOptions", "overwrite" })
+                if (args.TryGetProperty(name, out var given) && given.ValueKind is not (JsonValueKind.Null or JsonValueKind.False))
+                    throw new McpToolException($"\"{name}\" is for a new document; pass create: true with it");
+            if (!store.Documents.Exists(location))
+                throw new McpToolException($"could not read '{location}': there is no document there. To start a new one, pass create: true");
+        }
+        var bytes = create ? NewDocument(store, location, args, overwrite) : store.Documents.Read(location);
 
         var tracked = DocxSessionJson.ParseTrackedChangeMode(OptStr(args, "trackedChanges"));
         // Defaults come from the settings object, not repeated literals, so this surface cannot
@@ -174,9 +184,34 @@ internal static partial class Dispatcher
                 args, "captureDeliveryEvidence", settingDefaults.CaptureDeliveryEvidence),
         };
 
-        var session = store.Open(bytes, location, settings);
-        return $"{{\"sessionId\":{JsonRpcIo.JsonString(session.Id)},\"path\":{JsonRpcIo.JsonString(location)}}}";
+        var session = store.Open(bytes, location, settings, refuseOverwrite: create && !overwrite);
+        return $"{{\"sessionId\":{JsonRpcIo.JsonString(session.Id)},\"path\":{JsonRpcIo.JsonString(location)}"
+            + (create ? ",\"created\":true}" : "}");
     }
+
+    /// <summary>The bytes of a new document: blank, or holding the content asked for. Nothing is written
+    /// until <c>docxodus_save</c>, which checks again that it replaces no file.</summary>
+    private static byte[] NewDocument(SessionStore store, string location, JsonElement args, bool overwrite)
+    {
+        if (!overwrite && store.Documents.Exists(location))
+            throw new McpToolException($"'{location}' already exists, so there is no new document to create there. "
+                + "Open it without create to edit it, use another path, or pass overwrite: true to replace it when you save.");
+        var content = RawOrNull(args, "content");
+        var options = RawOrNull(args, "documentOptions");
+        try
+        {
+            return content is null && options is null
+                ? DocxSessionOps.CreateBlankDocx() : DocxSessionOps.CreateDocx(content, options);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new McpToolException(ex.Message);
+        }
+    }
+
+    /// <summary>A structured argument of any kind, as JSON; null when it is absent or null.</summary>
+    private static string? RawOrNull(JsonElement args, string name) =>
+        args.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null ? value.GetRawText() : null;
 
     private static string Save(SessionStore store, JsonElement args)
     {
@@ -194,8 +229,20 @@ internal static partial class Dispatcher
         var bytes = OptBool(args, "persistAnchorIds") is { } persist
             ? DocxSessionOps.Save(session.Handle, persist)
             : DocxSessionOps.Save(session.Handle);
-        store.Documents.Write(destination, bytes);
+        if (session.OwnFiles is { } own) WriteOwn(store.Documents, own, destination, bytes);
+        else store.Documents.Write(destination, bytes);
         return $"{{\"path\":{JsonRpcIo.JsonString(destination)},\"bytesWritten\":{bytes.Length}}}";
+    }
+
+    /// <summary>Save a new document where there is no file, or over one this session saved itself and no
+    /// one has changed since.</summary>
+    private static void WriteOwn(IDocumentStore documents, Dictionary<string, string> own, string destination, byte[] bytes)
+    {
+        if (own.TryGetValue(destination, out var digest) && documents.Exists(destination))
+            documents.WriteOver(destination, digest, bytes);
+        else
+            documents.WriteNew(destination, bytes);
+        own[destination] = IDocumentStore.Digest(bytes);
     }
 
     /// <summary>
@@ -624,6 +671,10 @@ internal static partial class Dispatcher
             return $"{{\"notes\":{DocxSessionOps.ListNotes(session.Handle, RequiredBool(args, "endnotes"))}}}";
         return Guarded(session, ParsePreconditions(args, MutationTarget(args)), () => action switch
         {
+        "insert_content" => DocxSessionOps.InsertContent(
+            session.Handle, OptionalStringValue(args, "anchorId"),
+            DocxSessionJson.ParseOptionalPos(OptionalStringValue(args, "position")),
+            RawOrNull(args, "content") ?? throw new McpToolException("missing required argument \"content\"")),
         "insert_paragraph" => DocxSessionOps.InsertParagraph(
             session.Handle, Str(args, "anchorId"), ParsePos(args), Str(args, "markdown")),
         "insert_heading" => DocxSessionOps.InsertParagraph(
@@ -1496,7 +1547,7 @@ internal static partial class Dispatcher
                 or "set_paragraph_style" or "set_paragraph_format" or "set_list_level"
                 or "remove_list_membership" or "apply_list_format"
                 or "set_tab_stops" or "set_default_tab_stop",
-            "docxodus_create" => action is "insert_paragraph" or "insert_heading" or "insert_table"
+            "docxodus_create" => action is "insert_content" or "insert_paragraph" or "insert_heading" or "insert_table"
                 or "insert_horizontal_rule" or "insert_footnote" or "insert_endnote"
                 or "insert_page_number_field" or "insert_table_of_contents"
                 or "insert_table_of_figures" or "insert_table_of_authorities"
@@ -1650,6 +1701,12 @@ internal static partial class Dispatcher
                 ValidateOptionalListFormat(args);
                 break;
 
+            case ("docxodus_create", "insert_content"):
+                ValidateOptionalString(args, "anchorId");
+                ValidateOptionalEnum(args, "position", "before", "after");
+                if (DocumentContentJson.ParseContent(RawOrNull(args, "content")).Count == 0)
+                    throw new McpToolException("missing required argument \"content\"");
+                break;
             case ("docxodus_create", "insert_paragraph"):
                 RequireStrings(args, "anchorId", "markdown");
                 ValidateOptionalEnum(args, "position", "before", "after");
@@ -1940,7 +1997,7 @@ internal static partial class Dispatcher
 
     private static string? OptionalStringValue(JsonElement args, string name)
     {
-        if (!args.TryGetProperty(name, out var value)) return null;
+        if (!args.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
         if (value.ValueKind != JsonValueKind.String)
             throw new McpToolException($"argument \"{name}\" must be a string");
         return value.GetString();

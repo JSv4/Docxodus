@@ -255,7 +255,11 @@ du -sh "$WASM_DIST"
 # with text around them) leave 6,196,357 to 6,198,913 bytes on CI. Identical files vary by 7 KB with the runner: #2012
 # measured 6,199,863 to 6,203,276 on its branch and 6,206,944 on main, 1,504 over 6060 KiB. 12 KiB more covers that
 # spread; assembly roots, dependencies and the AOT profile are unchanged.
-WIRE_BUDGET_BYTES=$((6072 * 1024))
+# Creating documents from content (#2044: the builder, the content model and its strict JSON reader) adds about 35 KB,
+# nearly all of it in Docxodus.wasm: a local build measured 6,241,855 bytes against 6,207,241 for main a9e6fb9 on the same
+# machine. 32 KiB more covers it and the 7 KB spread between runners; assembly roots, dependencies and the AOT profile are
+# unchanged.
+WIRE_BUDGET_BYTES=$((6104 * 1024))
 WIRE_BYTES=$(cat "$WASM_DIST/_framework/.wire-size")
 rm -f "$WASM_DIST/_framework/.wire-size"
 echo ""

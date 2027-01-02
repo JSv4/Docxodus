@@ -130,6 +130,24 @@ public sealed partial class DocxSession
             wrapInContentControl: false);
     }
 
+    /// <summary>The blocks of a generated reference table, with the styles they wear and the document's
+    /// request that Word fill them on open.</summary>
+    private XElement[] BuildReferenceTable(MainDocumentPart main,
+        string entryStyleId, string entryStyleName, bool withHeadingStyle,
+        string instruction, int rightTabPos, string? title, bool wrapInContentControl)
+    {
+        Internal.StyleFactory.EnsureReferenceFieldStyles(
+            _doc!, entryStyleId, entryStyleName, withHeadingStyle);
+        Internal.ReferenceFieldOps.RequestFieldUpdateOnOpen(main);
+
+        var blocks = new List<XElement>();
+        if (title is not null) blocks.Add(Internal.ReferenceFieldOps.TitleParagraph(title));
+        blocks.Add(Internal.ReferenceFieldOps.FieldParagraph(entryStyleId, instruction, rightTabPos));
+        return wrapInContentControl
+            ? new[] { Internal.ReferenceFieldOps.TableOfContentsControl(blocks) }
+            : blocks.ToArray();
+    }
+
     /// <summary>The one insertion path all three reference-field ops take.</summary>
     private EditResult InsertReferenceField(
         string anchorId, Position pos, string opName,
@@ -163,16 +181,8 @@ public sealed partial class DocxSession
         _history.RecordPreOp(TakeSnapshot());
         try
         {
-            Internal.StyleFactory.EnsureReferenceFieldStyles(
-                _doc!, entryStyleId, entryStyleName, withHeadingStyle);
-
-            var blocks = new List<XElement>();
-            if (title is not null) blocks.Add(Internal.ReferenceFieldOps.TitleParagraph(title));
-            blocks.Add(Internal.ReferenceFieldOps.FieldParagraph(entryStyleId, instruction, rightTabPos));
-
-            var inserted = wrapInContentControl
-                ? new[] { Internal.ReferenceFieldOps.TableOfContentsControl(blocks) }
-                : blocks.ToArray();
+            var inserted = BuildReferenceTable(main, entryStyleId, entryStyleName, withHeadingStyle,
+                instruction, rightTabPos, title, wrapInContentControl);
             foreach (var block in inserted) UnidHelper.AssignToSelfAndDescendants(block);
 
             if (pos == Position.Before)
@@ -185,7 +195,6 @@ public sealed partial class DocxSession
                 foreach (var block in inserted) { after.AddAfterSelf(block); after = block; }
             }
 
-            Internal.ReferenceFieldOps.RequestFieldUpdateOnOpen(main);
             InvalidateProjectionCache();
 
             var created = new List<Anchor>();

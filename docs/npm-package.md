@@ -118,6 +118,27 @@ Initialize the WASM runtime. Must be called before using any other functions.
 
 By default, WASM files are auto-detected from the module's location (works with CDN, npm, or local hosting). Pass a `basePath` to load from a custom location.
 
+#### `createDocx(content?, options?): Uint8Array`
+
+Create a Word document from scratch. `content` is markdown, a block, or an array of either; `options` sets
+document properties, fonts, styles, the page, headers and footers, and automatic heading numbers.
+
+```typescript
+const docx = createDocx([
+  '# Fees',
+  { type: 'table', headerRows: 1, rows: [['Service', 'Fee'], ['Review', '$5,000']] },
+], { title: 'Engagement letter', footer: 'Page {page} of {pages}' });
+```
+
+It throws an error that names the place when a part cannot be built. The worker has the same function,
+returning a promise. Sessions take the same content with `appendContent(content)` and
+`insertContent(anchorId, position, content)`. Every block and option is in
+[Creating documents](architecture/document_creation.md).
+
+#### `createBlankDocx(): Uint8Array`
+
+Create a document holding one empty paragraph, to open with `openDocxSession` or `DocxEditor`.
+
 #### `convertDocxToHtml(document, options?): Promise<string>`
 
 Convert a DOCX document to HTML.

@@ -4,9 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Create a Word document from scratch on every surface (#2044). Describe it as markdown, as typed blocks (headings, paragraphs, nested and multilevel lists, tables with merged cells, images, page breaks, sections, a table of contents), or as a mix, with options for document properties, fonts, styles, page size, headers and footers, and automatic heading numbers: `DocxSession.CreateDocxBytes` in .NET, `createDocx` in npm (also on the worker and the `useDocxodus` hook), `create_docx` in Python, and `docxodus_open` with `create`, `content` and `documentOptions` over MCP. A part that cannot be built is refused with its place, such as `content[2].rows[1]`. See `docs/architecture/document_creation.md`.
+- Python and MCP can start a blank document, as .NET and npm could (#2044): `create_blank_docx()`, and `docxodus_open` with `create: true`. A new document over MCP never replaces an existing file, on opening or on saving, unless `overwrite: true` asks for it.
+- `DocxSession.InsertContent` and `AppendContent` (`insertContent`, `insert_content`, and the MCP action `insert_content`) add the same content to an open document as one undo step, recorded as inserted while changes are tracked.
+- `PageSetupOp.Size` sets a paper size by name (`size: "a4"`), keeping the page's orientation.
+
 ### Changed
 
-- Every page and package introduces Docxodus the same way: the open-source Word engine for AI agents and the apps around them. The README opens with an agent's edit to a contract and what it changed in the file, and a test runs that example. The NuGet description no longer calls it a fork of OpenXmlPowerTools; the README still gives that credit. `llms.txt` lists how to start a blank document, and says that `WmlComparer`, `DocumentAssembler` and spreadsheet support, which older package pages still describe, were removed.
+- Every page and package introduces Docxodus the same way: the open-source Word engine for AI agents and the apps around them. The README opens with an agent's edit to a contract and what it changed in the file, and a test runs that example. The NuGet description no longer calls it a fork of OpenXmlPowerTools; the README still gives that credit. `llms.txt` says that `WmlComparer`, `DocumentAssembler` and spreadsheet support, which older package pages still describe, were removed.
+
+### Fixed
+
+- Inserted markdown defines the styles it names. On a document without them, which includes any that had not used them yet, a `##` heading, `>` quote, fenced code block or inline code put in by `InsertParagraph`, a table cell, a note, a comment or a header looked like body text in Word, and `ReplaceText` refused a quote or a code block with `unknown_style`. The same goes for the `Header` and `Footer` styles `SetHeaderText` and `SetFooterText` name, which give the centre and right tab stops. A fenced code block in a document with no `Code` paragraph style is now in Word's `HTMLPreformatted`.
+- A first-page footer set after the first-page header shows in LibreOffice. `SetHeaderText` and `SetFooterText` wrote the references of a section in an order that made LibreOffice leave it out.
+- `SetParagraphFormat` and `InsertHorizontalRule` refuse a border whose style, colour, size or space Word has no value for. They wrote it, and the file was invalid.
+- `SetParagraphFormat` with `PageBreakBefore = false` turns off a page break that comes from the paragraph's style; it only removed one set on the paragraph itself.
+- A fenced code block in inserted markdown ends at the line that closes it. A shorter run of backticks inside a longer fence ended it early, and a fence that nothing closed lost its last line.
 
 ## [17.4.1] - 2027-01-01
 

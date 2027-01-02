@@ -72,7 +72,7 @@ public sealed partial class DocxSession
                 if (paras.Count == 0) paras.Add(new XElement(W.p));
                 var retained = ReplaceStoryContentTracked(cell, paras);
                 foreach (var p in retained is null ? paras : paras.SkipLast(1).Append(retained))
-                    PromoteHyperlinkRelationships(p);
+                    FinishPayloadParagraph(p);
             }
             else
             {
@@ -80,7 +80,7 @@ public sealed partial class DocxSession
                 foreach (var p in paras)
                 {
                     cell.Add(p);
-                    PromoteHyperlinkRelationships(p);
+                    FinishPayloadParagraph(p);
                 }
             }
             if (hyperlinkOwner is { } owner)
@@ -308,15 +308,21 @@ public sealed partial class DocxSession
     private static int GridColumnCount(XElement tbl) => Internal.TableGridModel.GridColumnCount(tbl);
 
     /// <summary>After a structural edit, resolve freshly-projected anchors for live elements.</summary>
-    private List<Anchor> ResolveAnchorsForElements(IEnumerable<XElement> elements)
+    private List<Anchor> ResolveAnchorsForElements(IReadOnlyCollection<XElement> elements)
     {
-        _ = AnchorIndex();
+        // One pass over the index, however many elements are asked for. Only their unids are kept,
+        // each with the targets of every story, since two stories can share one (AnchorForUnid).
+        var wanted = elements.Select(e => (string?)e.Attribute(PtOpenXml.Unid)).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var targets = AnchorIndex().Values.Where(t => wanted.Contains(t.Unid)).ToLookup(t => t.Unid, StringComparer.Ordinal);
+        var partUris = new Dictionary<XElement, string?>();
         var result = new List<Anchor>();
         foreach (var element in elements)
         {
-            var unid = (string?)element.Attribute(PtOpenXml.Unid);
-            if (unid is not null && AnchorForUnid(unid, PartUriOf(element)) is { } a)
-                result.Add(a);
+            if ((string?)element.Attribute(PtOpenXml.Unid) is not { } unid) continue;
+            var root = element.AncestorsAndSelf().Last();
+            if (!partUris.TryGetValue(root, out var partUri)) partUris[root] = partUri = PartUriOf(element);
+            if ((targets[unid].FirstOrDefault(t => t.PartUri == partUri) ?? targets[unid].FirstOrDefault()) is { } target)
+                result.Add(target.Anchor);
         }
         return result;
     }

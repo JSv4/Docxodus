@@ -26,7 +26,7 @@ overstate:
 
 | Say | Not | Because |
 |---|---|---|
-| Creates new documents, in .NET and JavaScript | Creates documents everywhere | Python and MCP open an existing file ([#2044](https://github.com/JSv4/Docxodus/issues/2044)) |
+| Creates new documents, from .NET, JavaScript, Python and MCP | Creates documents from the command line | The three CLI tools compare and convert existing files |
 | Records edits as tracked changes | Records every edit | Word has no tracked form for some, such as a checkbox or the default tab stop. While recording, those are refused, not applied silently; comments and annotations are applied directly |
 | PDF export | PDF export in the browser | It runs through Node and a pinned Chromium |
 | Zero-config MCP server, with the .NET 10 SDK | Zero-config MCP server, alone | `dnx` comes with the SDK, and without it the first run fails |

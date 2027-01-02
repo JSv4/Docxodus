@@ -280,6 +280,7 @@ public sealed partial class DocxSession
             placeMarkers(id);
 
             Internal.CommentOps.ApplyCommentBodyStyle(paras);
+            foreach (var p in paras) Internal.StyleFactory.EnsureReferencedStyles(_doc!, p);
             var comment = new XElement(W.comment,
                 new XAttribute(W.id, idStr),
                 new XAttribute(W.author, author));
@@ -407,6 +408,7 @@ public sealed partial class DocxSession
             var hostBlocks = Internal.CommentOps.InsertReplyReference(main, parentId, id);
 
             Internal.CommentOps.ApplyCommentBodyStyle(paras);
+            foreach (var p in paras) Internal.StyleFactory.EnsureReferencedStyles(_doc!, p);
             var reply = new XElement(W.comment,
                 new XAttribute(W.id, idStr),
                 new XAttribute(W.author, author));
@@ -596,6 +598,7 @@ public sealed partial class DocxSession
 
             foreach (var p in oldParas) p.Remove();
             Internal.CommentOps.ApplyCommentBodyStyle(paras);
+            foreach (var p in paras) Internal.StyleFactory.EnsureReferencedStyles(_doc!, p);
             foreach (var p in paras) element.Add(p);
             if (preservedParaId is not null)
                 paras[paras.Count - 1].SetAttributeValue(W14.paraId, preservedParaId);
@@ -758,7 +761,7 @@ public sealed partial class DocxSession
                 foreach (var separator in separators) MarkParagraphMark(separator, W.ins, author, date);
             }
 
-            foreach (var p in cellParagraphs) PromoteHyperlinkRelationships(p);
+            foreach (var p in cellParagraphs) FinishPayloadParagraph(p);
 
             InvalidateProjectionCache();
             var created = ResolveAnchorsForElements(cells);

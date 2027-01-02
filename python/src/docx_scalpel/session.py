@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
 from ._transport import call as _call
+from .content import Content, Style, to_wire as _content_wire
 from .enums import (
     ContextBoundary,
     DeletedTextSide,
@@ -141,6 +142,8 @@ from .types import (
 __all__ = [
     "DocxSession",
     "open_session",
+    "create_blank_docx",
+    "create_docx",
     "ping",
     "convert_docx_to_html",
     "generate_package_manifest",
@@ -183,6 +186,79 @@ def open_session(
     if not isinstance(handle, int):
         raise TypeError(f"open_session: expected int handle, got {type(handle).__name__}: {handle!r}")
     return DocxSession(handle)
+
+
+def create_blank_docx() -> bytes:
+    """Create a blank Word document (one empty paragraph, US Letter) and return its bytes, ready for
+    :func:`open_session`. The same document .NET's ``CreateBlankDocxBytes`` and npm's
+    ``createBlankDocx`` make."""
+    return _docx_bytes("create_blank_docx", {})
+
+
+def create_docx(
+    content: Content = (),
+    *,
+    title: str | None = None,
+    subject: str | None = None,
+    author: str | None = None,
+    keywords: str | None = None,
+    description: str | None = None,
+    font_family: str | None = None,
+    font_size_pts: float | None = None,
+    styles: Mapping[str, Style | Mapping[str, Any]] | None = None,
+    heading_numbering: Sequence[ListLevelSpec | Mapping[str, Any]] | None = None,
+    page: PageSetupOp | Mapping[str, Any] | None = None,
+    page_numbering: Mapping[str, Any] | None = None,
+    header: Content | None = None,
+    footer: Content | None = None,
+    first_page_header: Content | None = None,
+    first_page_footer: Content | None = None,
+    even_page_header: Content | None = None,
+    even_page_footer: Content | None = None,
+) -> bytes:
+    """Create a Word document from scratch and return its bytes::
+
+        create_docx("# Hello\\n\\nA **first** paragraph.", footer="Page {page} of {pages}")
+
+    ``content`` is markdown, or a list mixing markdown strings with the blocks of
+    :mod:`docx_scalpel.content` (headings, paragraphs, lists, tables, images, page breaks, sections, a
+    table of contents). Everything else is optional:
+
+    * ``title``, ``subject``, ``author``, ``keywords``, ``description``: document properties. They are
+      not printed in the document.
+    * ``font_family``, ``font_size_pts``: the body font (Calibri 11 by default).
+    * ``styles``: styles by id, e.g. ``{"Heading1": Style(color="000000")}``. A Word built-in's id
+      changes its look; any other id defines a style for ``Paragraph(style_id=...)``.
+    * ``heading_numbering``: automatic heading numbers, level by level, e.g.
+      ``[{"text": "%1."}, {"text": "%1.%2"}]``.
+    * ``page``, ``page_numbering``: e.g. ``PageSetupOp(size="a4", landscape=True)`` and
+      ``{"start": 1, "format": "lowerRoman"}``.
+    * ``header``, ``footer`` and the first-page and even-page pairs: content, in which ``{page}`` and
+      ``{pages}`` are the page number and count, and a tab moves to the centre and right edge. An empty
+      list makes a first page's header or footer blank.
+
+    Content that cannot be built raises :class:`DocxodusTransportError` (code ``invalid_argument``)
+    with its place in the message, e.g. ``content[2].rows[1]: ...``.
+    """
+    options = {
+        "title": title, "subject": subject, "author": author, "keywords": keywords,
+        "description": description, "fontFamily": font_family, "fontSizePts": font_size_pts,
+        "styles": styles, "headingNumbering": heading_numbering, "page": page,
+        "pageNumbering": page_numbering, "header": header, "footer": footer,
+        "firstPageHeader": first_page_header, "firstPageFooter": first_page_footer,
+        "evenPageHeader": even_page_header, "evenPageFooter": even_page_footer,
+    }
+    return _docx_bytes("create_docx", {
+        "content": _content_wire(content),
+        "options": {name: _content_wire(value) for name, value in options.items() if value is not None},
+    })
+
+
+def _docx_bytes(op: str, args: dict[str, Any]) -> bytes:
+    result = _call(op, args)
+    if not isinstance(result, Mapping) or not isinstance(result.get("docxB64"), str):
+        raise TypeError(f"{op}: expected docxB64, got {result!r}")
+    return base64.b64decode(result["docxB64"])
 
 
 def convert_docx_to_html(
@@ -1818,6 +1894,22 @@ class DocxSession:
             )
         )
 
+    def insert_content(self, anchor_id: str | None, position: Position, content: Content) -> EditResult:
+        """Insert structured content before or after ``anchor_id`` as one edit: markdown (with pipe
+        tables and ``---`` rules), or a list mixing markdown with the blocks of
+        :mod:`docx_scalpel.content`. ``None`` for the anchor appends to the end of the document.
+
+        The created blocks come back in order in ``EditResult.created``. When any part cannot be built
+        nothing is inserted, and the error names the part, e.g. ``content[2].rows[1]: ...``."""
+        args: dict[str, Any] = {"position": position.value, "content": _content_wire(content)}
+        if anchor_id is not None:
+            args["anchorId"] = anchor_id
+        return EditResult._from_wire(self._call("insert_content", args))
+
+    def append_content(self, content: Content) -> EditResult:
+        """Insert structured content at the end of the document, as :meth:`insert_content` does."""
+        return self.insert_content(None, Position.AFTER, content)
+
     def insert_horizontal_rule(
         self,
         anchor_id: str,
@@ -2130,10 +2222,11 @@ class DocxSession:
         margin_right_twips: int | None = None,
         header_distance_twips: int | None = None,
         footer_distance_twips: int | None = None,
+        size: str | None = None,
     ) -> EditResult:
         """Set the page geometry (``w:pgSz`` / ``w:pgMar``) of the section that owns
-        ``anchor_id`` — Word's *Page Setup* dialog: page size, orientation, margins and
-        header/footer distance. Pass a :class:`PageSetupOp` or the equivalent keyword fields;
+        ``anchor_id`` — Word's *Page Setup* dialog: page size (by dimensions, or by name as
+        ``size="a4"``), orientation, margins and header/footer distance. Pass a :class:`PageSetupOp` or the equivalent keyword fields;
         ``None`` leaves that attribute unchanged. All values are twips (1440 = 1 inch).
 
         ``landscape=True`` without an explicit size swaps a portrait-shaped page's width and
@@ -2153,6 +2246,7 @@ class DocxSession:
             margin_right_twips=margin_right_twips,
             header_distance_twips=header_distance_twips,
             footer_distance_twips=footer_distance_twips,
+            size=size,
         ).to_wire()
         wire = {**(op.to_wire() if op is not None else {}), **fields}
         args: dict[str, Any] = {"anchorId": anchor_id}

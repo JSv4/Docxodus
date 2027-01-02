@@ -2328,8 +2328,9 @@ class PageSetupOp:
     Every field is tri-state: ``None`` leaves that attribute exactly as it is. All values are
     twips (1440 = 1 inch). ``landscape=True`` without an explicit size swaps a portrait-shaped
     page's width and height (``False`` swaps back), matching Word's orientation toggle; with an
-    explicit size only ``w:orient`` is written. Read the current values back from
-    :class:`SectionInfo`.
+    explicit size only ``w:orient`` is written. ``size`` names a paper size (``letter``, ``legal``,
+    ``tabloid``, ``executive``, ``a3``, ``a4``, ``a5``), turned the way the page is; an explicit
+    width or height wins over it. Read the current values back from :class:`SectionInfo`.
     """
 
     page_width_twips: int | None = None
@@ -2341,9 +2342,11 @@ class PageSetupOp:
     margin_right_twips: int | None = None
     header_distance_twips: int | None = None
     footer_distance_twips: int | None = None
+    size: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
+        if self.size is not None: out["size"] = self.size
         if self.page_width_twips is not None: out["pageWidthTwips"] = self.page_width_twips
         if self.page_height_twips is not None: out["pageHeightTwips"] = self.page_height_twips
         if self.landscape is not None: out["landscape"] = self.landscape

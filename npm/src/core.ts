@@ -94,6 +94,8 @@ import type {
 
 import { DocxSession, openDocxSession as openDocxSessionImpl } from "./session.js";
 import { serializeVerificationRequest } from "./verification-request.js";
+import { bytesToBase64 } from "./base64.js";
+import { contentJson, type CreateDocxOptions, type DocumentContent } from "./document-content.js";
 import { hiddenRevisionKinds, needsCompleteConversion } from "./conversion-options.js";
 import {
   readExternalAnnotationSet,
@@ -123,6 +125,27 @@ export function openDocxHistoryArchive(bytes: Uint8Array): Promise<DocxHistoryAr
 }
 
 export { DocxSession } from "./session.js";
+export type {
+  ContentBlock,
+  CreateDocxOptions,
+  DocumentContent,
+  HeadingBlock,
+  ImageBlock,
+  InlineImage,
+  ListBlock,
+  ListBlockItem,
+  NumberingLevel,
+  ParagraphBlock,
+  SectionBlock,
+  SectionOptions,
+  StyleDefinition,
+  TableBlock,
+  TableBlockCell,
+  TableOfContentsBlock,
+  TextContent,
+  TextItem,
+  TextRun,
+} from "./document-content.js";
 export type {
   CrossReferenceOptions,
   UpdateFieldsOptions,
@@ -298,6 +321,27 @@ export function openDocxSession(
  */
 export function createBlankDocx(): Uint8Array {
   return ensureInitialized().DocxSessionBridge.CreateBlankDocx();
+}
+
+/**
+ * Create a Word document from scratch and return its bytes. Requires {@link initialize}.
+ *
+ * `content` is markdown, or an array mixing markdown strings with typed blocks: headings, paragraphs,
+ * lists, tables, images, page breaks, sections, a table of contents. `options` sets the document
+ * properties, fonts, styles, page, headers and footers.
+ *
+ * ```ts
+ * const docx = createDocx([
+ *   "# Services Agreement",
+ *   { type: "paragraph", text: "Effective January 2, 2027", alignment: "center", italic: true },
+ *   { type: "table", headerRows: 1, rows: [["Service", "Fee"], ["Review", "$5,000"]] },
+ * ], { author: "Smith LLP", footer: "Page {page} of {pages}" });
+ * ```
+ *
+ * Content that cannot be built throws an error that names the place, e.g. `content[2].rows[1]: ...`.
+ */
+export function createDocx(content: DocumentContent = [], options?: CreateDocxOptions): Uint8Array {
+  return ensureInitialized().DocxSessionBridge.CreateDocx(contentJson(content), contentJson(options));
 }
 
 import {
@@ -1452,26 +1496,6 @@ export async function docxDiffRejectRevisions(
 // base64-encoded into the `[{author,docB64}]` wire shape the host base64-DECODES
 // (standard base64, not url-safe). Settings flow as the diff-settings JSON object
 // extended with an optional integer `conflictResolution`.
-
-/**
- * Encode a Uint8Array to a standard (non-url-safe) base64 string. Uses a chunked
- * binary string so large documents don't blow the call-stack limit of
- * `String.fromCharCode(...bytes)`, and works in both browser (`btoa`) and Node
- * (`Buffer`) hosts.
- */
-function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let binary = "";
-    const chunkSize = 0x8000; // 32 KB per chunk keeps the spread small
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      const chunk = bytes.subarray(i, i + chunkSize);
-      binary += String.fromCharCode.apply(null, chunk as unknown as number[]);
-    }
-    return btoa(binary);
-  }
-  // Node fallback (e.g. unit tests outside a browser).
-  return Buffer.from(bytes).toString("base64");
-}
 
 /** Serialize reviewers to the `[{author,docB64}]` wire JSON the host expects. */
 async function reviewersJson(reviewers: DocxDiffReviewer[]): Promise<string> {

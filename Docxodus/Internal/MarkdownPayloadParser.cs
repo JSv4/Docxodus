@@ -80,6 +80,142 @@ internal static class MarkdownPayloadParser
         }
     }
 
+    /// <summary>Parse <paramref name="markdown"/> as the text of one paragraph: inline markup only, so
+    /// a leading <c>#</c>, <c>1.</c> or <c>|</c> is text.</summary>
+    public static ParseResult ParseInlineText(string markdown)
+    {
+        if (XmlText.ValidatePayload(markdown) is { } error)
+            return ParseResult.Fail(error.Code, error.Message);
+        try
+        {
+            return ParseResult.Ok(new[]
+            {
+                new ParsedBlock(ParserBlockKind.Paragraph, 0, ParseInline(markdown.Replace("\r\n", "\n"))),
+            });
+        }
+        catch (MarkdownPayloadException ex)
+        {
+            return ParseResult.Fail(ex.Code, ex.Message);
+        }
+    }
+
+    // ─── Pipe tables and rules ──────────────────────────────────────────
+
+    /// <summary>
+    /// Cut <paramref name="markdown"/> where a pipe table or a horizontal rule (<c>---</c>, <c>***</c>
+    /// or <c>___</c> on a line after a blank one) stands: those become typed blocks, and the text
+    /// between stays markdown for <see cref="Parse"/>, which has no paragraph to write either as.
+    /// Nothing inside a code fence is cut.
+    /// </summary>
+    public static IEnumerable<ContentBlock> SplitTablesAndRules(string markdown)
+    {
+        var lines = markdown.Replace("\r\n", "\n").Split('\n');
+        int from = 0, fence = 0;
+        MarkdownBlock? TextBefore(int line)
+        {
+            var text = string.Join("\n", lines[from..line]);
+            return string.IsNullOrWhiteSpace(text) ? null : new MarkdownBlock(text);
+        }
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            fence = FenceAfter(lines[i], fence);
+            if (fence > 0) continue;
+            bool blockStart = i == from || lines[i - 1].Length == 0;
+            if (blockStart && IsRule(lines[i]))
+            {
+                if (TextBefore(i) is { } text) yield return text;
+                yield return new HorizontalRuleBlock();
+                from = i + 1;
+            }
+            else if (i + 1 < lines.Length && IsTableLine(lines[i]) && ColumnAlignments(lines[i + 1]) is { } alignments)
+            {
+                if (TextBefore(i) is { } text) yield return text;
+                int end = i + 2;
+                while (end < lines.Length && IsTableLine(lines[end])) end++;
+                yield return PipeTable(lines[i..end], alignments);
+                from = end;
+                i = end - 1;
+            }
+        }
+        if (TextBefore(lines.Length) is { } rest) yield return rest;
+    }
+
+    /// <summary>The length of the code fence still open after <paramref name="line"/>, 0 for none, when one
+    /// of <paramref name="open"/> backticks was open before it. Only a bare line of at least as many
+    /// closes it; any other backticks are code.</summary>
+    private static int FenceAfter(string line, int open)
+    {
+        int ticks = line.Length - line.TrimStart('`').Length;
+        if (open == 0) return ticks >= 3 ? ticks : 0;
+        return ticks >= open && string.IsNullOrWhiteSpace(line[ticks..]) ? 0 : open;
+    }
+
+    private static bool IsRule(string line)
+    {
+        var marks = line.Trim();
+        return marks.Length >= 3 && marks[0] is '-' or '*' or '_' && marks.All(c => c == marks[0]);
+    }
+
+    private static bool IsTableLine(string line) => line.TrimStart().StartsWith('|');
+
+    /// <summary>The alignments a table's delimiter row (<c>| --- | :-: | --: |</c>) gives its columns, or
+    /// null when the line is not one.</summary>
+    private static List<ParagraphAlignment?>? ColumnAlignments(string line)
+    {
+        if (!IsTableLine(line)) return null;
+        var alignments = new List<ParagraphAlignment?>();
+        foreach (var cell in TableCells(line))
+        {
+            var dashes = cell.Trim(':');
+            if (dashes.Length == 0 || dashes.Any(c => c != '-')) return null;
+            alignments.Add((cell[0] == ':', cell[^1] == ':') switch
+            {
+                (true, true) => ParagraphAlignment.Center,
+                (false, true) => ParagraphAlignment.Right,
+                (true, false) => ParagraphAlignment.Left,
+                _ => null,
+            });
+        }
+        return alignments;
+    }
+
+    /// <summary>The cells of one table line, trimmed. An escaped pipe (<c>\|</c>) is text.</summary>
+    private static List<string> TableCells(string line)
+    {
+        var cells = new List<string>();
+        var cell = new StringBuilder();
+        var row = line.Trim();
+        for (int i = 1; i < row.Length; i++)
+        {
+            if (row[i] == '\\' && i + 1 < row.Length && row[i + 1] == '|') { cell.Append('|'); i++; }
+            else if (row[i] == '|') { cells.Add(cell.ToString().Trim()); cell.Clear(); }
+            else cell.Append(row[i]);
+        }
+        if (cell.ToString().Trim() is { Length: > 0 } last) cells.Add(last);
+        return cells;
+    }
+
+    /// <summary>A pipe table. As in GitHub's markdown, the header decides the column count: a short row
+    /// is filled out with empty cells and a long one cut. A header with no text in it is the syntax's
+    /// way to write a table without one, so it is left out.</summary>
+    private static TableBlock PipeTable(string[] lines, List<ParagraphAlignment?> alignments)
+    {
+        var rows = new List<IReadOnlyList<ContentTableCell>>();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (i == 1) continue;
+            var cells = TableCells(lines[i]);
+            rows.Add(Enumerable.Range(0, alignments.Count)
+                .Select(c => c < cells.Count && cells[c].Length > 0
+                    ? new ContentTableCell(new ParagraphBlock(cells[c].Replace("<br>", "\n", StringComparison.OrdinalIgnoreCase))) : "")
+                .ToList());
+        }
+        bool headed = TableCells(lines[0]).Any(text => text.Length > 0);
+        if (!headed && rows.Count > 1) rows.RemoveAt(0);
+        return new TableBlock(rows) { HeaderRows = headed ? 1 : 0, ColumnAlignments = alignments };
+    }
+
     // ─── Block splitter ─────────────────────────────────────────────────
 
     private static List<string> SplitBlocks(string md)
@@ -88,7 +224,7 @@ internal static class MarkdownPayloadParser
         var lines = normalized.Split('\n');
         var result = new List<string>();
         var buf = new StringBuilder();
-        bool inFence = false;
+        int fence = 0;
 
         void Flush()
         {
@@ -97,17 +233,18 @@ internal static class MarkdownPayloadParser
 
         foreach (var line in lines)
         {
-            if (line.StartsWith("```", StringComparison.Ordinal))
+            int open = fence;
+            fence = FenceAfter(line, open);
+            if (fence != open)
             {
-                if (!inFence) Flush();
-                inFence = !inFence;
+                if (fence > 0) Flush();
                 if (buf.Length > 0) buf.Append('\n');
                 buf.Append(line);
-                if (!inFence) Flush();
+                if (fence == 0) Flush();
                 continue;
             }
-            if (!inFence && line.Length == 0) { Flush(); continue; }
-            if (!inFence && IsListLine(line)) { Flush(); buf.Append(line); Flush(); continue; }
+            if (fence == 0 && line.Length == 0) { Flush(); continue; }
+            if (fence == 0 && IsListLine(line)) { Flush(); buf.Append(line); Flush(); continue; }
             if (buf.Length > 0) buf.Append('\n');
             buf.Append(line);
         }
@@ -146,11 +283,10 @@ internal static class MarkdownPayloadParser
         // Fenced code
         if (raw.StartsWith("```", StringComparison.Ordinal))
         {
-            var firstNl = raw.IndexOf('\n');
-            var lastNl = raw.LastIndexOf('\n');
-            string inner = firstNl >= 0 && lastNl > firstNl
-                ? raw.Substring(firstNl + 1, lastNl - firstNl - 1)
-                : "";
+            // (a fence nothing closes runs to the end)
+            var code = raw.Split('\n');
+            bool closed = code.Length > 1 && FenceAfter(code[^1], FenceAfter(code[0], 0)) == 0;
+            string inner = string.Join("\n", closed ? code[1..^1] : code[1..]);
             return new ParsedBlock(ParserBlockKind.Code, 0,
                 new[] { TextRun(inner, bold: false, italic: false) });
         }

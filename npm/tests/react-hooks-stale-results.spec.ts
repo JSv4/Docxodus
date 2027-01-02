@@ -30,7 +30,7 @@ const STUB_ENGINE = `
   export const getDocumentStructure = (document) => park('structure', document);
   export const getAnnotations = (document) => park('annotations', document);
   const unused = () => { throw new Error('not stubbed'); };
-  export const convertDocxToHtml = unused, compareDocuments = unused, compareDocumentsToHtml = unused,
+  export const convertDocxToHtml = unused, compareDocuments = unused, compareDocumentsToHtml = unused, createDocx = unused,
     getRevisions = unused, addAnnotation = unused, addAnnotationWithTarget = unused,
     removeAnnotation = unused, hasAnnotations = unused, getDocumentMetadata = unused;
 `;

@@ -6,6 +6,7 @@
     "Save": "Session lifecycle: returns package bytes, each transport framing them its own way (base64, Uint8Array, file write).",
     "SaveWithAnchorIds": "Session lifecycle: Save with anchor ids persisted, framed per transport like Save.",
     "CreateBlankDocx": "Sessionless bytes factory, not an op on a session.",
+    "CreateDocx": "Sessionless bytes factory, not an op on a session. It builds the same content InsertContent does.",
     "BeginTransaction": "Transactions: returns a .NET transaction object, never crosses a transport.",
     "BeginMutationTransaction": "Transactions: stateful multi-call protocol around a batch.",
     "CompleteMutationTransaction": "Transactions: stateful multi-call protocol around a batch.",

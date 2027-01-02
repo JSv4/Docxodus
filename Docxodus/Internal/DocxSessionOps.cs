@@ -132,6 +132,13 @@ internal static class DocxSessionOps
     /// <summary>Mint a complete blank DOCX (a "New document" seed) as bytes.</summary>
     public static byte[] CreateBlankDocx() => DocxSession.CreateBlankDocxBytes();
 
+    /// <summary>Create a complete DOCX from content and document options, both in the JSON form
+    /// <see cref="DocumentContentJson"/> reads. Absent content gives an empty document with the
+    /// options applied.</summary>
+    public static byte[] CreateDocx(string? contentJson, string? optionsJson) =>
+        DocxSession.CreateDocxBytes(
+            DocumentContentJson.ParseContent(contentJson), DocumentContentJson.ParseOptions(optionsJson));
+
     public static void CloseSession(int handle) => SessionRegistry.CloseSession(handle);
 
     public static byte[] Save(int handle) => SessionRegistry.Get(handle).Save();
@@ -847,6 +854,28 @@ internal static class DocxSessionOps
     public static string ValidMoveTargets(int handle, string sourceAnchorId) =>
         DocxSessionJson.SerializeMoveTargets(
             SessionRegistry.Get(handle).ValidMoveTargets(sourceAnchorId));
+
+    /// <summary>Insert structured content beside <paramref name="anchorId"/>, or at the end of the
+    /// document when it is null or empty.</summary>
+    public static string InsertContent(
+        int handle, string? anchorId, Position? position, string contentJson,
+        MutationPreconditions? preconditions = null)
+    {
+        IReadOnlyList<ContentBlock> content;
+        try
+        {
+            content = DocumentContentJson.ParseContent(contentJson);
+        }
+        catch (ArgumentException ex)
+        {
+            // Misdescribed content is an edit that fails, whichever step finds it.
+            return DocxSessionJson.Serialize(EditResult.Fail(EditErrorCode.InvalidContent, ex.Message, anchorId));
+        }
+        return Mutate(handle, preconditions, string.IsNullOrEmpty(anchorId) ? null : anchorId, s =>
+            string.IsNullOrEmpty(anchorId)
+                ? s.AppendContent(content)
+                : s.InsertContent(anchorId, position ?? DefaultInsertPosition, content));
+    }
 
     public static string InsertParagraph(int handle, string anchorId, Position? position, string markdown,
         MutationPreconditions? preconditions = null) =>

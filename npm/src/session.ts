@@ -105,6 +105,7 @@ import type {
   TemplatePlaceholder,
   TextMatch,
 } from "./types.js";
+import { contentJson, type DocumentContent } from "./document-content.js";
 import { serializeVerificationRequest } from "./verification-request.js";
 import type { PageMap } from "./pagination.js";
 import { ContextBoundary, DiffFormat, PlaceholderKinds, ProjectionDepth, ProjectionScopes, TrackedChangeMode } from "./types.js";
@@ -890,6 +891,24 @@ export class DocxSession {
   }
 
   // ─── Tier B: structural ──────────────────────────────────────────────
+
+  /**
+   * Insert structured content before or after a block as one edit: markdown (with pipe tables and `---`
+   * rules), or an array mixing markdown strings with typed blocks. The created blocks come back in order
+   * in `created`. When any part cannot be built nothing is inserted, and the error names the part, e.g.
+   * `content[2].rows[1]: ...`.
+   */
+  insertContent(anchorId: string | null, position: "before" | "after", content: DocumentContent): EditResult {
+    return JSON.parse(
+      this.wasm.InsertContent(this.handle, anchorId ?? "", position, contentJson(content)),
+    ) as EditResult;
+  }
+
+  /** Insert structured content at the end of the document, as {@link insertContent} does. The empty
+   *  paragraph of a blank document, or the one after a table that ends the document, gives up its place. */
+  appendContent(content: DocumentContent): EditResult {
+    return this.insertContent(null, "after", content);
+  }
 
   insertParagraph(anchorId: string, position: "before" | "after", markdown: string): EditResult {
     return JSON.parse(this.wasm.InsertParagraph(this.handle, anchorId, position, markdown)) as EditResult;

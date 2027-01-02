@@ -483,6 +483,8 @@ public sealed partial class DocxSession
 
         return MutateContentControl(candidate, options, () =>
         {
+            if (rich)
+                foreach (var node in payloadNodes) StyleFactory.EnsureReferencedStyles(_doc!, node);
             ReplacePayload(content, placement, preserveNested, payloadNodes, tracked);
             candidate.Element.Element(W.sdtPr)?.Element(W.showingPlcHdr)?.Remove();
             foreach (var (child, text) in childFills)

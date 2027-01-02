@@ -199,6 +199,10 @@ public sealed record FormatOp
 /// </remarks>
 public sealed record PageSetupOp
 {
+    /// <summary>A named paper size, turned the way the page is (or as <see cref="Landscape"/> says).
+    /// <see cref="PageWidthTwips"/> and <see cref="PageHeightTwips"/> win over it.</summary>
+    public PaperSize? Size { get; init; }
+
     /// <summary>Page width (<c>w:pgSz/@w:w</c>).</summary>
     public int? PageWidthTwips { get; init; }
 
@@ -230,6 +234,9 @@ public sealed record PageSetupOp
     /// <summary>Footer distance from the page's bottom edge (<c>w:pgMar/@w:footer</c>).</summary>
     public int? FooterDistanceTwips { get; init; }
 }
+
+/// <summary>Paper sizes by name, for <see cref="PageSetupOp.Size"/>.</summary>
+public enum PaperSize { Letter, Legal, Tabloid, Executive, A3, A4, A5 }
 
 /// <summary>
 /// One edge of a paragraph border (a <c>w:pBdr</c> child — <c>w:top</c>/<c>w:bottom</c>).
@@ -321,8 +328,8 @@ public sealed record PageNumberingOp
 
 /// <summary>
 /// Paragraph-level formatting for <see cref="DocxSession.SetParagraphFormat"/>. Each field
-/// is tri-state: null leaves it unchanged. Alignment sets w:jc; PageBreakBefore toggles
-/// w:pageBreakBefore (false removes); IndentDelta adjusts w:ind/@w:left by a twips delta
+/// is tri-state: null leaves it unchanged. Alignment sets w:jc; PageBreakBefore sets
+/// w:pageBreakBefore, written like <see cref="KeepNext"/>; IndentDelta adjusts w:ind/@w:left by a twips delta
 /// (clamped at 0), preserving any firstLine/hanging/right indents.
 /// </summary>
 public sealed record ParagraphFormatOp
@@ -2246,6 +2253,12 @@ public enum EditErrorCode
     /// the document may be half-mutated. Every later mutation is refused with this code until the
     /// session is closed and reopened from known-good bytes (issue #963).</summary>
     SessionCorrupted,
+
+    /// <summary>Content for <see cref="DocxSession.InsertContent"/> that cannot be built as described:
+    /// table rows of different lengths, a heading level outside 1-9, a section or footnote where
+    /// Word allows none. The message starts with the place in the content, e.g.
+    /// <c>content[2].rows[1]</c>.</summary>
+    InvalidContent,
 }
 
 public sealed class EditResult

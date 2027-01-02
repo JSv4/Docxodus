@@ -1,8 +1,8 @@
 # Docxodus
 
-> Docxodus is the open-source Word engine (MIT) for AI agents and the apps around them. It edits an existing .docx in place, leaves everything else in the file as it was, and can record edits as native Word tracked changes. It also compares two documents into a redline, renders DOCX to HTML or PDF, projects DOCX to markdown with an id on every block, and includes a browser editor. One engine, available as a .NET library (NuGet `Docxodus`), a JavaScript/TypeScript package for the browser and Node (npm `docxodus`), a Python client (PyPI `docx-scalpel`), command-line tools, and an MCP server (NuGet `Docxodus.McpServer`).
+> Docxodus is the open-source Word engine (MIT) for AI agents and the apps around them. It edits an existing .docx in place, leaves everything else in the file as it was, and can record edits as native Word tracked changes. It also creates documents from markdown or structured content, compares two documents into a redline, renders DOCX to HTML or PDF, projects DOCX to markdown with an id on every block, and includes a browser editor. One engine, available as a .NET library (NuGet `Docxodus`), a JavaScript/TypeScript package for the browser and Node (npm `docxodus`), a Python client (PyPI `docx-scalpel`), command-line tools, and an MCP server (NuGet `Docxodus.McpServer`).
 
-Use Docxodus when a task needs to read, change, compare or display a real .docx and the result must still open correctly in Microsoft Word. It handles .docx, .docm, .dotx and .dotm. It does not handle .xlsx, .pptx or legacy .doc.
+Use Docxodus when a task needs to create, read, change, compare or display a real .docx and the result must still open correctly in Microsoft Word. It handles .docx, .docm, .dotx and .dotm. It does not handle .xlsx, .pptx or legacy .doc.
 
 Facts worth knowing before choosing an entry point:
 
@@ -25,6 +25,9 @@ Facts worth knowing before choosing an entry point:
 
 Each line names the same operation on every surface that has it.
 
+- Create a .docx from scratch, from markdown or from blocks (headings, paragraphs, lists, tables, images, sections, a table of contents) with styles, headers and footers: .NET `DocxSession.CreateDocxBytes(content, options)`; npm `createDocx(content, options)`; Python `create_docx(content, title=..., footer=...)`; MCP `docxodus_open` with `create`, `content` and `documentOptions`, then `docxodus_save`.
+- Create a blank .docx: .NET `DocxSession.CreateBlankDocxBytes()`; npm `createBlankDocx()`; Python `create_blank_docx()`; MCP `docxodus_open` with `create`.
+- Add the same structured content to an open document: .NET `AppendContent` / `InsertContent`; npm `appendContent` / `insertContent`; Python `session.append_content(content)` / `session.insert_content(anchor_id, position, content)`; MCP `docxodus_create` with `insert_content`.
 - Compare two .docx files into a tracked-changes redline: .NET `DocxCompare.Compare(original, revised)`; npm `compareDocuments(original, revised)`; Python `docx_diff_compare(left, right)`; MCP `docxodus_compare`; CLI `redline original.docx revised.docx out.docx`.
 - Get the differences as data instead of a document: .NET `DocxDiff.GetRevisions`, `GetEditScriptJson`, `GetSemanticChanges`; npm `docxDiffGetRevisions`, `docxDiffGetEditScript`, `docxDiffGetSemanticChanges`; Python `docx_diff_get_revisions`, `docx_diff_get_edit_script`, `docx_diff_get_semantic_changes`.
 - Merge several reviewers' copies into one multi-author redline: .NET `DocxDiff.Consolidate`; npm `docxDiffConsolidate`; Python `docx_diff_consolidate`; MCP `docxodus_compare` with several revised paths.
@@ -33,7 +36,6 @@ Each line names the same operation on every surface that has it.
 - Convert DOCX to PDF: npm `@docxodus/export` `convertDocxToPdf`; CLI `docxodus convert contract.docx --to pdf --output contract.pdf`.
 - Convert DOCX to markdown with an anchor on every block: .NET `WmlToMarkdownConverter.Convert`; npm `convertWmlToMarkdown`; Python `session.project()`; MCP `docxodus_get_content` with format `markdown`.
 - Find text, then edit it in place: .NET `new DocxSession(bytes)` then `ReplaceText`; npm `openDocxSession(bytes)`; Python `open_session(bytes)` then `session.find_by_text(...)` and `session.replace_text(anchor_id, markdown)`; MCP `docxodus_open`, `docxodus_search`, `docxodus_edit`, `docxodus_save`.
-- Start a new, blank document: .NET `DocxSession.CreateBlankDocxBytes()`; npm `createBlankDocx()`. Python and MCP open an existing file.
 - Fill a template: bracketed placeholders with Python `session.fill_placeholders(...)`; native Word content controls with MCP `docxodus_content_controls`.
 - Add comments, format text, edit tables, lists, links and images: MCP `docxodus_comment`, `docxodus_format`, `docxodus_table`, `docxodus_list`, `docxodus_links`, `docxodus_images`; the same operations are methods on `DocxSession` in .NET, npm and Python.
 - Convert HTML to DOCX: .NET `HtmlToWmlConverter`.
@@ -44,6 +46,7 @@ Each line names the same operation on every surface that has it.
 
 - [README](https://raw.githubusercontent.com/JSv4/Docxodus/main/README.md): overview with real screenshots and a quick start for each surface.
 - [Agent server tool contract](https://raw.githubusercontent.com/JSv4/Docxodus/main/docs/architecture/docx_agent_server.md): every MCP tool, its arguments and its result shape.
+- [Creating documents](https://raw.githubusercontent.com/JSv4/Docxodus/main/docs/architecture/document_creation.md): the content blocks and document options, with their fields, for every surface.
 - [Editing API](https://raw.githubusercontent.com/JSv4/Docxodus/main/docs/architecture/docx_mutation_api.md): `DocxSession` — anchors, result envelopes, error codes, the markdown subset edits accept.
 - [Markdown projection](https://raw.githubusercontent.com/JSv4/Docxodus/main/docs/architecture/markdown_projection.md): the projection format and the anchor grammar.
 - [Comparison engine](https://raw.githubusercontent.com/JSv4/Docxodus/main/docs/architecture/ir_diff_engine.md): how `DocxDiff` compares, its settings, the edit script, N-way consolidation.

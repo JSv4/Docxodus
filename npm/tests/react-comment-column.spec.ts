@@ -37,7 +37,7 @@ for (const component of [false, true]) test(`React ${component ? 'component' : '
       b.onResolve({ filter: /^\.\/index\.js$/ }, args => args.importer.endsWith('/src/react.ts') ?
         { path: 'unused-core', namespace: 'unused-core' } : undefined);
       b.onLoad({ filter: /.*/, namespace: 'unused-core' }, () => ({ contents:
-        'export const ' + ['initialize', 'convertDocxToHtml', 'compareDocuments', 'compareDocumentsToHtml',
+        'export const ' + ['initialize', 'convertDocxToHtml', 'compareDocuments', 'compareDocumentsToHtml', 'createDocx',
           'getRevisions', 'getAnnotations', 'addAnnotation', 'addAnnotationWithTarget', 'removeAnnotation',
           'hasAnnotations', 'getDocumentStructure', 'getDocumentMetadata', 'isInitialized']
           .map(name => `${name}=()=>{throw new Error("Unused engine call")}`).join(',') + ';', loader: 'js' }));

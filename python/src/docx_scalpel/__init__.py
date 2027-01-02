@@ -19,6 +19,16 @@ Quick start::
     with open(\"filled.docx\", \"wb\") as f:
         f.write(new_bytes)
 
+Starting from nothing instead::
+
+    from docx_scalpel import Table, create_docx
+
+    docx_bytes = create_docx([
+        "# Engagement Letter",
+        "We will charge the fees below.",
+        Table([["Service", "Fee"], ["Review", "$5,000"]], header_rows=1),
+    ], footer="Page {page} of {pages}")
+
 The session lives inside a long-running ``docxodus-pyhost`` subprocess and
 persists across Python calls until you close it (or exit the ``with`` block).
 That persistence is the whole point of this wrapper: LLM agents issue dozens
@@ -39,6 +49,25 @@ from .history import (
     DocxHistoryClient, DocxHistoryError, DocxHistoryState, DocxHistoryView,
     DocxSnapshotReference, DocxStoredVersion, DocxVersionMetadata, DocxVersionPage,
     DocxVersionRecord, HistoryBlobReference, HistoryHead, HistoryRequestIdentity, HistoryRequestJournal, open_history,
+)
+from .content import (
+    Cell,
+    CrossReference,
+    Footnote,
+    Heading,
+    HorizontalRule,
+    Image,
+    ListBlock,
+    ListItem,
+    Markdown,
+    PageBreak,
+    PageNumber,
+    Paragraph,
+    Section,
+    Style,
+    Table,
+    TableOfContents,
+    Text,
 )
 from .enums import (
     AnchorIdRendering,
@@ -98,6 +127,8 @@ from .errors import DocxodusHostNotFoundError, DocxodusTransportError, DocxScalp
 from .session import (
     DocxSession,
     convert_docx_to_html,
+    create_blank_docx,
+    create_docx,
     docx_diff_accept_revisions,
     docx_diff_compare,
     docx_diff_compare_batch,
@@ -317,8 +348,14 @@ __all__ = [
     "MAX_HISTORY_ARCHIVE_BYTES", "open_history_archive",
     "DocxTextSplice", "DocxOperationRequest", "DocxOperationInput", "DocxOperationRecord", "DocxStoredOperation", "DocxOperationUpdate",
     "__version__",
+    # document content (create_docx, insert_content)
+    "Cell", "CrossReference", "Footnote", "Heading", "HorizontalRule", "Image",
+    "ListBlock", "ListItem", "Markdown", "PageBreak", "PageNumber", "Paragraph",
+    "Section", "Style", "Table", "TableOfContents", "Text",
     # entry points
     "DocxSession",
+    "create_blank_docx",
+    "create_docx",
     "convert_docx_to_html",
     "docx_diff_accept_revisions",
     "docx_diff_compare",

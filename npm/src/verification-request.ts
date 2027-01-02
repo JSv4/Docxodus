@@ -2,6 +2,7 @@ import type {
   DeliverableVerificationRequest,
   DeliverableCompanionArtifactInput,
 } from "./types.js";
+import { bytesToBase64 } from "./base64.js";
 
 /**
  * Serialize the full deliverable-verification request (issue #747) to the wire shape every
@@ -26,17 +27,4 @@ function encodeCompanion(artifact: DeliverableCompanionArtifactInput): Record<st
   const wire: Record<string, unknown> = { ...rest };
   if (bytes !== undefined) wire.bytesB64 = bytesToBase64(bytes);
   return wire;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let binary = "";
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      const chunk = bytes.subarray(i, i + chunkSize);
-      binary += String.fromCharCode.apply(null, chunk as unknown as number[]);
-    }
-    return btoa(binary);
-  }
-  return Buffer.from(bytes).toString("base64");
 }

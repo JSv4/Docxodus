@@ -1800,6 +1800,7 @@ export interface DocxodusWasmExports {
     OpenPreviewSession?: (liveHandle: number) => number;
     CloseSession: (handle: number) => void;
     CreateBlankDocx: () => Uint8Array;
+    CreateDocx: (contentJson: string, optionsJson: string) => Uint8Array;
     Project: (handle: number) => string;
     GetVersion: (handle: number) => string;
     RegisterPageMap: (handle: number, pageMapJson: string, expectedRendererFingerprint: string) => string;
@@ -1915,6 +1916,7 @@ export interface DocxodusWasmExports {
     ValidMoveTargets?: (handle: number, sourceAnchor: string) => string;
     DeleteRange: (handle: number, fromAnchorId: string, toAnchorIdExclusive: string) => string;
     DeleteSection: (handle: number, headingAnchorId: string) => string;
+    InsertContent: (handle: number, anchor: string, pos: string, contentJson: string) => string;
     InsertParagraph: (handle: number, anchor: string, pos: string, md: string) => string;
     /** `deletedTextSide`: "before" | "after" | "" (see {@link DeletedTextSide}); an engine older than issue #1958 ignores it. */
     SplitParagraph: (handle: number, anchor: string, offset: number, deletedTextSide?: string) => string;
@@ -2232,7 +2234,8 @@ export type EditErrorCode =
   | "internal_error"
   /** A failed edit's rollback also failed, so the document may be half-changed. Every later
    * mutation is refused with this code; close the session and reopen it from known-good bytes. */
-  | "session_corrupted";
+  | "session_corrupted"
+  | "invalid_content";
 
 export interface AnchorRef {
   id: string;
@@ -2934,7 +2937,7 @@ export interface ParagraphFormatOp {
   /** How `lineSpacing` is interpreted. Only meaningful alongside `lineSpacing` — set without
    * it, the op is rejected with `invalid_paragraph_format`. */
   lineSpacingRule?: LineSpacingRule;
-  /** Page-break-before: true to add, false to remove. */
+  /** Page break before (`w:pageBreakBefore`). Written explicitly only when it differs from the style's value. */
   pageBreakBefore?: boolean;
   /** Top paragraph border (`w:pBdr/w:top`). Omit to leave unchanged. */
   topBorder?: ParagraphBorderEdge;
@@ -3043,6 +3046,9 @@ export interface PageNumberingOp {
  * `top + bottom < height`; a violation fails with `invalid_page_setup` and touches nothing.
  */
 export interface PageSetupOp {
+  /** A named paper size, turned the way the page is (or as `landscape` says). An explicit width or height
+   *  wins over it. */
+  size?: "letter" | "legal" | "tabloid" | "executive" | "a3" | "a4" | "a5";
   /** Page width (`w:pgSz/@w:w`). */
   pageWidthTwips?: number;
   /** Page height (`w:pgSz/@w:h`). */
@@ -4798,6 +4804,7 @@ export type WorkerRequestType =
   | "getComments"
   | "getDocumentMetadata"
   | "getVersion"
+  | "createDocx"
   | "prepare"
   | "sessionOpen"
   | "sessionSetRevisionIdentities"
@@ -4992,6 +4999,15 @@ export interface WorkerGetVersionRequest extends WorkerRequestBase {
 }
 
 /**
+ * Request to create a document. Content and options travel in the engine's JSON form.
+ */
+export interface WorkerCreateDocxRequest extends WorkerRequestBase {
+  type: "createDocx";
+  contentJson: string;
+  optionsJson: string;
+}
+
+/**
  * Warm up the comparison code path so the next compare triggers no further
  * WASM assembly fetches. Carries no payload.
  */
@@ -5125,6 +5141,7 @@ export type WorkerRequest =
   | WorkerGetCommentsRequest
   | WorkerGetDocumentMetadataRequest
   | WorkerGetVersionRequest
+  | WorkerCreateDocxRequest
   | WorkerPrepareRequest
   | WorkerSessionOpenRequest
   | WorkerSessionSetRevisionIdentitiesRequest
@@ -5299,6 +5316,15 @@ export interface WorkerGetVersionResponse extends WorkerResponseBase {
 }
 
 /**
+ * Response from createDocx request.
+ */
+export interface WorkerCreateDocxResponse extends WorkerResponseBase {
+  type: "createDocx";
+  /** The new document's bytes */
+  documentBytes?: Uint8Array;
+}
+
+/**
  * Response from prepare request. Carries no payload beyond success/error.
  */
 export interface WorkerPrepareResponse extends WorkerResponseBase {
@@ -5388,6 +5414,7 @@ export type WorkerResponse =
   | WorkerGetCommentsResponse
   | WorkerGetDocumentMetadataResponse
   | WorkerGetVersionResponse
+  | WorkerCreateDocxResponse
   | WorkerPrepareResponse
   | WorkerSessionOpenResponse
   | WorkerSessionSetRevisionIdentitiesResponse

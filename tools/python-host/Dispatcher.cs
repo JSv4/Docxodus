@@ -95,6 +95,8 @@ internal static partial class Dispatcher
         "open_history_archive" => HistoryBindings.OpenArchive(args),
         "close_history" => HistoryBindings.Close(args),
         "history" => HistoryBindings.Invoke(args),
+        "create_blank_docx" => DocxB64(DocxSessionOps.CreateBlankDocx()),
+        "create_docx" => DocxB64(DocxSessionOps.CreateDocx(RawOrNull(args, "content"), RawOrNull(args, "options"))),
         "open_session" => OpenSession(args),
         "close_session" => CloseSession(args),
         "save" => Save(args),
@@ -169,6 +171,9 @@ internal static partial class Dispatcher
             Handle(args), Str(args, "matchText"), Str(args, "anchorId"),
             Int(args, "spanStart"), Int(args, "spanLength"), Str(args, "newInner")),
 
+        "insert_content" => DocxSessionOps.InsertContent(
+            Handle(args), DefaultedStr(args, "anchorId"), OptPos(args),
+            RawOrNull(args, "content") ?? throw new FormatException("args missing \"content\"")),
         "insert_paragraph" => DocxSessionOps.InsertParagraph(
             Handle(args), Str(args, "anchorId"), OptPos(args), Str(args, "markdown")),
         "split_paragraph" => DocxSessionOps.SplitParagraph(
@@ -614,8 +619,11 @@ internal static partial class Dispatcher
         var bytes = OptBool(args, "persistAnchorIds") is { } persist
             ? DocxSessionOps.Save(Handle(args), persist)
             : DocxSessionOps.Save(Handle(args));
-        return "{\"docxB64\":" + DocxSessionJson.JsonString(Convert.ToBase64String(bytes)) + "}";
+        return DocxB64(bytes);
     }
+
+    private static string DocxB64(byte[] bytes) =>
+        "{\"docxB64\":" + DocxSessionJson.JsonString(Convert.ToBase64String(bytes)) + "}";
 
     private static string ConvertToHtml(JsonElement args)
     {
@@ -897,6 +905,11 @@ internal static partial class Dispatcher
             throw new FormatException($"args missing array \"{name}\"");
         return v.GetRawText();
     }
+
+    /// <summary>A structured argument of any kind, as JSON; null when it is absent or null.</summary>
+    private static string? RawOrNull(JsonElement args, string name) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(name, out var v)
+            && v.ValueKind != JsonValueKind.Null ? v.GetRawText() : null;
 
     private static string RawObjectOrEmpty(JsonElement args, string name) =>
         args.ValueKind == JsonValueKind.Object && args.TryGetProperty(name, out var v)
@@ -1180,7 +1193,7 @@ internal static partial class Dispatcher
     private static bool IsMutation(string op) => op is
         "replace_text" or "delete_block" or "move_block" or "move_block_range" or "delete_range" or "delete_section"
         or "replace_text_range" or "replace_text_at_span" or "replace_text_at_span_with_format" or "replace_inner"
-        or "insert_paragraph" or "split_paragraph" or "merge_paragraphs" or "insert_horizontal_rule"
+        or "insert_content" or "insert_paragraph" or "split_paragraph" or "merge_paragraphs" or "insert_horizontal_rule"
         or "set_header_text" or "set_footer_text" or "insert_page_number_field"
         or "ensure_header_footer_visible" or "set_page_numbering" or "clear_page_numbering"
         or "set_header_footer_kind_enabled" or "set_page_setup"

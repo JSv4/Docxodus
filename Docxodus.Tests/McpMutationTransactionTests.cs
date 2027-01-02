@@ -1133,6 +1133,12 @@ public sealed class McpMutationTransactionTests : IDisposable
             WriteEntered.Set();
             ReleaseWrite.Wait();
         }
+
+        public bool Exists(string resolvedLocation) => true;
+
+        public void WriteNew(string resolvedLocation, byte[] bytes) => Write(resolvedLocation, bytes);
+
+        public void WriteOver(string resolvedLocation, string digest, byte[] bytes) => Write(resolvedLocation, bytes);
     }
 
     private sealed class TestSessionStore : IDisposable

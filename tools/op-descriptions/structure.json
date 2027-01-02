@@ -97,6 +97,23 @@
       }
     },
     {
+      "op": "insertContent",
+      "facade": "InsertContent",
+      "result": "EditResult",
+      "args": [
+        { "name": "anchorId", "type": "anchor", "required": false },
+        { "name": "position", "type": "position", "required": false, "default": "after" },
+        { "name": "content", "type": "content", "required": true }
+      ],
+      "transports": {
+        "wasm": { "method": "InsertContent" },
+        "npm": { "method": "insertContent" },
+        "python": { "method": "insert_content" },
+        "stdio": { "op": "insert_content" },
+        "mcp": { "tool": "docxodus_create", "action": "insert_content" }
+      }
+    },
+    {
       "op": "insertHorizontalRule",
       "facade": "InsertHorizontalRule",
       "result": "EditResult",

@@ -46,4 +46,22 @@ internal interface IDocumentStore
     /// <summary>Write bytes to an already-<see cref="Resolve"/>d location, creating or replacing it.</summary>
     /// <exception cref="McpToolException">The location cannot be written.</exception>
     void Write(string resolvedLocation, byte[] bytes);
+
+    /// <summary>Whether a document is already at an already-<see cref="Resolve"/>d location.</summary>
+    bool Exists(string resolvedLocation);
+
+    /// <summary>Write bytes to an already-<see cref="Resolve"/>d location that holds nothing yet. The
+    /// check and the write are one step, so a document that appears in between is not replaced.</summary>
+    /// <exception cref="McpToolException">A document is already there, or the location cannot be
+    /// written.</exception>
+    void WriteNew(string resolvedLocation, byte[] bytes);
+
+    /// <summary>Write bytes over the document at an already-<see cref="Resolve"/>d location while it still has
+    /// this <see cref="Digest"/>. The check and the write are one step. A write that fails puts back what
+    /// was there, if the storage still takes it.</summary>
+    /// <exception cref="McpToolException">The document has changed, or cannot be written.</exception>
+    void WriteOver(string resolvedLocation, string digest, byte[] bytes);
+
+    /// <summary>Tells a document's content from any other.</summary>
+    static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
 }

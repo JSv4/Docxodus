@@ -44,6 +44,7 @@ import type {
   WorkerGetCommentsResponse,
   WorkerGetDocumentMetadataResponse,
   WorkerGetVersionResponse,
+  WorkerCreateDocxResponse,
   WorkerPrepareResponse,
   WorkerSessionOpenResponse,
   WorkerSessionSetRevisionIdentitiesResponse,
@@ -77,6 +78,7 @@ import type {
   WorkerErrorCode,
   WorkerRequestOptions,
 } from "./types.js";
+import { contentJson, type CreateDocxOptions, type DocumentContent } from "./document-content.js";
 import { serializeVerificationRequest } from "./verification-request.js";
 
 export type { WorkerDocxodusOptions, WorkerErrorCode, WorkerRequestOptions } from "./types.js";
@@ -395,6 +397,13 @@ export interface WorkerDocxodus {
    * @returns Document metadata including sections, dimensions, and content counts
    */
   getDocumentMetadata(document: File | Uint8Array): Promise<DocumentMetadata>;
+
+  /**
+   * Create a Word document from scratch, off the main thread: `createDocx` with the same content and
+   * options. Without either, a blank document.
+   * @returns The new document's bytes
+   */
+  createDocx(content?: DocumentContent, options?: CreateDocxOptions): Promise<Uint8Array>;
 
   /**
    * Get version information about the library.
@@ -948,6 +957,16 @@ export async function createWorkerDocxodus(
           [bytes.buffer]
         );
         return requireField(response, "metadata");
+      },
+
+      async createDocx(content?: DocumentContent, options?: CreateDocxOptions): Promise<Uint8Array> {
+        const response = await send<WorkerCreateDocxResponse>({
+          id: generateId(),
+          type: "createDocx",
+          contentJson: contentJson(content),
+          optionsJson: contentJson(options),
+        });
+        return requireField(response, "documentBytes");
       },
 
       async getVersion(): Promise<VersionInfo> {

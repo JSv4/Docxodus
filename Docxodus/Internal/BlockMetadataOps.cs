@@ -149,8 +149,10 @@ internal static class BlockMetadataOps
     /// keeps) belongs to that paragraph's section. With no break after it, the body's trailing
     /// <c>w:sectPr</c>; <c>null</c> only when the body has none. Shared by every section read and
     /// edit: <c>GetSectionInfo</c>, <c>SetPageSetup</c>, the page-numbering and header/footer ops.
+    /// With <paramref name="after"/>, the one that governs what is put right after the element, which
+    /// is the next section's when the element ends its own.
     /// </summary>
-    internal static XElement? FindGoverningSectPr(XElement element)
+    internal static XElement? FindGoverningSectPr(XElement element, bool after = false)
     {
         var body = element.AncestorsAndSelf(W.body).FirstOrDefault();
         if (body is null) return null;
@@ -159,10 +161,10 @@ internal static class BlockMetadataOps
         // is its own break), else the first one after it, climbing out of table cells and
         // content controls on the way.
         var block = element.AncestorsAndSelf().LastOrDefault(e => e.Name == W.p || e.Name == W.sectPr) ?? element;
-        if (SectionBreakIn(block) is { } carried) return carried;
+        if (!after && SectionBreakIn(block) is { } carried) return carried;
         for (var node = block; node != body; node = node.Parent!)
             foreach (var next in node.ElementsAfterSelf())
-                if (SectionBreakIn(next) is { } after) return after;
+                if (SectionBreakIn(next) is { } later) return later;
         // Content after the trailing sectPr (invalid, but seen in the wild) still belongs to it.
         return body.Element(W.sectPr);
     }

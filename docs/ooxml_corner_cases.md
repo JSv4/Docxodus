@@ -11103,3 +11103,31 @@ So does a row holding text that a second move brought from elsewhere: that move 
 rejected, that row stays empty.
 
 Code: `RowsTheMoveBrought` in `Docxodus/Internal/RevisionOps.cs`. Tests: `DocxSessionRejectMovedTableTests`.
+
+## Header and footer references: the first-page header before the first-page footer
+
+```xml
+<w:sectPr>
+  <w:footerReference w:type="first" r:id="rFooter1"/>
+  <w:headerReference w:type="first" r:id="rHeader1"/>
+  <w:footerReference w:type="default" r:id="rFooter"/>
+  <w:headerReference w:type="default" r:id="rHeader"/>
+  …<w:titlePg/>
+</w:sectPr>
+```
+
+The schema takes a section's header and footer references in any order, and the file is valid either way. LibreOffice depends on
+it: a first-page footer that comes before the first-page header is not shown. The ordinary pair is shown in both orders.
+
+| | `first` footer before `first` header | `first` header before `first` footer |
+|---|---|---|
+| LibreOffice 24.2 | the first page has no footer | both shown |
+| Docxodus HTML | both shown | both shown |
+| Word | not captured; it writes the header first | both shown |
+
+Word writes the even and ordinary headers, then their footers, then the first page's header and footer. Docxodus put each new
+reference in front of the others, so a header and then a footer came out in the order LibreOffice drops. It writes Word's order
+now, in created documents and in `SetHeaderText` and `SetFooterText`.
+
+Code: `AddStoryReference` in `Docxodus/DocxSession.HeadersFooters.cs`. Test:
+`DocumentCreationTests.HeadersAndFooters_AreReferredToInTheOrderWordWrites`.

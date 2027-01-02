@@ -5,6 +5,7 @@ import {
   convertDocxToHtml,
   compareDocuments,
   compareDocumentsToHtml,
+  createDocx,
   getRevisions,
   getAnnotations,
   addAnnotation,
@@ -15,6 +16,7 @@ import {
   getDocumentMetadata,
   isInitialized,
 } from "./index.js";
+import type { CreateDocxOptions, DocumentContent } from "./document-content.js";
 import type {
   ConversionOptions,
   CompareOptions,
@@ -109,6 +111,8 @@ export interface UseDocxodusResult {
   isLoading: boolean;
   /** Error that occurred during initialization, if any */
   error: Error | null;
+  /** Create a DOCX from content and options (see `createDocx`) */
+  createDocx: (content?: DocumentContent, options?: CreateDocxOptions) => Promise<Uint8Array>;
   /** Convert DOCX to HTML */
   convertToHtml: (
     document: File | Uint8Array,
@@ -219,6 +223,16 @@ export function useDocxodus(wasmBasePath?: string): UseDocxodusResult {
       cancelled = true;
     };
   }, [wasmBasePath]);
+
+  const createDocxCallback = useCallback(
+    async (content?: DocumentContent, options?: CreateDocxOptions) => {
+      if (!isReady) {
+        throw new Error("Docxodus not initialized");
+      }
+      return createDocx(content, options);
+    },
+    [isReady]
+  );
 
   const convertToHtml = useCallback(
     async (document: File | Uint8Array, options?: ConversionOptions) => {
@@ -334,6 +348,7 @@ export function useDocxodus(wasmBasePath?: string): UseDocxodusResult {
     isReady,
     isLoading,
     error,
+    createDocx: createDocxCallback,
     convertToHtml,
     compare,
     compareToHtml,
@@ -348,6 +363,7 @@ export function useDocxodus(wasmBasePath?: string): UseDocxodusResult {
     isReady,
     isLoading,
     error,
+    createDocxCallback,
     convertToHtml,
     compare,
     compareToHtml,
