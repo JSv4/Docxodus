@@ -224,7 +224,8 @@ Text and structure (replace, split, merge, insert, delete), tables (insert/delet
 formatting (character ranges, paragraph styles, lists, borders), headers and footers, page numbering,
 footnotes and endnotes, annotations, bounded undo/redo, and a raw-OOXML escape hatch for anything
 the markdown subset can't express. Set `TrackedChanges = RenderInline` and edits are recorded
-as native tracked changes; one that can't be tracked is refused, not applied silently.
+as native tracked changes. Comments and annotations are applied directly, since they aren't
+revisions; any other edit that can't be tracked is refused, not applied silently.
 
 `DocxEditor` is the browser editor built on top of it — framework-agnostic TypeScript, WASM engine,
 no server:

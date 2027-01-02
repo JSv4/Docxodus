@@ -4,9 +4,10 @@
 <!-- mcp-name: io.github.JSv4/docxodus -->
 
 A Model Context Protocol (MCP) server that lets AI agents open, read, edit, compare and redline
-Word `.docx` files, and record edits as native tracked changes. While recording, an edit Word has
-no tracked form for, such as ticking a checkbox, is refused instead of applied silently. The server
-is built on [Docxodus](https://github.com/JSv4/Docxodus), the open-source Word engine, and runs
+Word `.docx` files, and record edits as native tracked changes. While recording, comments and
+annotations are applied directly, so rejecting the changes does not undo them; any other edit that
+can't be tracked, such as ticking a checkbox, is refused instead of applied silently. The server is
+built on [Docxodus](https://github.com/JSv4/Docxodus), the open-source Word engine, and runs
 entirely locally over stdio: no network calls, no telemetry, nothing leaves the machine it runs on.
 
 See `docs/architecture/docx_agent_server.md` for the full tool contract (every tool's
