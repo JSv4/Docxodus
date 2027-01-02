@@ -34,6 +34,11 @@ internal static class IrHasher
     private static readonly XName WpDocPr =
         (XNamespace)"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" + "docPr";
 
+    // pic:cNvPr/@id — the picture's own non-visual id inside the graphic. One real document renumbered it
+    // together with wp:docPr/@id after a drawing before it was removed, so it carries no content meaning either.
+    private static readonly XName PicCNvPr =
+        (XNamespace)"http://schemas.openxmlformats.org/drawingml/2006/picture" + "cNvPr";
+
     // Word 2010's drawing anchor/edit ids are likewise opaque per-edit identifiers rather than presentation
     // state. They are frequently added/removed by Word around an otherwise unchanged inline image.
     private static readonly XNamespace Wp14 =
@@ -266,9 +271,9 @@ internal static class IrHasher
         if (first.NextAttribute is null)
         {
             // Decide and rewrite while the attribute is still ATTACHED. ShouldStripAttribute consults
-            // attribute.Parent (the wp:docPr/@id rule) and a rewrite callback may too, so removing first
-            // would silently change the verdict — the LINQ chain below is likewise fully evaluated by
-            // ToList() before RemoveAttributes runs.
+            // attribute.Parent (the wp:docPr/@id, pic:cNvPr/@id and bookmark w:id rules) and a rewrite callback
+            // may too, so removing first would silently change the verdict — the LINQ chain below is likewise
+            // fully evaluated by ToList() before RemoveAttributes runs.
             var replacement = ShouldStripAttribute(first)
                 ? null
                 : attributeRewrite is null ? RewriteRelAttribute(first, resolver) : attributeRewrite(first);
@@ -326,6 +331,11 @@ internal static class IrHasher
         // CloneBlockLevelContentForHashing dropping wp:docPr/@id). Two otherwise-identical drawings whose
         // docPr ids differ (the WC-1940 / WC052-SmartArt case) must canonicalize equal.
         if (attribute.Name == "id" && attribute.Parent?.Name == WpDocPr)
+            return true;
+
+        // pic:cNvPr/@id — renumbered with wp:docPr/@id in one real document. While it was kept, an unchanged
+        // picture after a removed drawing hashed as a different picture, and the redline deleted and reinserted it.
+        if (attribute.Name == "id" && attribute.Parent?.Name == PicCNvPr)
             return true;
 
         // A bookmark's w:id only links its start to its end; the comparison renumbers colliding ids (issue #840),

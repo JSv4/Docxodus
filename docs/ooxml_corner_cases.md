@@ -2553,7 +2553,9 @@ endnotes and comments.
   drawings whose nearest common ancestor is an `mc:AlternateContent` are alternative copies of one
   object, so they keep sharing an id. Nothing in WordprocessingML refers to a `wp:docPr/@id`:
   hyperlinks (`a:hlinkClick`), charts and diagrams reach their parts through relationship ids.
-  `pic:cNvPr/@id` inside a graphic is a separate id space, unique only within its `a:graphicData`.
+  `pic:cNvPr/@id` inside a graphic is a separate id space, unique only within its `a:graphicData`; one
+  real document renumbered it together with `wp:docPr/@id`, observed but not reproduced (see "Compare: a picture's
+  non-visual id renumbered with its drawing id").
 - **VML element ids.** In each part, the first VML element to use an `id` keeps it. A later
   duplicate gets `_x0000_s` plus a number above the part's highest (for Word's `_x0000_sNNNN` form),
   or the id with a numeric suffix. Alternative copies share an id, as for drawings. An
@@ -3515,6 +3517,52 @@ keep the fallback and keep their pairing. `w:ptab` is read as an opaque inline a
 `A_tab_that_is_the_edit_stays_visible`, `Note_reference_still_pairs_in_full_context`),
 `Docxodus.Tests/Ir/Diff/IrBlockAlignerTests.cs` (`Rewrite_with_a_tab_or_break_is_replaced_like_plain_text`) and
 `Docxodus.Tests/DocxDiffTabBreakTests.cs`.
+
+## Compare: a picture's non-visual id renumbered with its drawing id
+
+### The corner case
+
+In one real Word document, after a figure was removed, the picture after it had its `wp:docPr/@id` and its own
+`pic:cNvPr/@id` one lower together; this was not reproduced in a controlled Word session. The canonical drawing
+form (`IrHasher`) ignored `wp:docPr/@id` but kept `pic:cNvPr/@id`, so an unchanged picture after the removed figure
+hashed as a different picture, and the redline deleted and reinserted it.
+
+### Minimal reproducer
+
+```xml
+<!-- original -->
+<w:p><w:r><w:drawing><wp:inline>…<wp:docPr id="2" name="Picture"/>…<pic:pic>
+  <pic:nvPicPr><pic:cNvPr id="2" name="Picture"/><pic:cNvPicPr/></pic:nvPicPr>
+  <pic:blipFill><a:blip r:embed="rIdB"/>…</pic:blipFill>…</pic:pic>…</wp:inline></w:drawing></w:r></w:p>
+<!-- revised: the same paragraph and image part, with id="1" on both wp:docPr and pic:cNvPr -->
+```
+
+### Behavior table
+
+| Consumer | The same picture, both ids renumbered |
+|---|---|
+| Word, saving a document after a figure is removed | renumbers `wp:docPr/@id` and `pic:cNvPr/@id` together: observed in one real report, not reproduced in a controlled session |
+| Word Compare | not verified |
+| LibreOffice | not verified |
+| Docxodus before | picture deleted and reinserted |
+| Docxodus after | picture unchanged |
+
+### Analysis
+
+`pic:cNvPr/@id` numbers the picture inside its graphic, a separate id space from `wp:docPr/@id` (see "Drawings
+from both compared documents share one set of drawing ids"). In that document it was rewritten when the drawings
+were renumbered, so it carries no content, and the canonical form now drops it next to the `wp:docPr/@id` rule.
+The picture's name, its image part and the rest of the drawing still tell two pictures apart.
+
+### Relevant code
+
+- `Docxodus/Ir/IrHasher.cs` — `ShouldStripAttribute`.
+
+### Tests
+
+`Docxodus.Tests/Ir/IrHasherTests.cs` (`Canonicalize_PicCNvPrId_Stripped`) and `Docxodus.Tests/DocxDiffDrawingIdTests.cs`
+(`Compare_PictureWithARenumberedNonVisualId_IsUnchanged`). The IR snapshots of `HC042-Image-Png` and `DB007-Notes`
+change in the `drawingDigest` and `contentHash` of their picture blocks.
 
 ## Compare: rejecting a moved and edited paragraph (#1716)
 

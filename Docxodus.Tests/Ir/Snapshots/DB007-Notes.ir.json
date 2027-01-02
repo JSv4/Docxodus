@@ -75,7 +75,7 @@
         {
           "anchor": "p:body:6e7a5b86548a916d758b6db36852edf1",
           "type": "paragraph",
-          "contentHash": "d38939b317722aa72ffdaf84f8a3ec4781fbd51049f5245baaa4ed6befe48d7c",
+          "contentHash": "26cc7cb8ead826c608252763f7102620dfcb3f0d47ea84d9f62f7b21e80e6583",
           "formatFingerprint": "025cdaa86ad0bdea7e82be9606896037044edcf6bc951452e8bd5e5b6cf83415",
           "format": {
             "styleId": "Note"
@@ -85,7 +85,7 @@
               "kind": "image",
               "partUri": "/word/media/image1.tmp",
               "imageBytesHash": "cf08418a918d1ff7fd4fa6e7fdf4db044e2801b8ec6ee37530ed6d953d5033f8",
-              "drawingDigest": "b0d2e7babbd322a2ab8f0c9632db3dbcdd0cb49e853eb731f2f76755d201ca81",
+              "drawingDigest": "62e9b10dc763edd2f05e91297c99fa3a9ec9511ac67d0830dec9932f064220e5",
               "widthEmu": 3019425,
               "heightEmu": 1625522,
               "altText": "Picture 4",
@@ -239,7 +239,7 @@
         {
           "anchor": "p:body:db39746482d68145ed0965effe660cc6",
           "type": "paragraph",
-          "contentHash": "f7531cf57ca64659b2fc6d3c707cd3c5e27a198bcc9e70c3de415924e98bef55",
+          "contentHash": "607506e600d32fc3e19697243697bb9c3c544f78f687f196a676e1d33597b1d3",
           "formatFingerprint": "f0607f064007a2abae9ca027a7d87f4783b6b3a4d8d7ed6f6dfcfb13986dbf1e",
           "format": {},
           "inlines": [
@@ -247,7 +247,7 @@
               "kind": "image",
               "partUri": "/word/media/image2.tmp",
               "imageBytesHash": "f2a9310b0715ed7d3cab2386cef9af09e4ff955efa436901f0405f06f2426d8e",
-              "drawingDigest": "e9ffdc0f930f64018c263db5be6f1efed0587c8e125f9881114f9b544d8e7bc5",
+              "drawingDigest": "b8568353e1ac5e68c6eb3bd39f7a1821ec593547b5b92f688ab1907d1763a5f0",
               "widthEmu": 899160,
               "heightEmu": 2247900,
               "altText": "Picture 5",
