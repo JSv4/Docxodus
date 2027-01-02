@@ -1748,8 +1748,9 @@ function collapseEmptySelectionAtAtomLink(block: HTMLElement): boolean {
   return true;
 }
 
-/** What a composition over a selection holding field atoms took, until the composition ends. */
-const composedOver = new WeakMap<HTMLElement, TakenSelection>();
+/** What a composition over a selection holding field atoms took, and the block's entry in `editedTexts` before that, until
+ *  the composition ends. */
+const composedOver = new WeakMap<HTMLElement, TakenSelection & { edited?: { text: string; places: number[] } }>();
 
 /** An IME composition over a selection holding a field atom composed nothing (issue #1886): the browser does not
  *  compose over a non-editable box. The selection goes first, so the composition starts at a caret; a composition
@@ -1758,8 +1759,9 @@ function composeBesideFields(ev: CompositionEvent): void {
   const block = ev.currentTarget as HTMLElement;
   composedOver.delete(block);
   if (collapseEmptySelectionAtAtomLink(block)) return;
+  const edited = editedTexts.get(block);
   const taken = takeSelectionHoldingFields(block);
-  if (taken) composedOver.set(block, taken);
+  if (taken) composedOver.set(block, { ...taken, edited });
 }
 
 /** A composition that ends committing no text leaves what `composeBesideFields` took where it was, selected. Each
@@ -1785,7 +1787,6 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
     return mark;
   });
   at.collapse(true);
-  const back = contentOffsetOf(block, at.startContainer, at.startOffset);
   at.insertNode(content);
   rejoin(head, before, "append");
   rejoin(tail, after, "prepend");
@@ -1793,7 +1794,9 @@ function restoreCancelledComposition(ev: CompositionEvent): void {
   if (placed) at.setStartBefore(start), at.setEndAfter(end);
   start.remove();
   end.remove();
-  noteEdit(block, back); // no input event says it is back
+  // The text is as it was before the composition.
+  if (taken.edited) editedTexts.set(block, taken.edited);
+  else editedTexts.delete(block);
   if (!placed) return;
   const selection = block.ownerDocument.defaultView?.getSelection();
   selection?.removeAllRanges();

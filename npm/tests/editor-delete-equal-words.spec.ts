@@ -244,16 +244,28 @@ test.describe('the word deleted is the one removed when more is edited before th
       ['Hoist {red }**red **red red pennant.', () => remove(page, 'red ', 2), 'Hoist red red **red **-[red ]red pennant.'],
       ['Hoist {red }**red **red red pennant.', async () => { await select(page, 'pennant', 0); await page.keyboard.type('z'); },
         'Hoist red red **red **red red +[z]pennant.'],
+      // Text typed before, and then composed over with the field and both words.
+      ['Hoist z{} **red **red pennant.', () => remove(page, 'red '), 'Hoist +[y]z1Yes -[**red **]red pennant.'],
     ] as const) {
       await open(page, content, true);
-      await page.evaluate(() => {
+      const typed = content.includes('z{');
+      if (typed) { await select(page, 'z', 0); await page.keyboard.type('y'); }
+      await page.evaluate((typed) => {
         const w = window as any;
         w.block.focus();
         const range = document.createRange();
         range.selectNode(w.block.querySelector('[contenteditable="false"]'));
+        if (typed) {
+          const nodes: Text[] = [];
+          const walker = document.createTreeWalker(w.block, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+          const first = nodes.find((node) => node.data.includes('y'))!, last = nodes.find((node) => node.data.includes('pennant'))!;
+          range.setStart(first, first.data.indexOf('y'));
+          range.setEnd(last, last.data.indexOf('pennant'));
+        }
         window.getSelection()!.removeAllRanges();
         window.getSelection()!.addRange(range);
-      });
+      }, typed);
       await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
       await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
       await edit();
