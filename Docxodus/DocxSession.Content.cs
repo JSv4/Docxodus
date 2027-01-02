@@ -807,8 +807,8 @@ public sealed partial class DocxSession
     }
 
     /// <summary>Why Word has no such font size, or null.</summary>
-    private static string? FontSizeError(double? points) => points is <= 0 or > 1638
-        ? string.Create(CultureInfo.InvariantCulture, $"fontSizePts is {points}; expected more than 0 and at most 1638") : null;
+    private static string? FontSizeError(double? points) => points is null or (>= 1 and <= 1638)
+        ? null : string.Create(CultureInfo.InvariantCulture, $"fontSizePts is {points}; expected 1 to 1638");
 
     private FormatOp CheckedFont(FormatOp font, string where)
     {
@@ -1146,7 +1146,7 @@ public sealed partial class DocxSession
     private static void ReferToStory(XElement sectPr, HeaderFooterKind kind, bool isHeader, string partId, bool repeats = false)
     {
         StoryReference(sectPr, kind, isHeader)?.Remove();
-        sectPr.AddFirst(new XElement(isHeader ? W.headerReference : W.footerReference,
+        AddStoryReference(sectPr, new XElement(isHeader ? W.headerReference : W.footerReference,
             new XAttribute(W.type, HeaderFooterTypeValue(kind)), new XAttribute(R.id, partId),
             repeats ? new XAttribute(Repeats, true) : null));
     }

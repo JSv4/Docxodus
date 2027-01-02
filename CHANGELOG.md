@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Inserted markdown defines the styles it names. On a document without them, which includes any that had not used them yet, a `##` heading, `>` quote, fenced code block or inline code put in by `InsertParagraph`, a table cell, a note, a comment or a header looked like body text in Word, and `ReplaceText` refused a quote or a code block with `unknown_style`. The same goes for the `Header` and `Footer` styles `SetHeaderText` and `SetFooterText` name, which give the centre and right tab stops. A fenced code block in a document with no `Code` paragraph style is now in Word's `HTMLPreformatted`.
+- A first-page footer set after the first-page header shows in LibreOffice. `SetHeaderText` and `SetFooterText` wrote the references of a section in an order that made LibreOffice leave it out.
 - `SetParagraphFormat` and `InsertHorizontalRule` refuse a border whose style, colour, size or space Word has no value for. They wrote it, and the file was invalid.
 - `SetParagraphFormat` with `PageBreakBefore = false` turns off a page break that comes from the paragraph's style; it only removed one set on the paragraph itself.
 - A fenced code block in inserted markdown ends at the line that closes it. A shorter run of backticks inside a longer fence ended it early, and a fence that nothing closed lost its last line.

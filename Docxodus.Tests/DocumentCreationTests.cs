@@ -641,6 +641,32 @@ public class DocumentCreationTests
         Assert.DoesNotContain("Repeats", created.Body.ToString());
     }
 
+    /// <summary>LibreOffice shows no first-page footer whose reference comes before the first-page header's,
+    /// whichever way they were added.</summary>
+    [Fact]
+    public void HeadersAndFooters_AreReferredToInTheOrderWordWrites()
+    {
+        static IEnumerable<string> References(byte[] bytes)
+        {
+            using var package = new Package(bytes);
+            return package.Body.Descendants(W + "sectPr").First().Elements().TakeWhile(e => e.Name.LocalName.EndsWith("Reference"))
+                .Select(e => $"{(string?)e.Attribute(W + "type")} {e.Name.LocalName.Replace("Reference", "")}").ToList();
+        }
+        var expected = new[] { "even header", "default header", "even footer", "default footer", "first header", "first footer" };
+
+        Assert.Equal(expected, References(DocxSession.CreateDocxBytes(["Text."],
+            new DocumentOptions { Header = ["H"], Footer = ["F"], FirstPageHeader = [], EvenPageFooter = ["E"] })));
+
+        using var session = new DocxSession(DocxSession.CreateDocxBytes(["Text."]));
+        var id = FirstParagraph(session);
+        foreach (var kind in new[] { HeaderFooterKind.First, HeaderFooterKind.Default, HeaderFooterKind.Even })
+        {
+            Ok(session.SetHeaderText(id, kind, "H"));
+            Ok(session.SetFooterText(id, kind, "F"));
+        }
+        Assert.Equal(expected, References(session.Save()));
+    }
+
     /// <summary>An even header that differs from the ordinary one, if only in its look, is the document's
     /// design for even pages: a later section that changes the ordinary header keeps it.</summary>
     [Fact]
@@ -1091,9 +1117,9 @@ public class DocumentCreationTests
     [InlineData("""[{"type":"list","items":["a"],"start":"7"}]""", "content[0].start: expected a whole number, got \"7\"")]
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"text":1}]}]""", "content[0].levels[0].text: expected a string, got 1")]
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"start":"7"}]}]""", "content[0].levels[0].start: expected a whole number, got \"7\"")]
-    [InlineData("""[{"type":"paragraph","text":"x","fontSizePts":100000}]""", "content[0]: fontSizePts is 100000; expected more than 0 and at most 1638")]
-    [InlineData("""[{"type":"paragraph","fontSizePts":100000}]""", "content[0]: fontSizePts is 100000; expected more than 0")]
-    [InlineData("""[{"type":"paragraph","text":["a",{"text":"b","fontSizePts":0}]}]""", "content[0].text[1]: fontSizePts is 0; expected more than 0")]
+    [InlineData("""[{"type":"paragraph","text":"x","fontSizePts":100000}]""", "content[0]: fontSizePts is 100000; expected 1 to 1638")]
+    [InlineData("""[{"type":"paragraph","fontSizePts":100000}]""", "content[0]: fontSizePts is 100000; expected 1 to 1638")]
+    [InlineData("""[{"type":"paragraph","text":["a",{"text":"b","fontSizePts":0}]}]""", "content[0].text[1]: fontSizePts is 0; expected 1 to 1638")]
     [InlineData("""[{"type":"horizontalRule","size":-1}]""", "content[0]: border size is -1; expected eighths of a point, 0 or more")]
     [InlineData("""[{"type":"paragraph","text":"x","topBorder":{"space":32}}]""", "content[0]: border space is 32; expected 0 to 31 points")]
     [InlineData("""[{"type":"paragraph","text":"x","bottomBorder":{"style":"wavy"}}]""", "content[0]: border style is \"wavy\"; expected single, double, dashed, dotted, thick")]
@@ -1127,8 +1153,8 @@ public class DocumentCreationTests
 
     [Theory]
     [InlineData("""{"page":{"size":"a9"}}""", "page: unknown paper size 'a9'; expected one of letter")]
-    [InlineData("""{"styles":{"A":{"fontSizePts":-4}}}""", "styles.A: fontSizePts is -4; expected more than 0 and at most 1638")]
-    [InlineData("""{"fontSizePts":1639}""", "fontSizePts is 1639; expected more than 0 and at most 1638")]
+    [InlineData("""{"styles":{"A":{"fontSizePts":-4}}}""", "styles.A: fontSizePts is -4; expected 1 to 1638")]
+    [InlineData("""{"fontSizePts":1639}""", "fontSizePts is 1639; expected 1 to 1638")]
     [InlineData("""{"page":{"pageWidthTwips":40000}}""", "page: sizes, margins and distances must be at most 31680 twips (22 inches)")]
     [InlineData("""{"page":{"size":42}}""", "page.size: expected a string, got 42")]
     [InlineData("""{"page":{"marginLeftTwips":9000,"marginRightTwips":9000}}""", "page: left + right margins")]

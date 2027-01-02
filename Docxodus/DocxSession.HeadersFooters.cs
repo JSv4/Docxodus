@@ -232,6 +232,20 @@ public sealed partial class DocxSession
         }
     }
 
+    /// <summary>Add a header or footer reference to a section, in the order Word writes them: even and
+    /// ordinary headers, then their footers, then the first page's two. The schema takes any order, but
+    /// LibreOffice shows no first-page footer that comes before the first-page header (see
+    /// docs/ooxml_corner_cases.md).</summary>
+    private static void AddStoryReference(XElement sectPr, XElement reference)
+    {
+        static int Rank(XElement r) => (string?)r.Attribute(W.type) switch { "first" => 4, "even" => 0, _ => 1 }
+            + (r.Name == W.footerReference ? 2 : 0);
+        var before = sectPr.Elements().LastOrDefault(e =>
+            (e.Name == W.headerReference || e.Name == W.footerReference) && Rank(e) < Rank(reference));
+        if (before is null) sectPr.AddFirst(reference);
+        else before.AddAfterSelf(reference);
+    }
+
     private EditResult SetHeaderFooterText(bool isHeader, string anchorId, HeaderFooterKind kind, string markdownPayload)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
@@ -344,8 +358,7 @@ public sealed partial class DocxSession
             {
                 part = isHeader ? main.AddNewPart<HeaderPart>() : main.AddNewPart<FooterPart>();
                 existingRef?.Remove();
-                // Header/footer references lead the CT_SectPr sequence, so AddFirst is schema-ordered.
-                sectPr.AddFirst(new XElement(refName,
+                AddStoryReference(sectPr, new XElement(refName,
                     new XAttribute(W.type, typeVal),
                     new XAttribute(R.id, main.GetIdOfPart(part))));
             }
