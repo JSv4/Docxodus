@@ -1,7 +1,7 @@
 {
   "name": "docxodus",
   "version": "0.0.0",
-  "description": "Render, edit, diff and redline Word .docx files from JavaScript or TypeScript, in the browser or Node — DOCX to HTML, a block editor, Word-grade redlines with tracked changes, and anchor-addressed markdown for LLM agents. Plain ES modules with bundled types; WebAssembly inside, no server.",
+  "description": "The open-source Word engine for JavaScript and TypeScript: create, edit, diff and redline .docx files with native tracked changes, in the browser or Node. DOCX to HTML, a Word-style editor, and markdown for AI agents. ES modules with types, no server.",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

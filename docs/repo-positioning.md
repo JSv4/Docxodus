@@ -9,6 +9,30 @@ leads with a fork credit, and contains none of the words people actually search 
 for a DOCX viewer, a browser-side Word editor, or a way to let an LLM edit a contract would never
 find it, and if they landed on it they would not recognize what they had.
 
+### The one sentence
+
+> Docxodus is the open-source Word engine for AI agents and the apps around them: it edits an existing
+> .docx in place, leaves the rest of the file as it was, and can record edits as native Word tracked
+> changes.
+
+Every introduction calls Docxodus **the open-source Word engine** and mentions tracked changes, then
+says what that surface adds. Search engines and assistants summarise whichever page they read, so
+pages that disagree ("toolkit", "OOXML engine", "fork of OpenXmlPowerTools") come back as a blend of
+all three. `discoverability.test.mjs` checks each introduction.
+
+Agent editing leads because most readers know Word libraries that generate a new document, and assume
+this is another. Comparing, rendering and creating documents support it. Claims that are easy to
+overstate:
+
+| Say | Not | Because |
+|---|---|---|
+| Creates new documents, in .NET and JavaScript | Creates documents everywhere | Python and MCP open an existing file ([#2044](https://github.com/JSv4/Docxodus/issues/2044)) |
+| Records edits as tracked changes | Records every edit | Word has no tracked form for some, such as a checkbox or the default tab stop. While recording, those are refused, not applied silently; comments and annotations are applied directly |
+| PDF export | PDF export in the browser | It runs through Node and a pinned Chromium |
+| Zero-config MCP server, with the .NET 10 SDK | Zero-config MCP server, alone | `dnx` comes with the SDK, and without it the first run fails |
+| Fills placeholders and content controls | Fills templates from XML data | `DocumentAssembler` was removed in 10.0.0 |
+| Names what it does | The only tool that does it | Adeu, Safe Docx and SuperDoc also record agent edits as tracked changes |
+
 ---
 
 ## 1. Apply these
@@ -18,11 +42,11 @@ and the ⚙ next to *About* on the repo home page).
 
 ### Repository description
 
-> Swiss-army toolkit for .docx — faithful DOCX→HTML rendering, an in-browser block editor, Word-grade redlines with native tracked changes, and anchor-addressed markdown for LLM agents. .NET, WASM/TypeScript, Python, CLI.
+> The open-source Word engine: render, edit, diff and redline .docx with native tracked changes, in .NET, the browser, Python or MCP. Part of the Open Source Legal stack.
 
-218 characters (GitHub allows 350). It leads with the noun people search for (`.docx`), names all four
-capabilities, and closes with the runtimes — which is what a developer scanning search results needs
-in order to rule the project in or out.
+This is the live description. It opens with the name used everywhere else, names the capabilities, and
+closes with the runtimes — which is what a developer scanning search results needs in order to rule
+the project in or out.
 
 ### Topics
 
@@ -55,13 +79,21 @@ Settings → General → Social preview. Without one, every link to the repo —
 newsletter — renders as a grey placeholder. `docs/images/redline.png` cropped to 1280×640 is the
 strongest candidate: it is instantly legible as "this diffs contracts" even at thumbnail size.
 
+### Old NuGet versions
+
+Each version on nuget.org keeps its own page, with the description and README it was published with,
+and names itself as the canonical URL. Every `Docxodus` version before 16.1.0 advertises XLSX, those
+before 13.0.0 also say `WmlComparer` is available, and search results quote them. Unlisting a version
+takes it out of search, and NuGet Gallery marks an unlisted page `noindex`; a project pinned to it still
+restores. It needs the package owner's sign-in or API key, and can be undone.
+
 ---
 
 ## 2. What is already applied in-repo
 
 | File | Field | Why |
 |---|---|---|
-| `README.md` | whole file | Rewritten around the four capabilities, each with a real screenshot |
+| `README.md` | whole file | Opens with an agent's edit and what it did to a real contract, then the capabilities, each with a real screenshot |
 | `npm/package.json` | `description`, `keywords` | npm search ranks heavily on both; the old description mentioned only comparison and conversion |
 | `Docxodus/Docxodus.csproj` | `Description`, `PackageTags` | NuGet search ranks on tags; the old description was one sentence about the fork |
 | `python/pyproject.toml` | `description`, `keywords`, `classifiers`, `urls` | PyPI search; the project page's sidebar links |
@@ -96,7 +128,7 @@ weight the README and the description far more.
 | `docx to html`, `word to html c#`, `docx viewer javascript` | Description, topics, README H2, npm description |
 | `docx diff`, `word document compare`, `redline generator`, `tracked changes api` | Description, topics, README H2, NuGet tags |
 | `edit docx in browser`, `docx editor javascript`, `word editor react` | Topics, README H2, npm keywords |
-| `docx javascript`, `docx diff nodejs`, `compare word documents typescript` | README lede ("It's JavaScript"), npm description and keywords, `llms.txt` |
+| `docx javascript`, `docx diff nodejs`, `compare word documents typescript` | README lede ("From JavaScript it is an ordinary package"), npm description and keywords, `llms.txt` |
 | `llm edit word document`, `docx for agents`, `docx markdown`, `docx mcp server` | Description, topics, README H2 ("For AI agents"), PyPI keywords, `llms.txt` |
 | `blackline`, `compare contracts`, `docx to pdf node` | README body, NuGet/npm tags, npm-export description |
 | `openxml sdk alternative`, `openxmlpowertools .net 8` | README body (the fork lineage is a real search path — keep it, just not in the lede) |
@@ -149,12 +181,13 @@ directories need a separate submission and how to make it.
 | Section | Job |
 |---|---|
 | Tagline + badges | Answer "what is this" in one line and "is it alive" in one glance |
+| Example + comparison table | Show one agent edit, what it changed in a real contract, and why the usual routes lose something |
 | Positioning paragraph + diagram | Establish that it is one engine with several surfaces, not several tools |
-| Four capability sections | Each opens with a **real screenshot**, then explains what the screenshot proves |
 | For AI agents | Route an agent to a surface; MCP configuration; link to `llms.txt` |
+| Four capability sections | Each opens with a **real screenshot**, then explains what the screenshot proves |
 | Get started | Four runtimes, four snippets, none longer than six lines |
 | Where it runs | The package/install table a developer scrolls to find |
-| What else is in the box | The long tail (merge, split, templates, regex replace) without burying the headline |
+| What else is in the box | The long tail (new documents, merge, split, regex replace) without burying the headline |
 | Documentation | Route the reader into `docs/architecture/` |
 
 **Screenshots carry this README.** A document toolkit is judged on output fidelity, and no prose
@@ -163,8 +196,9 @@ substitutes for showing a real redlined contract. Every image is captured from t
 ipsum — because a synthetic sample invites the reader to assume it only works on synthetic samples.
 
 **Code is kept deliberately thin.** Long inline examples go stale the moment a signature changes and
-nobody notices, because a README is not compiled or tested. Snippets show shape only; anything
-longer lives in `docs/`, in `npm/examples/`, or in the test suite, where it is exercised.
+nobody notices, because a README is not compiled or tested. The opening example is the exception: a
+test runs it. Other snippets show shape only; anything longer lives in `docs/`, in `npm/examples/`, or
+in the test suite, where it is exercised.
 
 ---
 
@@ -174,6 +208,7 @@ Every claim in the README should be traceable to something checked in:
 
 | Claim | Source |
 |---|---|
+| What the opening example changes, and the 40 of 44 untouched files | `python/tests/test_readme_example.py` runs the example as printed |
 | Redline change types in the screenshot | The screenshot is the render of a `DocxDiff.Compare` output |
 | `accept ≡ right`, `reject ≡ left` | `DocxDiffOps.AcceptRevisions`/`RejectRevisions` + round-trip tests |
 | Editor structural-op timings | Measured numbers in `CHANGELOG.md` and `docs/architecture/editor_ui_surface.md` |

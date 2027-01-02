@@ -76,5 +76,5 @@ Engine that compares, edits and renders Word documents with native tracked chang
 **awesome-mcp-servers**, in File Systems beside the other Word servers, once the Glama listing is live:
 
 ```markdown
-- [JSv4/Docxodus](https://github.com/JSv4/Docxodus) [![JSv4/Docxodus MCP server](https://glama.ai/mcp/servers/JSv4/Docxodus/badges/score.svg)](https://glama.ai/mcp/servers/JSv4/Docxodus) #️⃣ 🏠 🍎 🪟 🐧 - Open, search, edit, comment on, compare and redline Word .docx files, with every edit recorded as a native tracked change.
+- [JSv4/Docxodus](https://github.com/JSv4/Docxodus) [![JSv4/Docxodus MCP server](https://glama.ai/mcp/servers/JSv4/Docxodus/badges/score.svg)](https://glama.ai/mcp/servers/JSv4/Docxodus) #️⃣ 🏠 🍎 🪟 🐧 - Open, search, edit, comment on, compare and redline Word .docx files, with edits recorded as native tracked changes.
 ```

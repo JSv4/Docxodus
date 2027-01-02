@@ -153,6 +153,42 @@ test('the landing page carries valid structured data and one canonical URL', () 
   assert.equal(repoFileFor(llmsLink), 'docs/llms.txt');
 });
 
+test('every page and package introduces Docxodus as the same thing', () => {
+  // A search engine or an assistant summarises whichever of these it read last, so they agree.
+  const meta = (file) => read(file).match(/<meta name="description" content="([^"]*)"/)[1];
+  const opening = (file) => read(file).slice(0, 900);
+  const introductions = {
+    'README.md': opening('README.md'),
+    'npm/README.md': opening('npm/README.md'),
+    'python/README.md': opening('python/README.md'),
+    'tools/mcp-server/README.md': opening('tools/mcp-server/README.md'),
+    'docs/llms.txt': llms.split('\n')[2],
+    'npm description': JSON.parse(read('npm/package.json')).description,
+    'NuGet description': read('Docxodus/Docxodus.csproj').match(/<Description>([^<]*)</)[1],
+    'PyPI description': read('python/pyproject.toml').match(/^description = "([^"]*)"/m)[1],
+    'demo page': meta('docs/demo/index.html'),
+    'demo structured data': JSON.parse(read('docs/demo/index.html')
+      .match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]).description,
+    'site root': meta('docs/index.html'),
+  };
+  for (const [where, text] of Object.entries(introductions)) {
+    assert.match(text, /open-source Word engine/i, `${where} does not call Docxodus the open-source Word engine`);
+    assert.match(text, /tracked/i, `${where} does not mention tracked changes`);
+    // Heritage belongs at the end of the README; in an introduction it reads as the headline.
+    assert.doesNotMatch(text, /\bfork|OpenXmlPowerTools|Open-Xml-PowerTools/i, `${where} leads with the fork`);
+  }
+});
+
+test('a removed module is named only to say it was removed', () => {
+  // Old package pages still describe these, and summaries of Docxodus repeat them.
+  for (const file of ['README.md', 'npm/README.md', 'python/README.md', 'tools/mcp-server/README.md', 'docs/llms.txt']) {
+    for (const paragraph of read(file).split(/\n\s*\n|\n(?=- )/)) {
+      if (!/WmlComparer|DocumentAssembler|SpreadsheetWriter|PresentationBuilder/.test(paragraph)) continue;
+      assert.match(paragraph, /\bremoved\b/, `${file} presents a removed module as current: ${paragraph.slice(0, 120)}`);
+    }
+  }
+});
+
 test('package search metadata names only what the packages do', () => {
   // SpreadsheetML and PresentationML support was removed; tags outlived it once.
   const removed = /\b(xlsx|excel|pptx|powerpoint|spreadsheet|presentation)\b/i;
