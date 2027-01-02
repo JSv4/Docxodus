@@ -307,15 +307,7 @@ public sealed partial class DocxSession
         _history.RecordPreOp(TakeSnapshot());
         try
         {
-            var relationship = OwnedPartRelationships.FindOrAddImagePart(
-                _doc!, owner.Value.Part, imageBytes, binary.ContentType!, binary.Format);
-            var docPrId = NextDocumentPropertyId();
-            var drawing = BuildImageDrawing(relationship.RelationshipId, docPrId,
-                widthEmu, heightEmu, options.AltText, options.Title,
-                options.Placement, layout);
-            var run = new XElement(W.r,
-                new XElement(W.rPr, new XElement(W.noProof)),
-                drawing);
+            var run = BuildImageRun(owner.Value.Part, imageBytes, binary, widthEmu, heightEmu, options, layout);
             // Under render_inline the picture is a tracked insertion: rejecting the revision removes
             // the run, and the orphan sweep drops the media part only that run referenced.
             var inserted = _trackedChanges == TrackedChangeMode.RenderInline
@@ -324,7 +316,7 @@ public sealed partial class DocxSession
             InsertInlineElementAtOffset(paragraph, characterOffset, inserted);
             UnidHelper.AssignToSelfAndDescendants(inserted);
             InvalidateProjectionCache();
-            var imageId = ImagePublicId(owner.Value, drawing);
+            var imageId = ImagePublicId(owner.Value, run.Element(W.drawing)!);
             return new EditResult { Success = true, ImageId = imageId,
                 Modified = new[] { anchor.Anchor } };
         }
@@ -332,6 +324,19 @@ public sealed partial class DocxSession
         {
             return FailInternal(ex, anchorId);
         }
+    }
+
+    /// <summary>A run holding the picture, with its media part and relationship on
+    /// <paramref name="part"/>.</summary>
+    private XElement BuildImageRun(OpenXmlPart part, byte[] imageBytes, ValidatedImageData binary,
+        long widthEmu, long heightEmu, ImageInsertOptions options, FloatingImageLayout? layout)
+    {
+        var relationship = OwnedPartRelationships.FindOrAddImagePart(
+            _doc!, part, imageBytes, binary.ContentType!, binary.Format);
+        return new XElement(W.r,
+            new XElement(W.rPr, new XElement(W.noProof)),
+            BuildImageDrawing(relationship.RelationshipId, NextDocumentPropertyId(),
+                widthEmu, heightEmu, options.AltText, options.Title, options.Placement, layout));
     }
 
     public EditResult ReplaceImage(string imageId, byte[] imageBytes)

@@ -59,6 +59,12 @@ public static partial class DocxSessionBridge
     [JSExport]
     public static byte[] CreateBlankDocx() => DocxSessionOps.CreateBlankDocx();
 
+    /// <summary>Create a complete DOCX as bytes from content and document options (each in the shared
+    /// JSON form, or "" for none).</summary>
+    [JSExport]
+    public static byte[] CreateDocx(string contentJson, string optionsJson) =>
+        DocxSessionOps.CreateDocx(contentJson, optionsJson);
+
     [JSExport]
     public static string Project(int handle) => DocxSessionOps.Project(handle);
 
@@ -422,6 +428,12 @@ public static partial class DocxSessionBridge
     [JSExport]
     public static string DeleteSection(int h, string headingAnchorId) =>
         DocxSessionOps.DeleteSection(h, headingAnchorId);
+
+    /// <summary>Insert structured content (the shared JSON form) beside <paramref name="anchor"/>, or at
+    /// the end of the document when it is "".</summary>
+    [JSExport]
+    public static string InsertContent(int h, string anchor, string posStr, string contentJson) =>
+        DocxSessionOps.InsertContent(h, anchor, DocxSessionJson.ParseOptionalPos(posStr), contentJson);
 
     [JSExport]
     public static string InsertParagraph(int h, string anchor, string posStr, string md) =>

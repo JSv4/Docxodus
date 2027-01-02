@@ -1151,7 +1151,7 @@ public sealed partial class DocxSession
                     MarkParagraphContentAndMark(paragraph, W.ins, author, date);
             }
 
-            foreach (var n in newElements) PromoteHyperlinkRelationships(n);
+            foreach (var n in newElements) FinishPayloadParagraph(n);
 
             InvalidateProjectionCache();
             return new EditResult

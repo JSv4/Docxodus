@@ -2195,6 +2195,14 @@ public sealed partial class DocxSession : IDisposable
             MarkTrackedStructuredContentChild(nested, stamp);
     }
 
+    /// <summary>What every paragraph built from a payload needs once it is in the document: the
+    /// built-in styles it names defined, and its links' addresses made relationships.</summary>
+    private void FinishPayloadParagraph(XElement paragraph)
+    {
+        Internal.StyleFactory.EnsureReferencedStyles(_doc!, paragraph);
+        PromoteHyperlinkRelationships(paragraph);
+    }
+
     private void PromoteHyperlinkRelationships(XElement paragraph)
     {
         var owner = Internal.OwnedPartRelationships.FindOwner(_doc!, paragraph)
@@ -2579,7 +2587,8 @@ public sealed partial class DocxSession : IDisposable
                 pPr.Add(new XElement(W.pStyle, new XAttribute(W.val, "Quote")));
                 break;
             case Internal.ParserBlockKind.Code:
-                pPr.Add(new XElement(W.pStyle, new XAttribute(W.val, "Code")));
+                pPr.Add(new XElement(W.pStyle,
+                    new XAttribute(W.val, Internal.StyleFactory.CodeBlockStyleFor(_doc))));
                 break;
             // List items declare numbering, not a style. The builder has no view of the
             // payload's other blocks or the insertion point's neighbours, both of which decide

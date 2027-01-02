@@ -83,12 +83,12 @@ internal static class NumberingFactory
 
     /// <summary>
     /// Create a NEW <c>w:num</c> instance of <paramref name="fmt"/>'s definition that starts at
-    /// <paramref name="start"/> on level 0 — one list, sequenced on its own, the way Word gives
+    /// <paramref name="start"/> on <paramref name="level"/> — one list, sequenced on its own, the way Word gives
     /// each list its own instance. Unlike <see cref="EnsureNumbering"/> it mints no shared
     /// instance, so an instance that stops being referenced can be pruned together with the
     /// definition it was the only user of. Returns the new numId.
     /// </summary>
-    public static int CreateNumberingInstance(WordprocessingDocument doc, ListFormat fmt, int start)
+    public static int CreateNumberingInstance(WordprocessingDocument doc, ListFormat fmt, int start, int level = 0)
     {
         var (part, root, abstractId) = EnsureAbstractNum(doc, fmt);
         int numId = NextId(root, "num", "numId");
@@ -96,7 +96,7 @@ internal static class NumberingFactory
             new XAttribute(W + "numId", numId),
             new XElement(W + "abstractNumId", new XAttribute(W + "val", abstractId)),
             new XElement(W + "lvlOverride",
-                new XAttribute(W + "ilvl", 0),
+                new XAttribute(W + "ilvl", level),
                 new XElement(W + "startOverride", new XAttribute(W + "val", start))));
         WordprocessingMLUtil.InsertNumberingChildInOrder(root, num);
         part.PutXDocument();
@@ -573,6 +573,12 @@ internal static class NumberingFactory
             Array.IndexOf(LvlChildOrder, e.Name.LocalName) is var i && i >= 0 && i < index);
         if (after is null) lvl.AddFirst(child); else after.AddAfterSelf(child);
     }
+
+    /// <summary>Link level <paramref name="level"/> of <paramref name="abstractNum"/> to the paragraph
+    /// style that numbers through it (<c>w:lvl/w:pStyle</c>).</summary>
+    internal static void LinkLevelToStyle(XElement abstractNum, int level, string styleId) =>
+        SetLvlChild(abstractNum.Elements(W + "lvl").First(e => LevelOf(e) == level),
+            new XElement(W + "pStyle", new XAttribute(W + "val", styleId)));
 
     /// <summary>
     /// Write <paramref name="spec"/> into level <c>spec.Level</c> of <paramref name="abstractNum"/>

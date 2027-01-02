@@ -366,8 +366,8 @@ public sealed partial class DocxSession
             // A retained final paragraph took over the last payload paragraph's content; the
             // payload paragraphs that were placed in the story are the created ones.
             var createdParagraphs = retained is null ? paras : paras.Take(paras.Count - 1).ToList();
-            foreach (var p in createdParagraphs) PromoteHyperlinkRelationships(p);
-            if (retained is not null) PromoteHyperlinkRelationships(retained);
+            foreach (var p in createdParagraphs) FinishPayloadParagraph(p);
+            if (retained is not null) FinishPayloadParagraph(retained);
             foreach (var relationshipId in oldHyperlinkIds)
                 Internal.OwnedPartRelationships.DeleteReferenceRelationshipIfOrphaned(part, relationshipId, R.id);
             Internal.OwnedPartRelationships.SweepOrphanedImages(part);
@@ -658,36 +658,42 @@ public sealed partial class DocxSession
     /// </remarks>
     public EditResult SetPageNumbering(string anchorId, PageNumberingOp op)
     {
-        if (op.Start is { } s && s < 0)
-            return EditResult.Fail(EditErrorCode.InvalidPageNumbering,
-                "page-number start cannot be negative", anchorId);
-        if (op.Format is { } f && !Internal.NumberFormats.IsPageNumberFormat(f))
-            return EditResult.Fail(EditErrorCode.InvalidPageNumbering,
-                $"{f} cannot format a page number", anchorId);
+        if (PageNumberingError(op) is { } invalid)
+            return EditResult.Fail(EditErrorCode.InvalidPageNumbering, invalid, anchorId);
 
-        return EditGoverningSectPr(anchorId, "SetPageNumbering", sectPr =>
+        return EditGoverningSectPr(anchorId, "SetPageNumbering", sectPr => WritePageNumbering(sectPr, op));
+    }
+
+    /// <summary>Why <paramref name="op"/> cannot be written, or null.</summary>
+    private static string? PageNumberingError(PageNumberingOp op) =>
+        op.Start is < 0 ? "page-number start cannot be negative"
+        : op.Format is { } f && !Internal.NumberFormats.IsPageNumberFormat(f) ? $"{f} cannot format a page number"
+        : null;
+
+    /// <summary>Write the non-null fields of <paramref name="op"/> into <paramref name="sectPr"/>; false
+    /// when it already holds them.</summary>
+    private static bool WritePageNumbering(XElement sectPr, PageNumberingOp op)
+    {
+        var existing = sectPr.Element(W.pgNumType);
+        var start = op.Start?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var fmt = op.Format is { } pf ? Internal.NumberFormats.ToOoxml(pf) : null;
+
+        if (existing is not null
+            && (start is null || (string?)existing.Attribute(W.start) == start)
+            && (fmt is null || (string?)existing.Attribute(W.fmt) == fmt))
+            return false;
+        if (existing is null && start is null && fmt is null)
+            return false;
+
+        var pgNumType = existing;
+        if (pgNumType is null)
         {
-            var existing = sectPr.Element(W.pgNumType);
-            var start = op.Start?.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var fmt = op.Format is { } pf ? Internal.NumberFormats.ToOoxml(pf) : null;
-
-            if (existing is not null
-                && (start is null || (string?)existing.Attribute(W.start) == start)
-                && (fmt is null || (string?)existing.Attribute(W.fmt) == fmt))
-                return false;
-            if (existing is null && start is null && fmt is null)
-                return false;
-
-            var pgNumType = existing;
-            if (pgNumType is null)
-            {
-                pgNumType = new XElement(W.pgNumType);
-                WordprocessingMLUtil.InsertSectPrChildInOrder(sectPr, pgNumType);
-            }
-            if (start is not null) pgNumType.SetAttributeValue(W.start, start);
-            if (fmt is not null) pgNumType.SetAttributeValue(W.fmt, fmt);
-            return true;
-        });
+            pgNumType = new XElement(W.pgNumType);
+            WordprocessingMLUtil.InsertSectPrChildInOrder(sectPr, pgNumType);
+        }
+        if (start is not null) pgNumType.SetAttributeValue(W.start, start);
+        if (fmt is not null) pgNumType.SetAttributeValue(W.fmt, fmt);
+        return true;
     }
 
     /// <summary>
@@ -794,6 +800,14 @@ public sealed partial class DocxSession
         int curHeight = Read(pgSz, W.h, 15840);
         bool curLandscape = string.Equals((string?)pgSz?.Attribute(W.orient), "landscape", StringComparison.Ordinal);
 
+        // A named size keeps the sheet's orientation: it stands in for the current size, turned the
+        // way the page is, so Landscape below rotates it as it would any page.
+        if (op.Size is { } size)
+        {
+            var (shortEdge, longEdge) = PaperEdgesTwips(size);
+            (curWidth, curHeight) = curWidth > curHeight ? (longEdge, shortEdge) : (shortEdge, longEdge);
+        }
+
         int width = op.PageWidthTwips ?? curWidth;
         int height = op.PageHeightTwips ?? curHeight;
         bool landscape = op.Landscape ?? curLandscape;
@@ -825,7 +839,7 @@ public sealed partial class DocxSession
 
         // w:pgSz is touched only when the op names size/orientation; w:pgMar only when it names a
         // margin. An op that touches neither is a no-op even on a section with no elements at all.
-        bool touchesSize = explicitSize || op.Landscape is not null;
+        bool touchesSize = explicitSize || op.Size is not null || op.Landscape is not null;
         bool touchesMargins = op.MarginTopTwips is not null || op.MarginBottomTwips is not null
             || op.MarginLeftTwips is not null || op.MarginRightTwips is not null
             || op.HeaderDistanceTwips is not null || op.FooterDistanceTwips is not null;
@@ -866,6 +880,19 @@ public sealed partial class DocxSession
 
         return changed;
     }
+
+    /// <summary>A named paper size's short and long edge, as Word writes them.</summary>
+    private static (int Short, int Long) PaperEdgesTwips(PaperSize size) => size switch
+    {
+        PaperSize.Letter => (12240, 15840),
+        PaperSize.Legal => (12240, 20160),
+        PaperSize.Tabloid => (15840, 24480),
+        PaperSize.Executive => (10440, 15120),
+        PaperSize.A3 => (16838, 23811),
+        PaperSize.A4 => (11906, 16838),
+        PaperSize.A5 => (8391, 11906),
+        _ => throw new PageSetupException($"unknown paper size: {size}"),
+    };
 
     /// <summary>Set (or, for a null value, remove) an attribute; true when the element changed.</summary>
     private static bool SetAttr(XElement element, XName name, string? value)

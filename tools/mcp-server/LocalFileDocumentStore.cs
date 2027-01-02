@@ -79,7 +79,30 @@ internal sealed class LocalFileDocumentStore : IDocumentStore
         }
     }
 
-    public void Write(string resolvedLocation, byte[] bytes)
+    public void Write(string resolvedLocation, byte[] bytes) =>
+        Write(resolvedLocation, bytes, FileMode.Create);
+
+    public bool Exists(string resolvedLocation) =>
+        File.Exists(resolvedLocation) || Directory.Exists(resolvedLocation);
+
+    public void WriteNew(string resolvedLocation, byte[] bytes)
+    {
+        if (Exists(resolvedLocation)) throw AlreadyExists(resolvedLocation);
+        try
+        {
+            Write(resolvedLocation, bytes, FileMode.CreateNew);
+        }
+        catch (McpToolException) when (Exists(resolvedLocation))
+        {
+            throw AlreadyExists(resolvedLocation);
+        }
+    }
+
+    private static McpToolException AlreadyExists(string resolvedLocation) =>
+        new($"'{resolvedLocation}' already exists, and a new document never replaces a file unasked. Use another "
+            + "path, open that file to edit it, or open the new document with overwrite: true.");
+
+    private static void Write(string resolvedLocation, byte[] bytes, FileMode mode)
     {
         try
         {
@@ -87,7 +110,8 @@ internal sealed class LocalFileDocumentStore : IDocumentStore
             // can only ever create directories within scope.
             var dir = Path.GetDirectoryName(resolvedLocation);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllBytes(resolvedLocation, bytes);
+            using var file = new FileStream(resolvedLocation, mode, FileAccess.Write, FileShare.Read);
+            file.Write(bytes);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {

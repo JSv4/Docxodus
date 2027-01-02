@@ -776,7 +776,11 @@ internal static class DocxSessionJson
     {
         if (string.IsNullOrEmpty(json)) return new FormatOp();
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
+        return ParseFormatOp(doc.RootElement);
+    }
+
+    public static FormatOp ParseFormatOp(JsonElement root)
+    {
         return new FormatOp
         {
             Bold = TryGetBoolNullable(root, "bold"),
@@ -796,7 +800,7 @@ internal static class DocxSessionJson
     }
 
     /// <summary>
-    /// Parse a <see cref="PageSetupOp"/> from <c>{ pageWidthTwips?, pageHeightTwips?, landscape?,
+    /// Parse a <see cref="PageSetupOp"/> from <c>{ size?, pageWidthTwips?, pageHeightTwips?, landscape?,
     /// marginTopTwips?, marginBottomTwips?, marginLeftTwips?, marginRightTwips?,
     /// headerDistanceTwips?, footerDistanceTwips? }</c>. An omitted field stays null ("leave this
     /// attribute unchanged").
@@ -814,6 +818,9 @@ internal static class DocxSessionJson
         if (root.ValueKind != JsonValueKind.Object) return new PageSetupOp();
         return new PageSetupOp
         {
+            Size = ParseToken<PaperSize?>(TryGetString(root, "size", null), "paper size", null,
+                ("letter", PaperSize.Letter), ("legal", PaperSize.Legal), ("tabloid", PaperSize.Tabloid),
+                ("executive", PaperSize.Executive), ("a3", PaperSize.A3), ("a4", PaperSize.A4), ("a5", PaperSize.A5)),
             PageWidthTwips = TryGetIntNullable(root, "pageWidthTwips"),
             PageHeightTwips = TryGetIntNullable(root, "pageHeightTwips"),
             Landscape = TryGetBoolNullable(root, "landscape"),
@@ -900,7 +907,11 @@ internal static class DocxSessionJson
     {
         if (string.IsNullOrEmpty(json)) return new ParagraphFormatOp();
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
+        return ParseParagraphFormatOp(doc.RootElement);
+    }
+
+    public static ParagraphFormatOp ParseParagraphFormatOp(JsonElement root)
+    {
         ParagraphAlignment? align = ParseParagraphAlignment(TryGetString(root, "alignment", null));
         LineSpacingRule? lineRule = ParseToken<LineSpacingRule?>(
             TryGetString(root, "lineSpacingRule", null), "lineSpacingRule", null,
@@ -931,7 +942,7 @@ internal static class DocxSessionJson
 
     /// <summary>"left" | "center" | "right" | "justify" (alias "both"); absent → null ("leave
     /// unchanged").</summary>
-    private static ParagraphAlignment? ParseParagraphAlignment(string? token) =>
+    internal static ParagraphAlignment? ParseParagraphAlignment(string? token) =>
         ParseToken<ParagraphAlignment?>(token, "alignment", null,
             ("left", ParagraphAlignment.Left), ("center", ParagraphAlignment.Center),
             ("right", ParagraphAlignment.Right), ("justify", ParagraphAlignment.Justify),
@@ -941,9 +952,11 @@ internal static class DocxSessionJson
     /// Parse a <see cref="ParagraphBorderEdge"/> from a named object property
     /// ({ style?, size?, color?, space? }), or null when the property is absent/not an object.
     /// </summary>
-    public static ParagraphBorderEdge? ParseBorderEdge(JsonElement root, string name)
+    public static ParagraphBorderEdge? ParseBorderEdge(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Object ? ParseBorderEdge(e) : null;
+
+    public static ParagraphBorderEdge ParseBorderEdge(JsonElement e)
     {
-        if (!root.TryGetProperty(name, out var e) || e.ValueKind != JsonValueKind.Object) return null;
         return new ParagraphBorderEdge
         {
             Style = TryGetString(e, "style", null),
@@ -1194,7 +1207,11 @@ internal static class DocxSessionJson
     {
         if (string.IsNullOrEmpty(json)) return new ImageInsertOptions();
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        return ParseImageInsertOptions(document.RootElement);
+    }
+
+    public static ImageInsertOptions ParseImageInsertOptions(JsonElement root)
+    {
         RequireObject(root, "image options");
         return new ImageInsertOptions
         {
@@ -3166,19 +3183,24 @@ internal static class DocxSessionJson
         foreach (var e in root.EnumerateArray())
         {
             if (e.ValueKind != JsonValueKind.Object) throw new ArgumentException("each list level must be an object");
-            specs.Add(new ListLevelSpec
-            {
-                Level = TryGetIntNullable(e, "level") ?? throw new ArgumentException("each list level needs its \"level\" (0-8)"),
-                Format = TryGetString(e, "format", null),
-                Text = TryGetString(e, "text", null),
-                Start = TryGetIntNullable(e, "start"),
-                NumberPositionTwips = TryGetIntNullable(e, "numberPositionTwips"),
-                TextPositionTwips = TryGetIntNullable(e, "textPositionTwips"),
-                Legal = TryGetBoolNullable(e, "legal"),
-            });
+            specs.Add(ParseListLevelSpec(e));
         }
         return specs;
     }
+
+    /// <summary>One level object. Its <c>level</c> is required unless the caller gives the
+    /// <paramref name="defaultLevel"/> its place implies.</summary>
+    internal static ListLevelSpec ParseListLevelSpec(JsonElement e, int? defaultLevel = null) => new()
+    {
+        Level = TryGetIntNullable(e, "level") ?? defaultLevel
+            ?? throw new ArgumentException("each list level needs its \"level\" (0-8)"),
+        Format = TryGetString(e, "format", null),
+        Text = TryGetString(e, "text", null),
+        Start = TryGetIntNullable(e, "start"),
+        NumberPositionTwips = TryGetIntNullable(e, "numberPositionTwips"),
+        TextPositionTwips = TryGetIntNullable(e, "textPositionTwips"),
+        Legal = TryGetBoolNullable(e, "legal"),
+    };
 
     public static string SerializeListMembershipOrNull(ListMembership? list)
     {

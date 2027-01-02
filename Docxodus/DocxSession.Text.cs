@@ -2574,6 +2574,9 @@ public sealed partial class DocxSession
                 });
                 TrackListPropertyMutation(element, oldPPr!, insertedNumPr: true);
             }
+            // (only what this payload names: the paragraph may have named a missing style already)
+            foreach (var run in parsed.Blocks.SelectMany(b => b.RunElements))
+                Internal.StyleFactory.EnsureReferencedStyles(_doc!, run);
             PromoteHyperlinkRelationships(element);
             if (hyperlinkOwner is { } owner)
             {
@@ -2609,14 +2612,14 @@ public sealed partial class DocxSession
     /// paragraphs and for list items, whose declaration is numbering rather than a style
     /// (see <see cref="AssignPayloadListNumbering"/>).
     /// </summary>
-    private static string? DeclaredBlockStyleId(Internal.ParserBlockKind kind) => kind switch
+    private string? DeclaredBlockStyleId(Internal.ParserBlockKind kind) => kind switch
     {
         Internal.ParserBlockKind.Heading1 or Internal.ParserBlockKind.Heading2
             or Internal.ParserBlockKind.Heading3 or Internal.ParserBlockKind.Heading4
             or Internal.ParserBlockKind.Heading5 or Internal.ParserBlockKind.Heading6 =>
             $"Heading{(int)kind - (int)Internal.ParserBlockKind.Heading1 + 1}",
         Internal.ParserBlockKind.Quote => "Quote",
-        Internal.ParserBlockKind.Code => "Code",
+        Internal.ParserBlockKind.Code => Internal.StyleFactory.CodeBlockStyleFor(_doc),
         _ => null,
     };
 

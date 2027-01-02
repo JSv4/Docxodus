@@ -1,5 +1,7 @@
 #nullable enable
 
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
 using DocumentFormat.OpenXml.Packaging;
@@ -21,6 +23,15 @@ internal static class StyleFactory
 
     /// <summary>The run-style id that inline code references.</summary>
     public const string CodeStyleId = "Code";
+
+    /// <summary>Word's built-in paragraph style for preformatted text, which a code block wears.</summary>
+    public const string CodeBlockStyleId = "HTMLPreformatted";
+
+    /// <summary>The character style links wear.</summary>
+    public const string HyperlinkStyleId = "Hyperlink";
+
+    /// <summary>The style of an ordinary bordered table.</summary>
+    public const string TableGridStyleId = "TableGrid";
 
     /// <summary>
     /// Find-or-create the document's <see cref="StyleDefinitionsPart"/>. word/styles.xml is
@@ -250,7 +261,8 @@ internal static class StyleFactory
     /// <summary>
     /// Ensure a <em>paragraph</em> style with id <paramref name="styleId"/> exists, synthesizing a
     /// canonical definition for the well-known Word built-ins (<c>Title</c>, <c>Subtitle</c>,
-    /// <c>Heading1</c>–<c>Heading9</c>) when missing. Returns <c>true</c> if the style now exists
+    /// <c>Heading1</c>–<c>Heading9</c>, <c>Quote</c>, <c>HTMLPreformatted</c>, <c>ListParagraph</c>,
+    /// <c>Caption</c>, <c>Header</c>, <c>Footer</c>) when missing. Returns <c>true</c> if the style now exists
     /// (was already defined, or was just created); <c>false</c> for an unrecognized custom id, which
     /// the caller surfaces as <c>UnknownStyle</c> (a document can't define an arbitrary style from a
     /// bare id). Headings carry an <c>outlineLvl</c> so the converter renders them as h1–h9. An
@@ -313,54 +325,291 @@ internal static class StyleFactory
     /// <summary>Canonical definition for a well-known built-in paragraph style, or null if unknown.</summary>
     private static XElement? BuiltInParagraphStyle(string styleId)
     {
-        if (styleId == "Title")
-            return ParagraphStyle(styleId, "Title", outlineLvl: null, bold: false, halfPoints: 56, color: "2E74B5");
-        if (styleId == "Subtitle")
-            return ParagraphStyle(styleId, "Subtitle", outlineLvl: null, bold: false, halfPoints: 28, color: "5A5A5A");
-        if (styleId.StartsWith("Heading") &&
-            int.TryParse(styleId.Substring("Heading".Length), out int n) && n is >= 1 and <= 9)
+        switch (styleId)
+        {
+            case "Title":
+                return ParagraphStyle(styleId, "Title", Spacing(240, 0), RunLook(56, "2E74B5"));
+            case "Subtitle":
+                return ParagraphStyle(styleId, "Subtitle", Spacing(240, 0), RunLook(28, "5A5A5A"));
+            case "Quote":
+                return ParagraphStyle(styleId, "Quote", new[] { Spacing(200, 160), Indent(864, 864) },
+                    new[] { new XElement(W + "i") }.Concat(RunLook(null, "404040")));
+            case CodeBlockStyleId:
+                return ParagraphStyle(styleId, "HTML Preformatted", SingleSpacing(after: 160), MonospaceLook(20));
+            case "ListParagraph":
+                return ParagraphStyle(styleId, "List Paragraph",
+                    new[] { Indent(720, null), new XElement(W + "contextualSpacing") }, RunLook(null, null), next: null);
+            case "Caption":
+                return ParagraphStyle(styleId, "caption", Spacing(0, 200),
+                    new[] { new XElement(W + "i") }.Concat(RunLook(18, "44546A")));
+            case "Header":
+            case "Footer":
+                return RunningStoryStyle(styleId, StandardTextWidthTwips);
+        }
+        if (styleId.StartsWith("Heading", StringComparison.Ordinal) &&
+            int.TryParse(styleId.AsSpan("Heading".Length), out int n) && n is >= 1 and <= 9)
         {
             // Sizes taper from 16pt down to 11pt; accent colour for the top two levels.
             int[] half = { 32, 26, 24, 24, 22, 22, 22, 22, 22 };
-            return ParagraphStyle(styleId, $"heading {n}", outlineLvl: n - 1,
-                bold: true, halfPoints: half[n - 1], color: n <= 2 ? "2E74B5" : "1F4D78");
+            return ParagraphStyle(styleId, $"heading {n}",
+                new[]
+                {
+                    new XElement(W + "keepNext"), new XElement(W + "keepLines"), Spacing(240, 0),
+                    new XElement(W + "outlineLvl", new XAttribute(W + "val", n - 1)),
+                },
+                new[] { new XElement(W + "b") }.Concat(RunLook(half[n - 1], n <= 2 ? "2E74B5" : "1F4D78")));
         }
         return null;
     }
 
+    /// <summary>The text width of a US-Letter page with one-inch margins, which Word's built-in
+    /// header, footer and contents styles set their tab stops for.</summary>
+    internal const int StandardTextWidthTwips = 9360;
+
+    /// <summary>The built-in paragraph styles <see cref="EnsureParagraphStyle"/> can define, for an error
+    /// that lists what a caller may name.</summary>
+    internal const string BuiltInParagraphStyles =
+        "Title, Subtitle, Heading1-Heading9, Quote, Caption, ListParagraph, " + CodeBlockStyleId + ", Header, Footer";
+
+    /// <summary>Word's Header/Footer style: a centre tab stop in the middle of a text
+    /// <paramref name="textWidth"/> twips wide and a right one at its edge.</summary>
+    private static XElement RunningStoryStyle(string styleId, int textWidth) =>
+        ParagraphStyle(styleId, styleId.ToLowerInvariant(),
+            new[] { RunningStoryTabs(textWidth, replacing: null), SingleSpacing() }, RunLook(null, null), next: null);
+
+    /// <summary>The tab stops of a header or footer over text <paramref name="textWidth"/> twips wide,
+    /// taking away those for a width of <paramref name="replacing"/>.</summary>
+    internal static XElement RunningStoryTabs(int textWidth, int? replacing)
+    {
+        XElement Tab(string kind, int position) => new XElement(W + "tab",
+            new XAttribute(W + "val", kind), new XAttribute(W + "pos", position));
+        var tabs = new List<XElement> { Tab("center", textWidth / 2), Tab("right", textWidth) };
+        if (replacing is { } old) tabs.AddRange(new[] { Tab("clear", old / 2), Tab("clear", old) });
+        return new XElement(W + "tabs", tabs.OrderBy(tab => (int)tab.Attribute(W + "pos")!));
+    }
+
+    /// <summary>Find-or-create the Header or Footer style, for text <paramref name="textWidth"/> twips
+    /// wide, and return the width its right tab stop is for. A style the document defines is left as it
+    /// is; one without the built-in's pair of stops counts as fitting any width.</summary>
+    public static int EnsureRunningStoryStyle(WordprocessingDocument doc, bool isHeader, int textWidth)
+    {
+        if (doc.MainDocumentPart is not { } main) return textWidth;
+        var part = EnsureStylesPart(main);
+        var root = part.GetXDocument().Root!;
+        var styleId = isHeader ? "Header" : "Footer";
+        if (AddStyleIfMissing(root, styleId, RunningStoryStyle(styleId, textWidth)))
+            part.PutXDocument();
+        var stops = root.Elements(W + "style").First(s => (string?)s.Attribute(W + "styleId") == styleId)
+            .Elements(W + "pPr").Elements(W + "tabs").Elements(W + "tab").ToList();
+        return stops.Count == 2 && (string?)stops[1].Attribute(W + "val") == "right"
+            && int.TryParse((string?)stops[1].Attribute(W + "pos"), out var edge) ? edge : textWidth;
+    }
+
+    /// <summary>Find-or-create the character style links wear.</summary>
+    public static void EnsureHyperlinkStyle(WordprocessingDocument doc)
+    {
+        if (doc.MainDocumentPart is not { } main) return;
+        var part = EnsureStylesPart(main);
+        if (AddStyleIfMissing(part.GetXDocument().Root!, HyperlinkStyleId,
+                new XElement(W + "style",
+                    new XAttribute(W + "type", "character"),
+                    new XAttribute(W + "styleId", HyperlinkStyleId),
+                    new XElement(W + "name", new XAttribute(W + "val", "Hyperlink")),
+                    new XElement(W + "uiPriority", new XAttribute(W + "val", "99")),
+                    new XElement(W + "unhideWhenUsed"),
+                    new XElement(W + "rPr",
+                        new XElement(W + "color", new XAttribute(W + "val", "0563C1")),
+                        new XElement(W + "u", new XAttribute(W + "val", "single"))))))
+            part.PutXDocument();
+    }
+
+    /// <summary>Find-or-create <c>TableGrid</c>, the style of a table Word's Insert Table makes, and
+    /// the <c>TableNormal</c> default it builds on (which gives every cell its side margins).</summary>
+    public static void EnsureTableGridStyle(WordprocessingDocument doc)
+    {
+        if (doc.MainDocumentPart is not { } main) return;
+        var part = EnsureStylesPart(main);
+        var root = part.GetXDocument().Root!;
+        static XElement Margin(string edge, int width) => new XElement(W + edge,
+            new XAttribute(W + "w", width), new XAttribute(W + "type", "dxa"));
+        bool added = !root.Elements(W + "style").Any(s =>
+                (string?)s.Attribute(W + "type") == "table" && (string?)s.Attribute(W + "default") is "1" or "true")
+            && AddStyleIfMissing(root, "TableNormal", new XElement(W + "style",
+                new XAttribute(W + "type", "table"),
+                new XAttribute(W + "default", "1"),
+                new XAttribute(W + "styleId", "TableNormal"),
+                new XElement(W + "name", new XAttribute(W + "val", "Normal Table")),
+                new XElement(W + "uiPriority", new XAttribute(W + "val", "99")),
+                new XElement(W + "semiHidden"),
+                new XElement(W + "unhideWhenUsed"),
+                new XElement(W + "tblPr",
+                    new XElement(W + "tblInd", new XAttribute(W + "w", 0), new XAttribute(W + "type", "dxa")),
+                    new XElement(W + "tblCellMar",
+                        Margin("top", 0), Margin("left", 108), Margin("bottom", 0), Margin("right", 108)))));
+        added |= AddStyleIfMissing(root, TableGridStyleId, new XElement(W + "style",
+            new XAttribute(W + "type", "table"),
+            new XAttribute(W + "styleId", TableGridStyleId),
+            new XElement(W + "name", new XAttribute(W + "val", "Table Grid")),
+            new XElement(W + "basedOn", new XAttribute(W + "val", "TableNormal")),
+            new XElement(W + "uiPriority", new XAttribute(W + "val", "39")),
+            new XElement(W + "pPr", SingleSpacing()),
+            new XElement(W + "tblPr",
+                new XElement(W + "tblBorders",
+                    new[] { "top", "left", "bottom", "right", "insideH", "insideV" }.Select(edge =>
+                        new XElement(W + edge,
+                            new XAttribute(W + "val", "single"), new XAttribute(W + "sz", 4),
+                            new XAttribute(W + "space", 0), new XAttribute(W + "color", "auto")))))));
+        if (added) part.PutXDocument();
+    }
+
+    /// <summary>Find-or-create every built-in style <paramref name="paragraph"/>, freshly built, names
+    /// and the document does not define. A name without a definition is a phantom: Word shows the
+    /// text in the default style.</summary>
+    public static void EnsureReferencedStyles(WordprocessingDocument doc, XElement paragraph)
+    {
+        if ((string?)paragraph.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") is { } styleId)
+            EnsureParagraphStyle(doc, styleId);
+        if (paragraph.Descendants(W + "rStyle").Any(s => (string?)s.Attribute(W + "val") == CodeStyleId))
+            EnsureCodeCharacterStyle(doc);
+    }
+
+    /// <summary>The paragraph style a fenced code block wears: the document's own <c>Code</c> paragraph
+    /// style, or Word's <c>HTML Preformatted</c>. (A <c>Code</c> style is usually the character one
+    /// inline code wears, which cannot style a paragraph.)</summary>
+    public static string CodeBlockStyleFor(WordprocessingDocument? doc) =>
+        doc?.MainDocumentPart?.StyleDefinitionsPart?.GetXDocument().Root?.Elements(W + "style").Any(s =>
+            (string?)s.Attribute(W + "styleId") == CodeStyleId
+            && (string?)s.Attribute(W + "type") is null or "paragraph") == true
+            ? CodeStyleId
+            : CodeBlockStyleId;
+
+    /// <summary>
+    /// What Word writes into every new document and a blank one from
+    /// <see cref="BlankDocumentFactory"/> leaves out: body text spaced 8pt apart at 1.08 lines, the
+    /// default character and table styles, and the current compatibility mode (without one, Word opens
+    /// a document in the mode of Word 2007). Also the default font and size the caller asks for.
+    /// </summary>
+    public static void WriteNewDocumentDefaults(WordprocessingDocument doc, string? fontFamily, double? fontSizePts)
+    {
+        var main = doc.MainDocumentPart!;
+        var part = EnsureStylesPart(main);
+        var root = part.GetXDocument().Root!;
+        var defaults = root.Element(W + "docDefaults")!;
+        var rPr = defaults.Element(W + "rPrDefault")!.Element(W + "rPr")!;
+        if (!string.IsNullOrEmpty(fontFamily))
+            foreach (var attribute in rPr.Element(W + "rFonts")!.Attributes().ToList()) attribute.Value = fontFamily;
+        if (fontSizePts is { } points)
+        {
+            var halfPoints = (int)Math.Max(1, Math.Round(points * 2, MidpointRounding.AwayFromZero));
+            rPr.Element(W + "sz")!.SetAttributeValue(W + "val", halfPoints);
+            rPr.Element(W + "szCs")!.SetAttributeValue(W + "val", halfPoints);
+        }
+        defaults.Element(W + "pPrDefault")!.ReplaceAll(new XElement(W + "pPr",
+            new XElement(W + "spacing", new XAttribute(W + "after", 160),
+                new XAttribute(W + "line", 259), new XAttribute(W + "lineRule", "auto"))));
+        AddStyleIfMissing(root, "DefaultParagraphFont", new XElement(W + "style",
+            new XAttribute(W + "type", "character"), new XAttribute(W + "default", "1"),
+            new XAttribute(W + "styleId", "DefaultParagraphFont"),
+            new XElement(W + "name", new XAttribute(W + "val", "Default Paragraph Font")),
+            new XElement(W + "uiPriority", new XAttribute(W + "val", "1")),
+            new XElement(W + "semiHidden"), new XElement(W + "unhideWhenUsed")));
+        EnsureTableGridStyle(doc);
+        part.PutXDocument();
+
+        var settings = main.DocumentSettingsPart!;
+        XElement Compat(string name, string value) => new XElement(W + "compatSetting",
+            new XAttribute(W + "name", name),
+            new XAttribute(W + "uri", "http://schemas.microsoft.com/office/word"),
+            new XAttribute(W + "val", value));
+        WordprocessingMLUtil.EnsureSettingsChildInOrder(settings.GetXDocument().Root!,
+            new XElement(W + "compat",
+                Compat("compatibilityMode", "15"),
+                Compat("overrideTableStyleFontSizeAndJustification", "1"),
+                Compat("enableOpenTypeFeatures", "1"),
+                Compat("doNotFlipMirrorIndents", "1"),
+                Compat("differentiateMultirowTableHeaders", "1")));
+        settings.PutXDocument();
+    }
+
+    /// <summary>The style with this id: the document's, a built-in one defined now, or a new empty one
+    /// (based on Normal, for a paragraph style).</summary>
+    public static XElement FindOrAddStyle(WordprocessingDocument doc, string styleId, bool character)
+    {
+        if (!character) EnsureParagraphStyle(doc, styleId);
+        else if (styleId == CodeStyleId) EnsureCodeCharacterStyle(doc);
+        if (styleId == HyperlinkStyleId) EnsureHyperlinkStyle(doc);
+        var root = EnsureStylesPart(doc.MainDocumentPart!).GetXDocument().Root!;
+        AddStyleIfMissing(root, styleId, new XElement(W + "style",
+            new XAttribute(W + "type", character ? "character" : "paragraph"),
+            new XAttribute(W + "customStyle", "1"),
+            new XAttribute(W + "styleId", styleId),
+            new XElement(W + "name", new XAttribute(W + "val", styleId)),
+            new XElement(W + "basedOn", new XAttribute(W + "val", character ? "DefaultParagraphFont" : "Normal")),
+            new XElement(W + "qFormat")));
+        return root.Elements(W + "style").First(s => (string?)s.Attribute(W + "styleId") == styleId);
+    }
+
+    /// <summary>Set a style's <c>w:basedOn</c> or <c>w:next</c>, which follow its name in that order.</summary>
+    public static void SetStyleLink(XElement style, string link, string styleId)
+    {
+        style.Elements(W + link).Remove();
+        var after = link == "next" ? style.Element(W + "basedOn") : null;
+        (after ?? style.Element(W + "aliases") ?? style.Element(W + "name")!)
+            .AddAfterSelf(new XElement(W + link, new XAttribute(W + "val", styleId)));
+    }
+
+    /// <summary>A style's <c>w:pPr</c> or <c>w:rPr</c>, added in its place when missing: after everything
+    /// else, paragraph properties first.</summary>
+    public static XElement StyleProperties(XElement style, XName name)
+    {
+        if (style.Element(name) is { } existing) return existing;
+        var added = new XElement(name);
+        if (name == W + "pPr" && style.Element(W + "rPr") is { } rPr) rPr.AddBeforeSelf(added);
+        else style.Add(added);
+        return added;
+    }
+
+    private static XElement Spacing(int before, int after) => new XElement(W + "spacing",
+        new XAttribute(W + "before", before), new XAttribute(W + "after", after));
+
+    private static XElement SingleSpacing(int after = 0) => new XElement(W + "spacing",
+        new XAttribute(W + "after", after), new XAttribute(W + "line", 240), new XAttribute(W + "lineRule", "auto"));
+
+    private static XElement Indent(int left, int? right) => new XElement(W + "ind",
+        new XAttribute(W + "left", left), right is null ? null : new XAttribute(W + "right", right));
+
+    private static IEnumerable<XElement> MonospaceLook(int halfPoints) =>
+        new[]
+        {
+            new XElement(W + "rFonts", new XAttribute(W + "ascii", "Consolas"),
+                new XAttribute(W + "hAnsi", "Consolas"), new XAttribute(W + "cs", "Consolas")),
+        }.Concat(RunLook(halfPoints, null));
+
+    private static IEnumerable<XElement> RunLook(int? halfPoints, string? color)
+    {
+        if (color is not null) yield return new XElement(W + "color", new XAttribute(W + "val", color));
+        if (halfPoints is null) yield break;
+        yield return new XElement(W + "sz", new XAttribute(W + "val", halfPoints));
+        yield return new XElement(W + "szCs", new XAttribute(W + "val", halfPoints));
+    }
+
     /// <summary>
     /// Build a CT_Style paragraph style. Child order follows the schema (name, basedOn, next,
-    /// qFormat, pPr, rPr) so Word doesn't flag the file for repair. A non-null
-    /// <paramref name="outlineLvl"/> makes it a heading (and adds keepNext/keepLines).
+    /// qFormat, pPr, rPr) so Word doesn't flag the file for repair; the caller gives the
+    /// <paramref name="paragraph"/> and <paramref name="run"/> properties in theirs.
     /// </summary>
     private static XElement ParagraphStyle(
-        string styleId, string name, int? outlineLvl, bool bold, int halfPoints, string color)
+        string styleId, string name, object paragraph, IEnumerable<XElement> run, string? next = "Normal")
     {
-        var pPr = new XElement(W + "pPr");
-        if (outlineLvl.HasValue)
-        {
-            pPr.Add(new XElement(W + "keepNext"));
-            pPr.Add(new XElement(W + "keepLines"));
-        }
-        pPr.Add(new XElement(W + "spacing",
-            new XAttribute(W + "before", "240"), new XAttribute(W + "after", "0")));
-        if (outlineLvl.HasValue)
-            pPr.Add(new XElement(W + "outlineLvl", new XAttribute(W + "val", outlineLvl.Value.ToString())));
-
-        var rPr = new XElement(W + "rPr");
-        if (bold) rPr.Add(new XElement(W + "b"));
-        rPr.Add(new XElement(W + "color", new XAttribute(W + "val", color)));
-        rPr.Add(new XElement(W + "sz", new XAttribute(W + "val", halfPoints.ToString())));
-        rPr.Add(new XElement(W + "szCs", new XAttribute(W + "val", halfPoints.ToString())));
-
+        var rPr = new XElement(W + "rPr", run);
         return new XElement(W + "style",
             new XAttribute(W + "type", "paragraph"),
             new XAttribute(W + "styleId", styleId),
             new XElement(W + "name", new XAttribute(W + "val", name)),
             new XElement(W + "basedOn", new XAttribute(W + "val", "Normal")),
-            new XElement(W + "next", new XAttribute(W + "val", "Normal")),
+            next is null ? null : new XElement(W + "next", new XAttribute(W + "val", next)),
             new XElement(W + "qFormat"),
-            pPr,
-            rPr);
+            new XElement(W + "pPr", paragraph),
+            rPr.HasElements ? rPr : null);
     }
 }

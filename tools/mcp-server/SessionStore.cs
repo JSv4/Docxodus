@@ -33,6 +33,10 @@ internal sealed class DocSession
     /// scope, so a save back to it needs no re-validation. Null only if a session was opened from
     /// bytes with no origin.</summary>
     public string? Location { get; set; }
+
+    /// <summary>For a session on a new document that must not replace a file: the locations it has saved
+    /// to itself, the only existing ones it may write again. Null for any other session.</summary>
+    public HashSet<string>? OwnFiles { get; init; }
 }
 
 /// <summary>
@@ -76,7 +80,7 @@ internal sealed class SessionStore
     public IDocumentStore Documents { get; }
     public HistoryClientOps? History { get; }
 
-    public DocSession Open(byte[] bytes, string? location, DocxSessionSettings settings)
+    public DocSession Open(byte[] bytes, string? location, DocxSessionSettings settings, bool refuseOverwrite = false)
     {
         RejectReentrantLifecycle("open");
         // Construct fallible per-session collaborators before allocating a core handle. If the
@@ -96,6 +100,7 @@ internal sealed class SessionStore
                     Id = NewSessionId(),
                     Handle = handle,
                     Location = location,
+                    OwnFiles = refuseOverwrite ? new HashSet<string>(System.StringComparer.Ordinal) : null,
                     MutationTransactions = mutationTransactions,
                 };
                 // One journal per live session, whichever transport drives it.

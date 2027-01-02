@@ -153,12 +153,6 @@ public sealed partial class DocxSession
         _history.RecordPreOp(TakeSnapshot());
         try
         {
-            var part = EnsureNotePart(main, isFootnote);
-            Internal.StyleFactory.EnsureNoteStyles(_doc!, isFootnote);
-
-            var noteName = isFootnote ? W.footnote : W.endnote;
-            var root = part.GetXDocument().Root!;
-
             // Body-side citation FIRST, carrying a placeholder id — the note's real id is chosen
             // from where this citation lands among the existing ones (see NextNoteIdInReferenceOrder).
             // Split before inserting so no run or hyperlink straddles the offset: the same offset
@@ -180,28 +174,12 @@ public sealed partial class DocxSession
             // One user action, one revision identity: the citation envelope and every definition
             // paragraph share a single author/date pair, or RevisionOps.BuildGroups (exact-date
             // equality) splinters one insert into per-paragraph revision groups.
-            var recording = _trackedChanges == TrackedChangeMode.RenderInline;
-            var recordingAuthor = _revisionAuthor ?? "docxodus";
-            var recordingDate = recording ? NextTrackedFormatRevisionDate() : string.Empty;
+            RevisionStamp? stamp = _trackedChanges == TrackedChangeMode.RenderInline
+                ? new RevisionStamp(_revisionAuthor ?? "docxodus", NextTrackedFormatRevisionDate())
+                : null;
             InsertInlineAtOffset(element, characterOffset,
-                recording
-                    ? CreateRevisionEnvelope(W.ins, recordingAuthor, recordingDate, refRun)
-                    : refRun);
-
-            var id = NextNoteIdInReferenceOrder(main, root, noteName);
-            refRun.Descendants(isFootnote ? W.footnoteReference : W.endnoteReference).First()
-                .SetAttributeValue(W.id, id.ToString(System.Globalization.CultureInfo.InvariantCulture));
-
-            ApplyNoteBodyStyle(paras, isFootnote);
-            if (recording)
-                foreach (var p in paras)
-                    MarkParagraphContentAndMark(p, W.ins, recordingAuthor, recordingDate);
-            var note = new XElement(noteName,
-                new XAttribute(W.id, id.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-                paras);
-            root.Add(note);
-            UnidHelper.AssignToSelfAndDescendants(note);
-            foreach (var p in paras) PromoteHyperlinkRelationships(p);
+                stamp is { } s ? CreateRevisionEnvelope(W.ins, s, refRun) : refRun);
+            var (part, note) = AddNoteDefinition(main, isFootnote, refRun, paras, stamp);
             part.PutXDocument();
 
             InvalidateProjectionCache();
@@ -226,6 +204,32 @@ public sealed partial class DocxSession
         {
             return FailInternal(ex, anchorId);
         }
+    }
+
+    /// <summary>Add the definition of the note that <paramref name="refRun"/>, already in the body with
+    /// <see cref="NoteIdPlaceholder"/>, cites: give the two their id, and with <paramref name="stamp"/>
+    /// mark the definition's content inserted. The caller flushes the part, once however many it adds.</summary>
+    private (OpenXmlPart Part, XElement Note) AddNoteDefinition(
+        MainDocumentPart main, bool isFootnote, XElement refRun, List<XElement> paras, RevisionStamp? stamp)
+    {
+        var part = EnsureNotePart(main, isFootnote);
+        Internal.StyleFactory.EnsureNoteStyles(_doc!, isFootnote);
+        var noteName = isFootnote ? W.footnote : W.endnote;
+        var root = part.GetXDocument().Root!;
+        var id = NextNoteIdInReferenceOrder(main, root, noteName)
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        refRun.Descendants(isFootnote ? W.footnoteReference : W.endnoteReference).First()
+            .SetAttributeValue(W.id, id);
+
+        ApplyNoteBodyStyle(paras, isFootnote);
+        if (stamp is { } recorded)
+            foreach (var p in paras)
+                MarkParagraphContentAndMark(p, W.ins, recorded.Author, recorded.Date);
+        var note = new XElement(noteName, new XAttribute(W.id, id), paras);
+        root.Add(note);
+        UnidHelper.AssignToSelfAndDescendants(note);
+        foreach (var p in paras) FinishPayloadParagraph(p);
+        return (part, note);
     }
 
     /// <summary>
