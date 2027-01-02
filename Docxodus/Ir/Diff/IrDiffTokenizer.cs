@@ -237,6 +237,7 @@ internal static class IrDiffTokenizer
     {
         foreach (var inline in inlines)
         {
+            int first = tokens.Count;
             switch (inline)
             {
                 case IrTextRun run:
@@ -316,7 +317,36 @@ internal static class IrDiffTokenizer
                         charOffset, charOffset, null));
                     break;
             }
+            if (inline.InlineControl.Number is > 0 and var control)
+                for (int i = first; i < tokens.Count; i++)
+                    tokens[i] = tokens[i] with { InlineControl = control };
         }
+    }
+
+    /// <summary>
+    /// Key the tokens of each inline content control so that a comparison matches the control with the same one on the other
+    /// side, whole, or not at all. The renderer copies a control whole, with the first change or kept text that reaches it.
+    /// A space in the control that matched one outside it would put the control with kept text on one side and with an edit
+    /// on the other, and its text would be lost or written twice (issue #2034). Paragraphs that do not hold the same controls
+    /// in the same order are left as they are. Positions are unchanged, so a token diff still indexes the original tokens.
+    /// </summary>
+    public static (IReadOnlyList<IrDiffToken> Left, IReadOnlyList<IrDiffToken> Right) WithWholeControls(
+        IrParagraph leftParagraph, IrParagraph rightParagraph, IReadOnlyList<IrDiffToken> left, IReadOnlyList<IrDiffToken> right)
+    {
+        if (leftParagraph.InlineEnvelopeDigest != rightParagraph.InlineEnvelopeDigest) return (left, right);
+        static List<IGrouping<int, IrDiffToken>> Controls(IReadOnlyList<IrDiffToken> tokens) =>
+            tokens.Where(t => t.InlineControl > 0).GroupBy(t => t.InlineControl).ToList();
+        var (leftControls, rightControls) = (Controls(left), Controls(right));
+        // The text beside a control can change how its first or last characters divide into words; it then matches nothing.
+        var alike = leftControls.Zip(rightControls, (l, r) => l.Select(t => t.MatchKey).SequenceEqual(r.Select(t => t.MatchKey))).ToList();
+        IReadOnlyList<IrDiffToken> Keyed(IReadOnlyList<IrDiffToken> tokens, List<IGrouping<int, IrDiffToken>> controls, string side)
+        {
+            var suffixes = controls.Select((c, i) => (c.Key, Suffix: $"{AtomicSentinel}ctl:{i}{(i < alike.Count && alike[i] ? "" : side)}"))
+                .ToDictionary(c => c.Key, c => c.Suffix);
+            return suffixes.Count == 0 ? tokens : tokens.Select(t =>
+                t.InlineControl > 0 ? t with { MatchKey = t.MatchKey + suffixes[t.InlineControl] } : t).ToList();
+        }
+        return (Keyed(left, leftControls, "L"), Keyed(right, rightControls, "R"));
     }
 
     /// <summary>

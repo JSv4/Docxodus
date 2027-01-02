@@ -169,12 +169,16 @@ internal static class IrRelocationPairer
                     else if (op.Kind == IrEditOpKind.ModifyBlock && op.TokenDiff is { } diff &&
                              !op.RequiresWholeParagraphReplace && op.TextboxDiffs is null &&
                              Paragraph(op.LeftAnchor, left) is { } ml && Paragraph(op.RightAnchor, right) is { } mr)
+                    {
+                        // A move must not slide into an inline content control either.
+                        var (leftTokens, rightTokens) = IrDiffTokenizer.WithWholeControls(ml, mr,
+                            IrDiffTokenizer.Tokenize(ml, settings), IrDiffTokenizer.Tokenize(mr, settings));
                         hosts.Add(new Host
                         {
                             Op = op, ListId = listId, Atoms = Atomize(diff), FormatComparison = settings.FormatComparison,
-                            Left = IrDiffTokenizer.Tokenize(ml, settings), Right = IrDiffTokenizer.Tokenize(mr, settings),
-                            FusedIn = host,
+                            Left = leftTokens, Right = rightTokens, FusedIn = host,
                         });
+                    }
                 }
                 foreach (var cellOps in CellOpLists(op, settings))
                     Collect(cellOps, topLevel: false, inheritedShared: shared && !fused);

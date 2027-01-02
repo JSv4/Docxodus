@@ -204,7 +204,7 @@ internal static class IrTokenDiffer
     /// <paramref name="anchors"/> in place. Decoded from Word's compare output (2026-07-27): word matches
     /// always stand, but an isolated punctuation match ("margin." vs "italic." sharing only the period) is
     /// duplicated into both changed regions. A punctuation anchor STANDS iff — walking over pairwise
-    /// key-equal whitespace on both sides — it reaches (a) a matched WORD anchor, (b) another standing
+    /// key-equal whitespace on both sides — it reaches (a) a matched WORD anchor or an inline content control, (b) another standing
     /// punctuation anchor, or (c) the end of BOTH streams when <paramref name="endsAtRetainedMark"/>
     /// (the retained paragraph-mark pair is the anchor there: "size 24." vs "size 18 point text." retains
     /// the final period because both periods abut the retained pilcrow). Chains of punctuation resolve by
@@ -227,9 +227,10 @@ internal static class IrTokenDiffer
             return;
 
         int n = left.Count, m = right.Count;
-        var solid = new bool[anchors.Count];             // words are solid from the start
+        // Words are solid from the start, and so is all of an inline content control, which matches whole or not at all.
+        var solid = new bool[anchors.Count];
         for (int i = 0; i < anchors.Count; i++)
-            solid[i] = left[anchors[i].Left].Kind == IrDiffTokenKind.Word;
+            solid[i] = left[anchors[i].Left] is { Kind: IrDiffTokenKind.Word } or { InlineControl: > 0 };
 
         var pairIndex = new Dictionary<(int, int), int>(anchors.Count);
         for (int i = 0; i < anchors.Count; i++)

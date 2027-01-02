@@ -16,27 +16,28 @@ namespace Docxodus.Ir;
 /// and <see cref="IrOpaqueInline"/>. The remaining inline kinds are modeled now so the type model
 /// is complete for the M1.2 reader (hyperlinks, fields, note refs, images).
 /// </remarks>
-internal abstract record IrInline;
+internal abstract record IrInline
+{
+    /// <summary>The inline content control (<c>w:sdt</c>) or smart tag this content came from, if any.</summary>
+    public IrInlineControl InlineControl { get; init; }
+}
+
+/// <summary>
+/// Which of a paragraph's inline content controls and smart tags some content came from: a number for each outermost one,
+/// or 0 for none. Two are always equal, so a run reads the same whether or not it came through a control (see
+/// <c>Read_InlineSdt_Spliced</c>). The number keeps text on each side of a control's edge in runs of its own, and lets a
+/// comparison keep the control whole (issue #2034). The markdown emitter projects such runs like any other, as the oracle
+/// does (issue #1386).
+/// </summary>
+internal readonly record struct IrInlineControl(int Number)
+{
+    public bool Equals(IrInlineControl other) => true;
+
+    public override int GetHashCode() => 0;
+}
 
 /// <summary>A run of literal text with its direct run formatting.</summary>
-/// <remarks>
-/// <see cref="FromInlineSdt"/> marks a run the reader spliced out of an inline <c>w:sdt</c>/<c>w:smartTag</c>
-/// content control. It is EQUALITY-NEUTRAL (excluded from <see cref="Equals(IrTextRun?)"/>/<see cref="GetHashCode"/>),
-/// preserving the IR's content-transparency invariant for content controls (a run reads the same value
-/// whether or not it came through an SDT wrapper — see <c>Read_InlineSdt_Spliced</c>). It only keeps the
-/// spliced runs from coalescing with the runs outside the control; the markdown emitter projects them
-/// like any other run, as the oracle does (issue #1386).
-/// </remarks>
-internal sealed record IrTextRun(string Text, IrRunFormat Format) : IrInline
-{
-    /// <summary>True when this run was spliced from an inline <c>w:sdt</c>/<c>w:smartTag</c>. Equality-neutral.</summary>
-    public bool FromInlineSdt { get; init; }
-
-    public bool Equals(IrTextRun? other) =>
-        other is not null && Text == other.Text && EqualityComparer<IrRunFormat>.Default.Equals(Format, other.Format);
-
-    public override int GetHashCode() => HashCode.Combine(Text, Format);
-}
+internal sealed record IrTextRun(string Text, IrRunFormat Format) : IrInline;
 
 /// <summary>A tab character (`w:tab`) carrying the run formatting of its containing run.</summary>
 internal sealed record IrTab(IrRunFormat Format) : IrInline;
