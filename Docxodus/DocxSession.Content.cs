@@ -128,6 +128,10 @@ public sealed partial class DocxSession
         /// can start; otherwise null.</summary>
         public XElement? FinalSection { get; init; }
 
+        /// <summary>The paragraph that was there before and now ends its section, when the content starts
+        /// with a new one.</summary>
+        public XElement? EndsSection { get; set; }
+
         /// <summary>The width, in twips, a table or a contents entry can fill.</summary>
         public int TextWidth { get; set; }
 
@@ -244,7 +248,7 @@ public sealed partial class DocxSession
                 ? new[] { placeholder } : Array.Empty<Anchor>();
             if (replacesReference) reference.Remove();
             foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
-            var separators = KeepTablesApart(null, built[0], built[^1]);
+            var separators = built.Count == 0 ? new() : KeepTablesApart(null, built[0], built[^1]);
 
             FinishContent(built, context);
             FinishStories(context.Stories, context.References);
@@ -254,12 +258,15 @@ public sealed partial class DocxSession
             InvalidateProjectionCache();
 
             var created = ResolveAnchorsForElements(built);
+            var modified = context.EndsSection is { } ended && AnchorForElement(ended) is { } changed
+                ? new[] { changed } : Array.Empty<Anchor>();
             return new EditResult
             {
                 Success = true,
                 Created = created,
+                Modified = modified,
                 Removed = removed,
-                Patch = created.Count > 0 && FindAnchor(created[0].Id) is { } first ? PatchFor(first) : null,
+                Patch = created.Concat(modified).FirstOrDefault() is { } at && FindAnchor(at.Id) is { } first ? PatchFor(first) : null,
             };
         }
         catch (Exception ex)
@@ -271,9 +278,10 @@ public sealed partial class DocxSession
         }
     }
 
+    /// <summary>A paragraph with nothing in it and nothing about it: a rule, a blank line of its own size or
+    /// one that ends a section is there on purpose.</summary>
     private static bool IsBlankParagraph(XElement block) =>
-        block.Name == W.p && block.Elements().All(e => e.Name == W.pPr)
-        && block.Element(W.pPr)?.Element(W.sectPr) is null;
+        block.Name == W.p && block.Elements().All(e => e.Name == W.pPr && !e.HasElements);
 
     private static bool IsListItem(XElement block) =>
         block.Name == W.p && (int?)block.Element(W.pPr)?.Element(W.numPr)?.Element(W.numId)?.Attribute(W.val) is > 0;
@@ -323,7 +331,7 @@ public sealed partial class DocxSession
             }
             context.Places.AddRange(built.Skip(first).Select(block => (block, where)));
         }
-        if (built.Count == 0) throw InvalidContent(path, "nothing to insert");
+        if (built.Count == 0 && context.EndsSection is null) throw InvalidContent(path, "nothing to insert");
         return built;
     }
 
@@ -958,7 +966,9 @@ public sealed partial class DocxSession
         var depths = new Dictionary<XElement, int>();
         int Fill(PendingReference reference, int level)
         {
-            if (depths.TryGetValue(reference.Place, out int depth)) return depth;
+            if (depths.TryGetValue(reference.Place, out int depth))
+                return depth > 0 ? depth : throw InvalidContent(reference.Where,
+                    "references go round in a circle: this one shows text that it is part of");
             depths[reference.Place] = 0;
             depth = level <= MaxNesting ? 1 : level;
             if (reference.ShowsText && level <= MaxNesting && held.TryGetValue(reference.Bookmark, out var inside))
@@ -1035,9 +1045,13 @@ public sealed partial class DocxSession
         {
             var ended = new XElement(final);
             foreach (var e in ended.DescendantsAndSelf()) e.Attribute(PtOpenXml.Unid)?.Remove();
-            // The section ends with the last paragraph, which carries its properties.
-            if (built.LastOrDefault() is not { } last || last.Name != W.p || last.Element(W.pPr)?.Element(W.sectPr) is not null)
+            // The section ends with the last paragraph, which carries its properties. As in Word, that is the
+            // one already there when nothing comes before the break.
+            var last = built.Count > 0 ? built[^1] : preceding;
+            if (last is null || last.Name != W.p || last.Element(W.pPr)?.Element(W.sectPr) is not null)
                 built.Add(last = new XElement(W.p));
+            else if (built.Count == 0)
+                context.EndsSection = last;
             if (last.Element(W.pPr) is null) last.AddFirst(new XElement(W.pPr));
             SetPPrChildInOrder(last.Element(W.pPr)!, ended);
             earlier.Add(ended);

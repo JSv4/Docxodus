@@ -774,6 +774,47 @@ public class DocumentCreationTests
         Assert.Equal(page ? "Subject to clause 1" : "Subject to clause 18", Text(package.Blocks[16]));
     }
 
+    /// <summary>Only a paragraph with nothing about it gives up its place to what is appended, and a section
+    /// break goes on the last paragraph there is.</summary>
+    [Fact]
+    public void ContentAddedInPieces_LosesAndAddsNothing()
+    {
+        var content = new ContentBlock[]
+        {
+            new HorizontalRuleBlock(), new TableBlock(["a"]), new HorizontalRuleBlock(), "Text.",
+            new TableBlock(["b"]), new ParagraphBlock { Font = new() { FontSizePts = 4 } }, new PageBreakBlock(),
+            "End of one.", new SectionBlock(new SectionOptions { Page = new() { Landscape = true } }), "Two.",
+            new TableBlock(["c"]), new SectionBlock(), "Three.",
+        };
+        using var session = Blank();
+        foreach (var block in content)
+        {
+            var result = Ok(session.AppendContent(block));
+            Assert.NotEmpty(result.Created.Concat(result.Modified));
+        }
+
+        static List<string> Shape(byte[] bytes)
+        {
+            using var package = new Package(bytes);
+            return package.Blocks.Select(block =>
+            {
+                var properties = block.Element(W + "pPr")?.Elements().Select(e => e.Name.LocalName) ?? [];
+                return $"{block.Name.LocalName} {string.Join(",", properties)}: {Text(block)}";
+            }).ToList();
+        }
+        var bytes = session.Save();
+        AssertValid(bytes);
+        Assert.Equal(Shape(Create(content)), Shape(bytes));
+        Assert.Contains("p sectPr: End of one.", Shape(bytes));
+        Assert.Equal(2, Shape(bytes).Count(shape => shape.StartsWith("p pBdr")));
+    }
+
+    [Theory]
+    [InlineData("""[{"type":"paragraph","bookmark":"a","text":["x ",{"type":"crossReference","bookmark":"a"}]}]""")]
+    [InlineData("""[{"type":"paragraph","bookmark":"a","text":["x ",{"type":"crossReference","bookmark":"b"}]},{"type":"paragraph","bookmark":"b","text":["y ",{"type":"crossReference","bookmark":"a"}]}]""")]
+    public void TextReferencesThatGoRound_AreRefused(string content) =>
+        Assert.Contains("references go round in a circle", Assert.Throws<ArgumentException>(() => DocxSessionOps.CreateDocx(content, null)).Message);
+
     [Fact]
     public void AnEmptyParagraph_KeepsItsFont()
     {
