@@ -100,8 +100,9 @@ public sealed partial class DocxSession
     private static ContentException InvalidContent(string path, string message) =>
         new(EditErrorCode.InvalidContent, path, message);
 
-    /// <summary>A reference to fill in, at <paramref name="Place"/>, once its bookmark is in the document.</summary>
-    private sealed record PendingReference(XElement Place, string Bookmark, string Where, Action Fill);
+    /// <summary>A reference to fill in, at <paramref name="Place"/>, once its bookmark is in the document.
+    /// <paramref name="ShowsText"/> says it shows the bookmark's text, not its number, page or position.</summary>
+    private sealed record PendingReference(XElement Place, string Bookmark, bool ShowsText, string Where, Action Fill);
 
     /// <summary>Headers and footers that are built but not finished: what is left to do for each, and their
     /// references, which are filled in together with the body's.</summary>
@@ -452,7 +453,15 @@ public sealed partial class DocxSession
             if (ParagraphFormatError(format) is { } invalid) throw InvalidContent(where, invalid);
             WriteParagraphFormat(pPr, format, (name, on, _) => WriteToggle(pPr, name, on));
         }
-        var p = new XElement(W.p, pPr.HasElements ? pPr : null, BuildInline(text, font, where, context));
+        var content = BuildInline(text, font, where, context);
+        if (content.Count == 0 && font is not null)
+        {
+            // With no text the paragraph's mark has the look, which sets how tall the empty line is.
+            var mark = new XElement(W.r);
+            ApplyFonts(new[] { mark }, where, font);
+            if (mark.Element(W.rPr) is { } look) SetPPrChildInOrder(pPr, new XElement(look));
+        }
+        var p = new XElement(W.p, pPr.HasElements ? pPr : null, content);
         if (bookmark is not null) context.Bookmarks.Add((p, bookmark, where));
         return p;
     }
@@ -886,7 +895,9 @@ public sealed partial class DocxSession
     private XElement BuildReference(InlineCrossReference reference, FormatOp? font, string where, ContentContext context)
     {
         var place = new XElement(W.r);
-        context.References.Add(new PendingReference(place, reference.Bookmark, where, () =>
+        bool showsText = reference.Options is not { } shown
+            || !(shown.PageNumber || shown.ReferenceNumber || shown.NumberNoContext || shown.NumberFullContext || shown.IncludePosition);
+        context.References.Add(new PendingReference(place, reference.Bookmark, showsText, where, () =>
         {
             if (!context.Targets.TryGetValue(reference.Bookmark, out var target))
             {
@@ -933,8 +944,8 @@ public sealed partial class DocxSession
         if (references.Count == 0) return;
         // (a reference reads its bookmark's text and number through the anchor index)
         InvalidateProjectionCache();
-        // One whose bookmark holds a reference shows what that shows, so that one is filled first. What a
-        // chain of them shows grows with every step, so how far one can go is limited.
+        // One that shows text with a reference in it shows what that shows, so that one is filled first.
+        // What a chain of them shows grows with every step, so how far one can go is limited.
         const int MaxNesting = 16;
         var held = new Dictionary<string, List<PendingReference>>();
         foreach (var reference in references)
@@ -950,7 +961,7 @@ public sealed partial class DocxSession
             if (depths.TryGetValue(reference.Place, out int depth)) return depth;
             depths[reference.Place] = 0;
             depth = level <= MaxNesting ? 1 : level;
-            if (level <= MaxNesting && held.TryGetValue(reference.Bookmark, out var inside))
+            if (reference.ShowsText && level <= MaxNesting && held.TryGetValue(reference.Bookmark, out var inside))
                 foreach (var inner in inside) depth = Math.Max(depth, 1 + Fill(inner, level + 1));
             if (depth > MaxNesting)
                 throw InvalidContent(reference.Where, $"references nest more than {MaxNesting} deep: each shows text that holds the next");
@@ -1328,6 +1339,8 @@ public sealed partial class DocxSession
         {
             if (!string.IsNullOrEmpty(font.Highlight))
                 throw InvalidContent(where, "a style cannot hold a highlight; set it on the text");
+            if (!string.IsNullOrEmpty(font.RunStyle))
+                throw InvalidContent(where, "a style cannot name a character style (runStyle); give it that formatting itself");
             // (a run holds its properties as a style does, so the one writer serves both)
             var holder = new XElement(W.r, style.Element(W.rPr));
             style.Elements(W.rPr).Remove();

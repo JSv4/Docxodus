@@ -757,6 +757,32 @@ public class DocumentCreationTests
         Assert.Contains("references nest more than 16 deep", result.Error!.Message);
     }
 
+    /// <summary>Clauses that each cite the next are common in contracts. A number or a page is not the other's
+    /// text, so nothing piles up, however many there are and even when they go round.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClausesThatEachCiteTheNext_CanGoOn(bool page)
+    {
+        var options = new CrossReferenceOptions { ReferenceNumber = !page, PageNumber = page };
+        var clauses = Enumerable.Range(1, 40).Select(i => new ContentListItem(
+            new InlineContent[] { "Subject to clause ", new InlineCrossReference($"c{i % 40 + 1}") { Options = options } }) { Bookmark = $"c{i}" }).ToList();
+
+        using var package = new Package(Create(new ListBlock(clauses) { Format = ListFormat.Decimal }));
+
+        Assert.Equal(40, package.Blocks.Count);
+        Assert.Equal(page ? "Subject to clause 1" : "Subject to clause 18", Text(package.Blocks[16]));
+    }
+
+    [Fact]
+    public void AnEmptyParagraph_KeepsItsFont()
+    {
+        using var package = new Package(Create(
+            new ParagraphBlock { Font = new() { FontSizePts = 4 }, Format = new() { Alignment = ParagraphAlignment.Center } }, "Text."));
+
+        Assert.Equal("8", Val(package.Blocks[0].Element(W + "pPr")!.Element(W + "rPr")!.Element(W + "sz")));
+    }
+
     /// <summary>A reference reads its own bookmark, not every one in the document: this took minutes.</summary>
     [Fact]
     public void ManyReferences_TakeTimeInProportion()
@@ -1068,6 +1094,7 @@ public class DocumentCreationTests
     [InlineData("""{"header":[{"type":"paragraph","text":[{"type":"footnote","text":"x"}]}]}""", "header[0]: Word allows a footnote or endnote only in the document's body")]
     [InlineData("""{"footer":{"type":"tableOfContents"}}""", "footer[0]: a table of contents goes in the document's body")]
     [InlineData("""{"styles":{"A":{"basedOn":"Missing"}}}""", "styles.A.basedOn: no paragraph style has the id \"Missing\"")]
+    [InlineData("""{"styles":{"A":{"runStyle":"Code"}}}""", "styles.A: a style cannot name a character style (runStyle)")]
     [InlineData("""{"styles":{"A":{"highlight":"yellow"}}}""", "styles.A: a style cannot hold a highlight")]
     [InlineData("""{"styles":{"A":{"colour":"000000"}}}""", "styles.A: a style has no field \"colour\"")]
     [InlineData("""{"headingNumbering":[{"text":"%2"}]}""", "headingNumbering: level 0: \"%2\" names a level below this one")]

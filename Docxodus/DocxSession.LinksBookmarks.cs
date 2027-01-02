@@ -430,9 +430,15 @@ public sealed partial class DocxSession
         else if (numberSwitch is not null)
         {
             // A number whose text in Word is not known is cached without context and marked dirty.
-            var number = ReferenceNumberOf(bookmarkName, paragraph, numberSwitch, numeralsOnly: false);
+            string? Number(string context) => OnlyParagraph(bookmarkStart, bookmarkEnd) is { } target
+                // (a bookmark inside one paragraph has that one's number; finding what another covers reads
+                // the document)
+                ? string.IsNullOrEmpty(Internal.ListNumberResolver.Resolve(target, _doc!)) ? "0"
+                    : Internal.ReferenceNumber.Resolve(_doc!, target, paragraph, context)
+                : ReferenceNumberOf(bookmarkName, paragraph, context, numeralsOnly: false);
+            var number = Number(numberSwitch);
             dirty = number is null;
-            cached = number ?? ReferenceNumberOf(bookmarkName, paragraph, Internal.ReferenceNumber.NoContext, numeralsOnly: false) ?? "0";
+            cached = number ?? Number(Internal.ReferenceNumber.NoContext) ?? "0";
         }
         else
         {
@@ -478,6 +484,11 @@ public sealed partial class DocxSession
             (asRuns ? field[0].Element(W.fldChar)! : field[0]).Add(new XAttribute(W.dirty, "true"));
         return field;
     }
+
+    /// <summary>The one paragraph a bookmark is inside, or null when it covers more, or a text box.</summary>
+    private static XElement? OnlyParagraph(XElement start, XElement end) =>
+        start.Ancestors(W.p).FirstOrDefault() is { } paragraph && ReferenceEquals(paragraph, end.Ancestors(W.p).FirstOrDefault())
+            && !paragraph.Descendants(W.p).Any() ? paragraph : null;
 
     /// <summary>The visible text the bookmark's start/end markers span — the value a
     /// <c>REF</c> field caches, taken from the same segment machinery
