@@ -11,6 +11,10 @@ All notable changes to this project will be documented in this file.
 - `DocxSession.InsertContent` and `AppendContent` (`insertContent`, `insert_content`, and the MCP action `insert_content`) add the same content to an open document as one undo step, recorded as inserted while changes are tracked.
 - `PageSetupOp.Size` sets a paper size by name (`size: "a4"`), keeping the page's orientation.
 
+### Changed
+
+- Every page and package introduces Docxodus the same way: the open-source Word engine for AI agents and the apps around them. The README opens with an agent's edit to a contract and what it changed in the file, and a test runs that example. The NuGet description no longer calls it a fork of OpenXmlPowerTools; the README still gives that credit. `llms.txt` says that `WmlComparer`, `DocumentAssembler` and spreadsheet support, which older package pages still describe, were removed.
+
 ### Fixed
 
 - Inserted markdown defines the styles it names. On a document without them, which includes any that had not used them yet, a `##` heading, `>` quote, fenced code block or inline code put in by `InsertParagraph`, a table cell, a note, a comment or a header looked like body text in Word, and `ReplaceText` refused a quote or a code block with `unknown_style`. The same goes for the `Header` and `Footer` styles `SetHeaderText` and `SetFooterText` name, which give the centre and right tab stops. A fenced code block in a document with no `Code` paragraph style is now in Word's `HTMLPreformatted`.

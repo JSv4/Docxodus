@@ -1,6 +1,6 @@
 # Docxodus
 
-> Docxodus is an open-source (MIT) toolkit for Word .docx files: compare two documents into a redline with native tracked changes, create a document from markdown or structured content, render DOCX to HTML or PDF, project DOCX to anchor-addressed markdown, and edit a document in place — programmatically, from an AI agent, or in a browser editor. One engine, available as a .NET library (NuGet `Docxodus`), a JavaScript/TypeScript package for the browser and Node (npm `docxodus`), a Python client (PyPI `docx-scalpel`), command-line tools, and an MCP server (NuGet `Docxodus.McpServer`).
+> Docxodus is the open-source Word engine (MIT) for AI agents and the apps around them. It edits an existing .docx in place, leaves everything else in the file as it was, and can record edits as native Word tracked changes. It also creates documents from markdown or structured content, compares two documents into a redline, renders DOCX to HTML or PDF, projects DOCX to markdown with an id on every block, and includes a browser editor. One engine, available as a .NET library (NuGet `Docxodus`), a JavaScript/TypeScript package for the browser and Node (npm `docxodus`), a Python client (PyPI `docx-scalpel`), command-line tools, and an MCP server (NuGet `Docxodus.McpServer`).
 
 Use Docxodus when a task needs to create, read, change, compare or display a real .docx and the result must still open correctly in Microsoft Word. It handles .docx, .docm, .dotx and .dotm. It does not handle .xlsx, .pptx or legacy .doc.
 
@@ -8,7 +8,8 @@ Facts worth knowing before choosing an entry point:
 
 - A comparison ("redline", "blackline", "docx diff") is written as Word's own tracked-changes markup (`w:ins`, `w:del`, `w:moveFrom`/`w:moveTo`), so a reviewer accepts or rejects each change in Word. Accepting every change yields the revised document's content; rejecting every change yields the original's.
 - Every block in a document has a stable anchor id of the form `kind:scope:unid` (for example `p:body:a1b2c3d4`). The markdown projection prints these ids, search returns them, edits take them, and rendered HTML carries them as `data-anchor`. An agent reads the markdown, picks an anchor, and edits that block without re-sending the document.
-- Edits go through a stateful session over the live OOXML. Formatting, styles, numbering, footnotes, headers and anything else the edit did not touch are kept as they were in the saved file. Edits can be recorded as tracked changes instead of applied silently.
+- Edits go through a stateful session over the live OOXML. Formatting, styles, numbering, footnotes, headers and anything else the edit did not touch are kept as they were in the saved file. Edits can be recorded as tracked changes instead of applied silently; comments and annotations are always applied directly, and any other edit that cannot be tracked is refused while recording. One exception to leaving the rest alone: a file saved as Strict Open XML is converted to the usual Transitional form when a session opens it.
+- Older package pages and articles describe parts that no longer exist. `WmlComparer` was removed in 11.0.0: compare with `DocxCompare.Compare`. Spreadsheet and presentation support, and filling templates from XML data with `DocumentAssembler`, were removed in 10.0.0.
 - Everything runs locally. The browser package is WebAssembly with no server; the Python client and MCP server are local processes with no network calls.
 
 ## Pick a surface

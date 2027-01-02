@@ -3,8 +3,9 @@
 </p>
 
 <p align="center">
-  <strong>Free your .docx files.</strong><br>
-  Render them, edit them, diff them, and hand them to an agent — from .NET, the browser, Python, or the shell.
+  <strong>The open-source Word engine for AI agents and the apps around them.</strong><br>
+  Open a real contract, change one clause, and get back the same .docx with that change tracked in Word.<br>
+  Everything you didn't touch stays as it was.
 </p>
 
 <p align="center">
@@ -18,23 +19,48 @@
 
 ---
 
-A `.docx` is a zip full of XML that only one program really understands. Docxodus is the toolkit that
-changes that: a **structure-aware OOXML engine** that reads Word documents faithfully, writes them
-back losslessly, and exposes them through whichever surface your program actually needs — an HTML
-render, a stable markdown projection, a stateful edit session, a tracked-changes redline, or a live
-in-browser editor.
+```python
+from pathlib import Path
+from docx_scalpel import DocxSessionSettings, TrackedChangeMode, open_session
 
-It runs as a **.NET library**, a **WebAssembly module in the browser**, an **npm/TypeScript package**,
-a **Python client**, an **MCP server for AI agents**, and three **CLI tools** — all over the same
-engine, so a document behaves the same everywhere.
+contract = Path("contract.docx").read_bytes()
+settings = DocxSessionSettings(
+    tracked_changes=TrackedChangeMode.RENDER_INLINE, revision_author="Contract agent")
 
-**It's JavaScript.** The npm package is plain ES modules with TypeScript types bundled: `import`
-it in the browser or in Node, pass a `File` or `Uint8Array`, `await` the result. There is no .NET
-to install and no server to run — the engine ships inside the package as WebAssembly.
+with open_session(contract, settings) as doc:
+    clause = doc.find_by_text("registered office")
+    doc.replace_text_range(clause.id, "State of Delaware", "State of Nevada")
+    doc.add_comment(clause.id, None, "Contract agent", "Client is a Nevada corporation.")
+    Path("redline.docx").write_bytes(doc.save())
+```
+
+Run on the [NVCA model charter](TestFiles/NVCA-Model-COI.docx), this writes one tracked
+deletion, one tracked insertion and one comment. Of the 44 files inside the `.docx`, 40 come back
+byte for byte the same; the other four are the document body, the setting that turns tracking on,
+and the two that register the comment. [A test](python/tests/test_readme_example.py) runs the
+example and checks those numbers.
+
+That is the Python client, `pip install docx-scalpel`. [Get started](#get-started) has .NET,
+JavaScript and the command line, and [For AI agents](#for-ai-agents) has the MCP server.
+
+| How an agent can edit a contract | What happens to the contract |
+|---|---|
+| Read and write the raw XML | Most of what the model reads is markup, and one misplaced element can leave a file Word won't open. |
+| Convert to markdown, edit, generate a new `.docx` | You get a new document. The original's styles, numbering, footnotes and headers don't come with it. |
+| **Docxodus** | The model reads markdown with an id on every block and edits by id. The rest of the document is left alone, and a reviewer accepts or rejects each change in Word. |
+
+The same engine compares two documents into a redline, merges several reviewers' copies into one,
+renders to HTML and PDF, builds new documents from markdown or typed content, and runs a Word-style
+editor in the browser. It comes as a **.NET library**, a **JavaScript/TypeScript package**, a **Python
+client**, an **MCP server** and three **CLI tools**, so a document behaves the same everywhere.
+
+**From JavaScript it is an ordinary package.** Plain ES modules with TypeScript types bundled:
+`import` it in the browser or in Node, pass a `File` or `Uint8Array`, `await` the result. There is no
+.NET to install and no server to run — the engine ships inside the package as WebAssembly.
 
 ```
                     ┌───────────────────────────────────────────┐
-  your .docx  ──▶   │       Docxodus  ·  one OOXML engine       │   ──▶   .docx  (lossless)
+  your .docx  ──▶   │       Docxodus  ·  one Word engine        │   ──▶   .docx  (lossless)
                     └────┬─────────┬──────────┬──────────┬──────┘
                          │         │          │          │
                       render     edit      compare    project
@@ -43,6 +69,49 @@ to install and no server to run — the engine ships inside the package as WebAs
 Every screenshot below is real output, captured from the
 [NVCA model financing documents](https://nvca.org/model-legal-documents/) — the venture-financing
 forms that every startup lawyer actually redlines.
+
+---
+
+## For AI agents
+
+An agent reads a document as markdown in which every block carries an anchor id, edits by anchor
+instead of re-sending the file, and saves a `.docx` whose untouched formatting, numbering and
+footnotes are exactly what they were.
+
+| The agent needs to… | Use |
+|---|---|
+| Call tools over the Model Context Protocol | [`Docxodus.McpServer`](tools/mcp-server/README.md) — 23 tools over stdio: create, open, search, edit, format, comment, compare, track changes, save |
+| Script edits from Python | [`docx-scalpel`](python/README.md) — `pip install docx-scalpel`, no .NET install |
+| Call it from JavaScript or TypeScript, in a browser or Node, with no server | [`docxodus`](docs/npm-package.md) — `npm install docxodus`, import `docxodus/core`; ES modules with types included |
+| Shell out | `redline old.docx new.docx out.docx`, `docx2html document.docx` |
+
+The MCP server is zero config: paste this into your client. It runs through `dnx`, which comes with
+the .NET 10 SDK, so install that first. The server runs locally and makes no network calls once
+installed.
+
+```json
+{
+  "mcpServers": {
+    "docxodus": {
+      "command": "dnx",
+      "args": ["Docxodus.McpServer", "--yes"]
+    }
+  }
+}
+```
+
+`dotnet tool install -g Docxodus.McpServer` installs it as the `docxodus-mcp` command instead, and
+from a clone it runs with `dotnet run --project tools/mcp-server`.
+
+Pair it with the [OpenContracts](https://github.com/Open-Source-Legal/OpenContracts) MCP server and
+an agent can look up how a clause was settled in past agreements, then write that language into a
+draft as a tracked change with a comment citing the source:
+[both servers in one configuration](tools/mcp-server/README.md#with-opencontracts-precedent-in-tracked-changes-out).
+
+[`llms.txt`](docs/llms.txt) is a plain-text index of the same ground for a model to read: each
+common task — compare, render, convert to markdown or PDF, edit, accept and reject changes — with
+the call that does it on every surface. It is also served at
+<https://jsv4.github.io/Docxodus/llms.txt>.
 
 ---
 
@@ -101,7 +170,7 @@ Two entry points share one engine:
   changes it already has, which turns a revision-bearing input into whole-document churn unless you
   set `PreAcceptInputRevisions` (or `PreserveInputRevisions`).
 
-The older `WmlComparer` engine was removed in v11.0.0.
+`DocxDiff` replaced the older `WmlComparer` engine, which was removed in v11.0.0.
 
 See [`docs/architecture/ir_diff_engine.md`](docs/architecture/ir_diff_engine.md).
 
@@ -177,8 +246,9 @@ valid `.docx` the whole time.
 Text and structure (replace, split, merge, insert, delete), tables (insert/delete rows and columns),
 formatting (character ranges, paragraph styles, lists, borders), headers and footers, page numbering,
 footnotes and endnotes, annotations, bounded undo/redo, and a raw-OOXML escape hatch for anything
-the markdown subset can't express. Set `TrackedChanges = RenderInline` and every edit lands as
-`w:ins`/`w:del` instead of an accepted change.
+the markdown subset can't express. Set `TrackedChanges = RenderInline` and edits are recorded
+as native tracked changes. Comments and annotations are applied directly, since they aren't
+revisions; any other edit that can't be tracked is refused, not applied silently.
 
 `DocxEditor` is the browser editor built on top of it — framework-agnostic TypeScript, WASM engine,
 no server:
@@ -202,49 +272,6 @@ Headers and footers are edited in place on the page.
 
 More of the surface — ribbon anatomy, the comment gutter, in-page headers and footers, per-operation
 costs — is in [`docs/architecture/editor_ui_surface.md`](docs/architecture/editor_ui_surface.md).
-
----
-
-## For AI agents
-
-Docxodus is built to be driven by a model. An agent reads a document as markdown in which every
-block carries an anchor id, edits by anchor instead of re-sending the file, and saves a `.docx`
-whose untouched formatting, numbering and footnotes are exactly what they were.
-
-| The agent needs to… | Use |
-|---|---|
-| Call tools over the Model Context Protocol | [`Docxodus.McpServer`](tools/mcp-server/README.md) — 23 tools over stdio: create, open, search, edit, format, comment, compare, track changes, save |
-| Script edits from Python | [`docx-scalpel`](python/README.md) — `pip install docx-scalpel`, no .NET install |
-| Call it from JavaScript or TypeScript, in a browser or Node, with no server | [`docxodus`](docs/npm-package.md) — `npm install docxodus`, import `docxodus/core`; ES modules with types included |
-| Shell out | `redline old.docx new.docx out.docx`, `docx2html document.docx` |
-
-The MCP server runs locally and makes no network calls once installed. It is the NuGet package
-`Docxodus.McpServer`, published with each release after 16.0.0; with the .NET 10 SDK installed, a
-client fetches and runs it with `dnx`:
-
-```json
-{
-  "mcpServers": {
-    "docxodus": {
-      "command": "dnx",
-      "args": ["Docxodus.McpServer", "--yes"]
-    }
-  }
-}
-```
-
-`dotnet tool install -g Docxodus.McpServer` installs it as the `docxodus-mcp` command instead, and
-from a clone it runs with `dotnet run --project tools/mcp-server`.
-
-Pair it with the [OpenContracts](https://github.com/Open-Source-Legal/OpenContracts) MCP server and
-an agent can look up how a clause was settled in past agreements, then write that language into a
-draft as a tracked change with a comment citing the source:
-[both servers in one configuration](tools/mcp-server/README.md#with-opencontracts-precedent-in-tracked-changes-out).
-
-[`llms.txt`](docs/llms.txt) is a plain-text index of the same ground for a model to read: each
-common task — compare, render, convert to markdown or PDF, edit, accept and reject changes — with
-the call that does it on every surface. It is also served at
-<https://jsv4.github.io/Docxodus/llms.txt>.
 
 ---
 
@@ -337,6 +364,7 @@ TypeScript API and React hooks.
 
 | | |
 |---|---|
+| **New documents** | [Create one](#create--a-document-from-nothing) from markdown or typed content on every surface, start from a blank one, or convert HTML with `HtmlToWmlConverter` in .NET |
 | **DocumentBuilder** | Merge and split DOCX files, with section and style fidelity |
 | **OpenXmlRegex** | Regex search/replace across DOCX |
 | **RevisionProcessor** | Accept and reject tracked revisions, byte-to-byte |

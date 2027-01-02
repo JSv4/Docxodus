@@ -1,6 +1,6 @@
 # docx-scalpel
 
-**Anchor-addressed DOCX editing for LLM agents — a thin client over [Docxodus](https://github.com/JSv4/Docxodus)' `DocxSession`.**
+**Edit Word documents from Python or an AI agent, and record the edits as native tracked changes.** The Python client for [Docxodus](https://github.com/JSv4/Docxodus), the open-source Word engine.
 
 `docx-scalpel` exposes Docxodus' stateful DOCX editor over a long-running .NET subprocess (`docxodus-pyhost`). The session lives in the host's memory until you explicitly release it, so an LLM agent can issue dozens of small edits against one document without paying the OOXML parse + Unid annotation + projection cost on every call.
 
@@ -424,4 +424,4 @@ host-owned storage. See the [short usage guide](../docs/history-clients.md#pytho
 
 ## License
 
-MIT. Built on top of [Docxodus](https://github.com/JSv4/Docxodus), which is itself a fork of Open-Xml-PowerTools.
+MIT. The Python client for [Docxodus](https://github.com/JSv4/Docxodus), which began as a fork of Open-Xml-PowerTools.

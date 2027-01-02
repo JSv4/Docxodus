@@ -1,6 +1,6 @@
 # Docxodus npm Package
 
-The `docxodus` npm package provides client-side DOCX document comparison and HTML conversion using WebAssembly. All processing runs entirely in the browser with no server required.
+The `docxodus` npm package is the open-source Word engine for JavaScript and TypeScript: it creates, edits, compares and renders `.docx` files with native tracked changes. Everything runs in the browser or in Node, with no server.
 
 ## Installation
 
