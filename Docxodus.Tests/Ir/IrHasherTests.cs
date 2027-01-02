@@ -15,6 +15,9 @@ public class IrHasherTests
     private static readonly XNamespace Pt = "http://powertools.codeplex.com/2011";
     private static readonly XNamespace Wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
     private static readonly XNamespace Wp14 = "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing";
+    private static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    private static readonly XNamespace Pic = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+    private static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
     // --- Canonicalization -------------------------------------------------
 
@@ -70,6 +73,27 @@ public class IrHasherTests
         Assert.Equal(IrHasher.CanonicalHash(Drawing(null, "1A20F538", "1")), IrHasher.CanonicalHash(bare));
         Assert.Equal(IrHasher.CanonicalHash(Drawing("5FC16A89", "1A20F538", "1")), IrHasher.CanonicalHash(bare));
         Assert.NotEqual(IrHasher.CanonicalHash(bare), IrHasher.CanonicalHash(Drawing(null, null, "99", cx: "101")));
+    }
+
+    // One real document renumbered a picture's pic:cNvPr/@id together with wp:docPr/@id after a drawing before
+    // it was removed (observed, not reproduced); the picture's name and image stay, and still tell two pictures apart.
+    [Fact]
+    public void Canonicalize_PicCNvPrId_Stripped()
+    {
+        XElement Picture(string id, string name = "Picture", string embed = "rId5") =>
+            new(W + "drawing",
+                new XElement(Wp + "inline",
+                    new XElement(A + "graphic",
+                        new XElement(A + "graphicData",
+                            new XElement(Pic + "pic",
+                                new XElement(Pic + "nvPicPr",
+                                    new XElement(Pic + "cNvPr", new XAttribute("id", id), new XAttribute("name", name))),
+                                new XElement(Pic + "blipFill", new XElement(A + "blip", new XAttribute(R + "embed", embed))))))));
+
+        var bare = Picture("2");
+        Assert.Equal(IrHasher.CanonicalHash(Picture("1")), IrHasher.CanonicalHash(bare));
+        Assert.NotEqual(IrHasher.CanonicalHash(bare), IrHasher.CanonicalHash(Picture("2", name: "Picture 2")));
+        Assert.NotEqual(IrHasher.CanonicalHash(bare), IrHasher.CanonicalHash(Picture("2", embed: "rId6")));
     }
 
     // The stripping rules consult attribute.Parent (wp:docPr/@id), so canonicalization must decide an

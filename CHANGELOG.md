@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Every page and package introduces Docxodus the same way: the open-source Word engine for AI agents and the apps around them. The README opens with an agent's edit to a contract and what it changed in the file, and a test runs that example. The NuGet description no longer calls it a fork of OpenXmlPowerTools; the README still gives that credit. `llms.txt` lists how to start a blank document, and says that `WmlComparer`, `DocumentAssembler` and spreadsheet support, which older package pages still describe, were removed.
 
+### Fixed
+
+- A picture whose non-visual id (`pic:cNvPr/@id`) was renumbered together with its drawing id, as one real document showed after a figure before it was removed, is no longer compared as a different picture: it was unchanged but the redline deleted and reinserted it.
+
 ## [17.4.1] - 2027-01-01
 
 ### Fixed

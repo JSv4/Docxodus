@@ -30,6 +30,7 @@ public class DocxDiffDrawingIdTests
     private const string VmlNamespaces =
         " xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\"";
 
+    private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private static readonly XNamespace Wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
     private static readonly XNamespace V = "urn:schemas-microsoft-com:vml";
 
@@ -172,6 +173,32 @@ public class DocxDiffDrawingIdTests
         var output = DocxCompare.Compare(original, revised);
 
         Assert.Empty(ValidatorErrorIds(output).Except(ValidatorErrorIds(original)).Except(ValidatorErrorIds(revised)));
+    }
+
+    /// <summary>A paragraph holding one picture, its drawing id and non-visual id numbered alike.</summary>
+    private static string Picture(int id) =>
+        $"<w:p><w:r><w:drawing{DrawingNamespaces}><wp:inline><wp:extent cx=\"100\" cy=\"200\"/>" +
+        $"<wp:docPr id=\"{id}\" name=\"Picture\"/><a:graphic><a:graphicData " +
+        "uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">" +
+        "<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">" +
+        $"<pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr>" +
+        "<pic:blipFill><a:blip r:embed=\"rIdB\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>" +
+        "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"100\" cy=\"200\"/></a:xfrm>" +
+        "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>" +
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>";
+
+    /// <summary>After a drawing before it was removed, one real document renumbered a picture's <c>pic:cNvPr/@id</c>
+    /// together with its <c>wp:docPr/@id</c> (observed, not reproduced). The picture is the same, and the comparison
+    /// must not delete and reinsert it.</summary>
+    [Fact]
+    public void Compare_PictureWithARenumberedNonVisualId_IsUnchanged()
+    {
+        var original = IrTestDocuments.FromBodyXmlWithImageParts(Intro + Picture(2), ("rIdB", IrTestDocuments.TinyPng));
+        var revised = IrTestDocuments.FromBodyXmlWithImageParts(Intro + Picture(1), ("rIdB", IrTestDocuments.TinyPng));
+
+        var root = PartRoot(DocxCompare.Compare(original, revised), "word/document.xml");
+
+        Assert.DoesNotContain(root.Descendants(), e => e.Name == W + "ins" || e.Name == W + "del");
     }
 
     private static string[] ValidatorErrorIds(WmlDocument document) =>
