@@ -673,6 +673,31 @@ public class DocumentCreationTests
             .SelectMany(header => header.GetXDocument().Descendants(W + "bookmarkStart")).Select(start => (string)start.Attribute(W + "name")!).Order());
     }
 
+    /// <summary>Body and headers can name each other's text, in any order, and a copy of a header has the
+    /// result too.</summary>
+    [Fact]
+    public void ReferencesAcrossTheBodyAndHeaders_ShowWhatTheyNameInFull()
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            [
+                new ParagraphBlock("See ", new InlineCrossReference("mark"), "."),
+                new HeadingBlock(1, "Terms") { Bookmark = "terms" },
+                new SectionBlock(new SectionOptions { Header = [new ParagraphBlock("After ", new InlineCrossReference("mark"))] }),
+                "Two.",
+            ],
+            new DocumentOptions
+            {
+                Header = [new ParagraphBlock("Section ", new InlineCrossReference("terms")) { Bookmark = "mark" }],
+                FirstPageFooter = [],
+            });
+
+        AssertValid(bytes);
+        using var package = new Package(bytes);
+        Assert.Equal("See Section Terms.", Text(package.Blocks[0]));
+        Assert.Equal(new[] { "Section Terms", "After Section Terms" }, Shown(package, "headerReference", "default"));
+        Assert.Equal("Section Terms", Shown(package, "headerReference", "first")[0]);
+    }
+
     [Fact]
     public void EvenHeadersThatDifferOnlyInTheirPicture_GoOn()
     {

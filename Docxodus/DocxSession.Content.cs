@@ -66,7 +66,7 @@ public sealed partial class DocxSession
         {
             var stories = session.ApplyDocumentOptions(options ?? new DocumentOptions());
             if (content.Count == 0)
-                session.FinishStories(stories);
+                session.FinishStories(stories, new());
             else if (session.InsertContentAt(null, Position.After, content, stories) is { Success: false } failed)
                 throw new ArgumentException(failed.Error!.Message, session.LastInternalError);
         }
@@ -103,6 +103,14 @@ public sealed partial class DocxSession
     /// <summary>A reference to fill in, at <paramref name="Place"/>, once its bookmark is in the document.</summary>
     private sealed record PendingReference(XElement Place, string Bookmark, string Where, Action Fill);
 
+    /// <summary>Headers and footers that are built but not finished: what is left to do for each, and their
+    /// references, which are filled in together with the body's.</summary>
+    private sealed class RunningStories
+    {
+        public List<Action> Finish { get; } = new();
+        public List<PendingReference> References { get; } = new();
+    }
+
     /// <summary>What one insertion has built so far, and where it goes.</summary>
     private sealed class ContentContext
     {
@@ -127,7 +135,7 @@ public sealed partial class DocxSession
         /// which read the finished text around their bookmark.</summary>
         public List<(XElement Paragraph, string Name, string Where)> Bookmarks { get; private init; } = new();
         public List<Action> Attachments { get; private init; } = new();
-        public List<PendingReference> References { get; private init; } = new();
+        public List<PendingReference> References { get; init; } = new();
 
         /// <summary>The start and end of each bookmark the references name, looked up once: that reads the
         /// document.</summary>
@@ -135,7 +143,7 @@ public sealed partial class DocxSession
 
         /// <summary>The headers and footers of sections the content starts, to finish once the content is in
         /// the document: they can refer to it.</summary>
-        public List<Action> Stories { get; init; } = new();
+        public RunningStories Stories { get; init; } = new();
 
         /// <summary>The note parts that got a definition, written out once all are in.</summary>
         public HashSet<OpenXmlPart> NoteParts { get; private init; } = new();
@@ -171,7 +179,7 @@ public sealed partial class DocxSession
 
     /// <param name="stories">Headers and footers already built, to finish with the content's own.</param>
     private EditResult InsertContentAt(
-        string? anchorId, Position pos, IReadOnlyList<ContentBlock> content, List<Action>? stories = null)
+        string? anchorId, Position pos, IReadOnlyList<ContentBlock> content, RunningStories? stories = null)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
         ArgumentNullException.ThrowIfNull(content);
@@ -238,7 +246,7 @@ public sealed partial class DocxSession
             var separators = KeepTablesApart(null, built[0], built[^1]);
 
             FinishContent(built, context);
-            FinishStories(context.Stories);
+            FinishStories(context.Stories, context.References);
             if (context.Stamp is { } stamp)
                 MarkContentInserted(built.Concat(separators).InDocumentOrder().ToList(), stamp, context.TableStamps);
             foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
@@ -890,6 +898,7 @@ public sealed partial class DocxSession
                 reference.Options ?? new CrossReferenceOptions(), asRuns: context.Stamp is not null);
             ApplyFonts(field, where, font);
             place.ReplaceWith(field);
+            if (context.InRunningStory) context.Part.PutXDocument();
         }));
         return place;
     }
@@ -915,15 +924,20 @@ public sealed partial class DocxSession
             }
             FinishPayloadParagraph(p);
         }
-        if (context.References.Count == 0) return;
-        // (a reference reads its bookmark's text and number through the anchor index)
         foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
+    }
+
+    /// <summary>Fill in the references, once everything they can name is in the document.</summary>
+    private void FillReferences(List<PendingReference> references)
+    {
+        if (references.Count == 0) return;
+        // (a reference reads its bookmark's text and number through the anchor index)
         InvalidateProjectionCache();
         // One whose bookmark holds a reference shows what that shows, so that one is filled first. What a
         // chain of them shows grows with every step, so how far one can go is limited.
         const int MaxNesting = 16;
         var held = new Dictionary<string, List<PendingReference>>();
-        foreach (var reference in context.References)
+        foreach (var reference in references)
             foreach (var start in reference.Place.Ancestors(W.p).First().Elements(W.bookmarkStart))
             {
                 var name = (string?)start.Attribute(W.name) ?? "";
@@ -943,7 +957,7 @@ public sealed partial class DocxSession
             reference.Fill();
             return depths[reference.Place] = depth;
         }
-        foreach (var reference in context.References) Fill(reference, 1);
+        foreach (var reference in references) Fill(reference, 1);
     }
 
     private void AddBookmarks(List<(XElement Paragraph, string Name, string Where)> bookmarks)
@@ -1038,7 +1052,7 @@ public sealed partial class DocxSession
 
     /// <summary>Write the layout of a section that comes after <paramref name="earlier"/>. Work on its headers
     /// and footers that needs the content around them is added to <paramref name="stories"/>.</summary>
-    private void ApplySectionOptions(XElement sectPr, SectionOptions options, string prefix, List<Action> stories,
+    private void ApplySectionOptions(XElement sectPr, SectionOptions options, string prefix, RunningStories stories,
         IReadOnlyList<XElement> earlier)
     {
         if (options.Page is { } page)
@@ -1117,7 +1131,7 @@ public sealed partial class DocxSession
     /// the last of <paramref name="sections"/> gives only one of the two, the other repeats its ordinary
     /// one, which an earlier section may have given it.
     /// </summary>
-    private void CompletePair(IReadOnlyList<XElement> sections, HeaderFooterKind kind, string path, List<Action> stories)
+    private void CompletePair(IReadOnlyList<XElement> sections, HeaderFooterKind kind, string path, RunningStories stories)
     {
         var sectPr = sections[^1];
         foreach (bool isHeader in new[] { true, false })
@@ -1184,13 +1198,15 @@ public sealed partial class DocxSession
     }
 
     /// <summary>
-    /// Finish headers and footers, now that the content they can refer to is in the document, and give
-    /// every page that repeats another's a copy of it: as in Word, editing one leaves the other.
+    /// Finish headers and footers, now that the content they can refer to is in the document, fill in
+    /// their references and the content's own, and give every page that repeats another's a copy of it: as
+    /// in Word, editing one leaves the other.
     /// </summary>
-    private void FinishStories(List<Action> stories)
+    private void FinishStories(RunningStories stories, List<PendingReference> references)
     {
-        if (stories.Count == 0) return;
-        foreach (var finish in stories) finish();
+        foreach (var finish in stories.Finish) finish();
+        FillReferences(references.Concat(stories.References).ToList());
+        if (stories.Finish.Count == 0) return;
         var main = _doc!.MainDocumentPart!;
         foreach (var repeat in main.GetXDocument().Descendants().Attributes(Repeats).ToList())
         {
@@ -1213,7 +1229,7 @@ public sealed partial class DocxSession
 
     /// <summary>Give the section a header or footer part of its own.</summary>
     private void AddStory(XElement sectPr, IReadOnlyList<ContentBlock>? content, HeaderFooterKind kind,
-        bool isHeader, string path, List<Action> stories)
+        bool isHeader, string path, RunningStories stories)
     {
         if (content is null) return;
         var main = _doc!.MainDocumentPart!;
@@ -1225,7 +1241,7 @@ public sealed partial class DocxSession
         ReferToStory(sectPr, kind, isHeader, main.GetIdOfPart(part));
 
         int width = TextWidthOf(sectPr);
-        var context = new ContentContext { Part = part, InRunningStory = true, TextWidth = width };
+        var context = new ContentContext { Part = part, InRunningStory = true, TextWidth = width, References = stories.References };
         var built = IsEmpty(content) ? new List<XElement>() : BuildContent(content, path, context);
         if (built.LastOrDefault()?.Name != W.p) built.Add(new XElement(W.p));
         int styleEdge = StyleFactory.EnsureRunningStoryStyle(_doc!, isHeader, width);
@@ -1240,7 +1256,7 @@ public sealed partial class DocxSession
         // (now rather than with the rest: the body, which is finished first, can refer to them)
         AddBookmarks(context.Bookmarks);
         context.Bookmarks.Clear();
-        stories.Add(() =>
+        stories.Finish.Add(() =>
         {
             FinishContent(built, context);
             root.RemoveAnnotations<Unfinished>();
@@ -1252,7 +1268,7 @@ public sealed partial class DocxSession
 
     /// <summary>Apply the options to a blank document, and return the work left on its headers and footers
     /// for when the content they can refer to is in.</summary>
-    private List<Action> ApplyDocumentOptions(DocumentOptions options)
+    private RunningStories ApplyDocumentOptions(DocumentOptions options)
     {
         var main = _doc!.MainDocumentPart!;
         if (FontSizeError(options.FontSizePts) is { } size) throw InvalidContent("options", size);
@@ -1269,7 +1285,7 @@ public sealed partial class DocxSession
         StyleFactory.EnsureStylesPart(main).PutXDocument();
 
         var body = main.GetXDocument().Root!.Element(W.body)!;
-        var stories = new List<Action>();
+        var stories = new RunningStories();
         ApplySectionOptions(body.Element(W.sectPr)!, options, "", stories, Array.Empty<XElement>());
 
         foreach (var (name, value) in new[]
