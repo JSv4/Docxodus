@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [17.4.1] - 2027-01-01
+
 ### Fixed
 
 - Where matched text is spelled differently, a comparison marks only the words or spaces that differ (#2033). By default a no-break space matches an ordinary space, so one such space that changed left its paragraph matched, but the redline then deleted and inserted all the matched text around it, often the whole paragraph. Now it deletes and inserts the space. With `CaseInsensitive`, the same goes for words whose case changed.
