@@ -655,6 +655,39 @@ public class DocumentCreationTests
         Assert.Equal(new[] { "1", "2" }, Shown(package, "footerReference", "even"));
     }
 
+    [Fact]
+    public void TheContentCanReferToAHeader()
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            [
+                new ParagraphBlock("This is ", new InlineCrossReference("mark"), ". [Up](#mark), [next](#later)."),
+                new SectionBlock(new SectionOptions { Header = [new ParagraphBlock("Annex") { Bookmark = "later" }] }),
+                "Two.",
+            ],
+            new DocumentOptions { Header = [new ParagraphBlock("Confidential") { Bookmark = "mark" }], FirstPageFooter = [] });
+
+        AssertValid(bytes);
+        using var package = new Package(bytes);
+        Assert.Equal("This is Confidential. Up, next.", Text(package.Blocks[0]));
+        Assert.Equal(new[] { "later", "mark" }, package.Main.HeaderParts
+            .SelectMany(header => header.GetXDocument().Descendants(W + "bookmarkStart")).Select(start => (string)start.Attribute(W + "name")!).Order());
+    }
+
+    [Fact]
+    public void EvenHeadersThatDifferOnlyInTheirPicture_GoOn()
+    {
+        static ContentBlock Picture(string altText) => new ImageBlock(Png) { Options = new() { AltText = altText } };
+        var bytes = DocxSession.CreateDocxBytes(
+            ["One.", new SectionBlock(new SectionOptions { Header = ["Chapter"] }), "Two."],
+            new DocumentOptions { Header = [Picture("right")], EvenPageHeader = [Picture("left")] });
+
+        using var package = new Package(bytes);
+        // The second section has no even header of its own, so it goes on with the first's.
+        Assert.Equal(2, package.Body.Descendants(W + "sectPr").Count());
+        Assert.DoesNotContain(package.Body.Element(W + "sectPr")!.Elements(W + "headerReference"),
+            reference => (string?)reference.Attribute(W + "type") == "even");
+    }
+
     [Theory]
     [InlineData(null, null, "lowerRoman", null)]
     [InlineData(1, null, "lowerRoman", "1")]
@@ -967,6 +1000,7 @@ public class DocumentCreationTests
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"text":1}]}]""", "content[0].levels[0].text: expected a string, got 1")]
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"start":"7"}]}]""", "content[0].levels[0].start: expected a whole number, got \"7\"")]
     [InlineData("""[{"type":"paragraph","text":"x","fontSizePts":100000}]""", "content[0]: fontSizePts is 100000; expected more than 0 and at most 1638")]
+    [InlineData("""[{"type":"paragraph","fontSizePts":100000}]""", "content[0]: fontSizePts is 100000; expected more than 0")]
     [InlineData("""[{"type":"paragraph","text":["a",{"text":"b","fontSizePts":0}]}]""", "content[0].text[1]: fontSizePts is 0; expected more than 0")]
     [InlineData("""[{"type":"horizontalRule","size":-1}]""", "content[0]: border size is -1; expected eighths of a point, 0 or more")]
     [InlineData("""[{"type":"paragraph","text":"x","topBorder":{"space":32}}]""", "content[0]: border space is 32; expected 0 to 31 points")]

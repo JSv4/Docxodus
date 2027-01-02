@@ -131,10 +131,6 @@ internal sealed class LocalFileDocumentStore : IDocumentStore
         }
     }
 
-    // (as .NET itself takes the platform's file systems to be)
-    public IEqualityComparer<string> LocationComparer { get; } =
-        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
     private static McpToolException AlreadyExists(string resolvedLocation) =>
         new($"'{resolvedLocation}' already exists, and a new document never replaces a file unasked. Use another "
             + "path, open that file to edit it, or open the new document with overwrite: true.");

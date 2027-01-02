@@ -183,16 +183,11 @@ public sealed class DocumentCreationTransportTests : IDisposable
         // Once it is moved out of the way, the path is free again.
         System.IO.File.Delete(Path.Combine(_root, "draft.docx"));
         Assert.Contains("Draft.", Markdown(SaveOf(id, "draft.docx")));
-        // On a file system that ignores case this is the same file; on any other, a copy someone else made.
-        if (OperatingSystem.IsLinux())
-        {
+        // Another spelling of the name may be a copy someone else made, so it is not taken for the session's
+        // own file, even on a file system where it is.
+        if (!System.IO.File.Exists(Path.Combine(_root, "DRAFT.docx")))
             System.IO.File.Copy(Path.Combine(_root, "draft.docx"), Path.Combine(_root, "DRAFT.docx"));
-            Assert.Contains("already exists", Refused("docxodus_save", new() { ["sessionId"] = id, ["path"] = "DRAFT.docx" }));
-        }
-        else
-        {
-            Mcp("docxodus_save", new() { ["sessionId"] = id, ["path"] = "DRAFT.docx" });
-        }
+        Assert.Contains("already exists", Refused("docxodus_save", new() { ["sessionId"] = id, ["path"] = "DRAFT.docx" }));
     }
 
     [Fact]

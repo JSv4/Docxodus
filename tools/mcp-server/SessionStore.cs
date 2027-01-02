@@ -101,7 +101,8 @@ internal sealed class SessionStore
                     Id = NewSessionId(),
                     Handle = handle,
                     Location = location,
-                    OwnFiles = refuseOverwrite ? new(Documents.LocationComparer) : null,
+                    // (by exact name: another spelling may be another file, whatever the platform)
+                    OwnFiles = refuseOverwrite ? new(System.StringComparer.Ordinal) : null,
                     MutationTransactions = mutationTransactions,
                 };
                 // One journal per live session, whichever transport drives it.

@@ -711,6 +711,7 @@ public sealed partial class DocxSession
         IReadOnlyList<InlineContent> text, FormatOp? font, string path, ContentContext context)
     {
         var built = new List<XElement>();
+        if (font is not null) font = CheckedFont(font, path);
         for (int i = 0; i < text.Count; i++)
         {
             // A single item is the paragraph's text; its place needs no index.
@@ -1152,15 +1153,21 @@ public sealed partial class DocxSession
         }
     }
 
-    /// <summary>Whether two headers or footers look the same: one part, or one and its copy.</summary>
+    /// <summary>On a header or footer whose pictures and links are still to come, by <see cref="FinishStories"/>.</summary>
+    private sealed class Unfinished;
+
+    /// <summary>Whether two headers or footers look the same: one part, or one and its copy. Until this
+    /// insertion ends its repeats share a part, so two of its own are told apart by that.</summary>
     private bool ShowTheSame(string? partId, string? otherId)
     {
         if (partId == otherId || partId is null || otherId is null) return partId == otherId;
         var story = _doc!.MainDocumentPart!.GetPartById(partId);
         var other = _doc.MainDocumentPart.GetPartById(otherId);
+        if (new[] { story, other }.Any(part => part.GetXDocument().Root!.Annotation<Unfinished>() is not null)) return false;
         static IEnumerable<string> Targets(OpenXmlPart part) =>
             part.Parts.Select(r => $"{r.RelationshipId} {r.OpenXmlPart.Uri}")
-                .Concat(part.HyperlinkRelationships.Select(r => $"{r.Id} {r.Uri}")).Order(StringComparer.Ordinal);
+                .Concat(part.HyperlinkRelationships.Cast<ReferenceRelationship>().Concat(part.ExternalRelationships)
+                    .Select(r => $"{r.Id} {r.Uri}")).Order(StringComparer.Ordinal);
         return Targets(story).SequenceEqual(Targets(other)) && XNode.DeepEquals(WithoutIdentity(story), WithoutIdentity(other));
     }
 
@@ -1213,6 +1220,7 @@ public sealed partial class DocxSession
         OpenXmlPart part = isHeader ? main.AddNewPart<HeaderPart>() : main.AddNewPart<FooterPart>();
         var root = new XElement(isHeader ? W.hdr : W.ftr,
             new XAttribute(XNamespace.Xmlns + "w", W.w), new XAttribute(XNamespace.Xmlns + "r", R.r));
+        root.AddAnnotation(new Unfinished());
         part.PutXDocument(new XDocument(root));
         ReferToStory(sectPr, kind, isHeader, main.GetIdOfPart(part));
 
@@ -1229,9 +1237,13 @@ public sealed partial class DocxSession
                 SetPPrChildInOrder(p.Element(W.pPr)!, StyleFactory.RunningStoryTabs(width, replacing: styleEdge));
         root.Add(built);
         foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
+        // (now rather than with the rest: the body, which is finished first, can refer to them)
+        AddBookmarks(context.Bookmarks);
+        context.Bookmarks.Clear();
         stories.Add(() =>
         {
             FinishContent(built, context);
+            root.RemoveAnnotations<Unfinished>();
             part.PutXDocument();
         });
     }

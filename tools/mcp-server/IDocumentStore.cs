@@ -62,9 +62,6 @@ internal interface IDocumentStore
     /// <exception cref="McpToolException">The document has changed, or cannot be written.</exception>
     void WriteOver(string resolvedLocation, string digest, byte[] bytes);
 
-    /// <summary>Whether two already-<see cref="Resolve"/>d locations are the same place.</summary>
-    IEqualityComparer<string> LocationComparer { get; }
-
     /// <summary>Tells a document's content from any other.</summary>
     static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
 }
