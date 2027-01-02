@@ -278,6 +278,54 @@ public class DocumentCreationTests
     // ─── Text ───────────────────────────────────────────────────────────
 
     [Fact]
+    public void PipeTableCells_HoldInlineMarkdownOnly()
+    {
+        using var package = new Package(Create("| # **Units** | 1. x |\n| --- | --- |\n| --- | - a<br>b |"));
+
+        var table = Assert.Single(package.Blocks, block => block.Name == W + "tbl");
+        Assert.Equal(new[] { "# Units", "1. x", "---", "- ab" }, table.Descendants(W + "tc").Select(Text));
+        Assert.Equal("Units", Text(table.Descendants(W + "r").First(run => run.Element(W + "rPr")?.Element(W + "b") is not null && Text(run).Length > 2)));
+        Assert.Single(table.Descendants(W + "br"));
+        Assert.Empty(table.Descendants(W + "pStyle"));
+        Assert.Empty(table.Descendants(W + "numPr"));
+    }
+
+    [Theory]
+    [InlineData("````\n```\n| a | b |\n| --- | --- |\n```\n````\n\nEnd.", "```\n| a | b |\n| --- | --- |\n```")]
+    [InlineData("```\n```js\n---\n```\n\nEnd.", "```js\n---")]
+    [InlineData("End.\n\n```\nnot closed\n---", "not closed\n---")]
+    public void AFence_RunsToTheLineThatClosesIt(string markdown, string code)
+    {
+        using var package = new Package(Create(markdown));
+
+        Assert.Equal(2, package.Blocks.Count);
+        var block = package.Blocks.Single(p => StyleOf(p) == "HTMLPreformatted");
+        Assert.Equal(code, string.Concat(block.Descendants().Select(e => e.Name == W + "t" ? e.Value : e.Name == W + "br" ? "\n" : "")));
+    }
+
+    [Fact]
+    public void AParagraphCanTurnOffThePageBreakOfItsStyle()
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            [
+                new ParagraphBlock("New page") { StyleId = "Part" },
+                new ParagraphBlock("Same page") { StyleId = "Part", Format = new() { PageBreakBefore = false } },
+            ],
+            new DocumentOptions
+            {
+                Styles = new Dictionary<string, StyleDefinition> { ["Part"] = new() { Format = new() { PageBreakBefore = true } } },
+            });
+
+        using var package = new Package(bytes);
+        Assert.Equal("0", Val(package.Blocks[1].Element(W + "pPr")!.Element(W + "pageBreakBefore")));
+        // Editing the paragraph says it the same way.
+        using var session = new DocxSession(bytes);
+        var id = FirstParagraph(session);
+        Ok(session.SetParagraphFormat(id, new ParagraphFormatOp { PageBreakBefore = false }));
+        Assert.Contains("<w:pageBreakBefore w:val=\"0\"", session.Raw.GetXml(id));
+    }
+
+    [Fact]
     public void ParagraphText_IsInlineMarkdownOnly_AndLiteralItemsHoldNoMarkdown()
     {
         using var package = new Package(Create(
@@ -491,6 +539,129 @@ public class DocumentCreationTests
         Assert.Equal(12960, package.Blocks[1].Descendants(W + "gridCol").Sum(c => (int)c.Attribute(W + "w")!));
     }
 
+    /// <summary>What each section shows on one kind of page, inherited from earlier sections as Word does.</summary>
+    private static List<string?> Shown(Package package, string reference, string type)
+    {
+        string? shown = null;
+        return package.Body.Descendants(W + "sectPr").Select(section =>
+        {
+            var own = section.Elements(W + reference).SingleOrDefault(r => (string?)r.Attribute(W + "type") == type);
+            return shown = own is null ? shown : Text(package.Main.GetPartById((string)own.Attribute(R + "id")!).GetXDocument().Root!);
+        }).ToList();
+    }
+
+    [Fact]
+    public void FirstPage_RepeatsTheHeaderTheSectionInherits()
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            ["One.", new SectionBlock(new SectionOptions { FirstPageFooter = [] }), "Two."],
+            new DocumentOptions { Header = ["Main"], Footer = ["Foot"], FirstPageHeader = ["Cover"] });
+
+        AssertValid(bytes);
+        using var package = new Package(bytes);
+        // The second section says only what its first footer is: its first header is the ordinary one,
+        // not the cover's.
+        Assert.Equal(new[] { "Cover", "Main" }, Shown(package, "headerReference", "first"));
+        Assert.Equal(new[] { "Foot", "" }, Shown(package, "footerReference", "first"));
+    }
+
+    [Fact]
+    public void EvenPagesOfOneSection_LeaveTheOthersAsTheyWere()
+    {
+        using var session = new DocxSession(DocxSession.CreateDocxBytes(
+            ["One.", new SectionBlock(new SectionOptions { Header = ["B"] }), "Two."],
+            new DocumentOptions { Header = ["A"], Footer = ["Foot"] }));
+
+        // Word has one switch for the whole document: turning it on here blanked every even page before.
+        Ok(session.AppendContent(new SectionBlock(new SectionOptions { EvenPageHeader = ["Even"] }), "Three.",
+            new SectionBlock(new SectionOptions { Footer = ["New foot"] }), "Four."));
+
+        var bytes = session.Save();
+        AssertValid(bytes);
+        using var package = new Package(bytes);
+        Assert.Equal(new[] { "A", "B", "Even", "Even" }, Shown(package, "headerReference", "even"));
+        Assert.Equal(new[] { "Foot", "Foot", "Foot", "New foot" }, Shown(package, "footerReference", "even"));
+        Assert.Equal(new[] { "A", "B", "B", "B" }, Shown(package, "headerReference", "default"));
+
+        // A section added later with a footer of its own has it on every page too; undoing takes all of it back.
+        Ok(session.AppendContent(new SectionBlock(new SectionOptions { Footer = ["Last"] }), "Five."));
+        using (var later = new Package(session.Save()))
+            Assert.Equal(new[] { "Foot", "Foot", "Foot", "New foot", "Last" }, Shown(later, "footerReference", "even"));
+        Assert.True(session.Undo());
+        Assert.True(session.Undo());
+        using var undone = new Package(session.Save());
+        Assert.Equal(new string?[] { null, null }, Shown(undone, "headerReference", "even"));
+        Assert.True(session.Redo());
+        AssertValid(session.Save());
+    }
+
+    [Fact]
+    public void ANewSection_LeavesAPendingLayoutChangeWithTheSectionItWasMadeTo()
+    {
+        using var session = new DocxSession(File.ReadAllBytes("../../../../TestFiles/FA/RevTracking/020-SectionPropertiesChange.docx"));
+        Ok(session.AppendContent(new SectionBlock(), "New."));
+
+        using var package = new Package(session.Save());
+        var change = package.Body.Descendants(W + "sectPrChange").Single();
+        Assert.Equal(W + "pPr", change.Parent!.Parent!.Name);
+        PackageValidation.AssertValid(session.Save(), FileFormatVersions.Office2019);
+    }
+
+    /// <summary>As in Word, a first page that shows the ordinary header has a copy of it, which can be edited
+    /// by itself; and the copy keeps what the header holds.</summary>
+    [Fact]
+    public void ARepeatedHeader_IsACopyWithItsPicturesAndLinks()
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            ["# Terms"],
+            new DocumentOptions
+            {
+                Header = [new ParagraphBlock(new InlineImage(Png), "[Site](https://example.com) Main") { Bookmark = "head" }],
+                FirstPageFooter = [],
+            });
+        AssertValid(bytes);
+
+        using var session = new DocxSession(bytes);
+        Ok(session.SetHeaderText(FirstParagraph(session), HeaderFooterKind.First, "Cover"));
+        using var package = new Package(session.Save());
+        Assert.Equal(new[] { "Cover" }, Shown(package, "headerReference", "first"));
+        Assert.Equal(new[] { "Site Main" }, Shown(package, "headerReference", "default"));
+
+        using var created = new Package(bytes);
+        Assert.Equal(2, created.Main.HeaderParts.Count());
+        Assert.All(created.Main.HeaderParts, header =>
+        {
+            var root = header.GetXDocument().Root!;
+            Assert.IsAssignableFrom<ImagePart>(header.GetPartById((string)root.Descendants().Single(e => e.Name.LocalName == "blip").Attribute(R + "embed")!));
+            Assert.Equal("https://example.com/", header.HyperlinkRelationships.Single(link => link.Id == (string?)root.Descendants(W + "hyperlink").Single().Attribute(R + "id")).Uri.ToString());
+        });
+        Assert.Single(created.Main.HeaderParts.SelectMany(header => header.GetXDocument().Descendants(W + "bookmarkStart")));
+        Assert.DoesNotContain("Repeats", created.Body.ToString());
+    }
+
+    [Fact]
+    public void ContentAfterASectionBreak_GoesIntoTheNextSection()
+    {
+        static SectionBlock Page(PageSetupOp page) => new(new SectionOptions { Page = page });
+        static List<int> Widths(DocxSession session)
+        {
+            using var package = new Package(session.Save());
+            return package.Body.Descendants(W + "pgSz").Select(size => (int)size.Attribute(W + "w")!).ToList();
+        }
+        using var session = Blank();
+        Ok(session.AppendContent("A", Page(new() { Landscape = true })));
+        Assert.Equal(new[] { 12240, 15840 }, Widths(session));
+
+        // The last block is the paragraph that ends the portrait section.
+        Ok(session.InsertContent(FirstParagraph(session), Position.After, new TableBlock(["wide"])));
+        Ok(session.AppendContent(Page(new() { PageWidthTwips = 20000 }), "B"));
+
+        Assert.Equal(new[] { 12240, 15840, 20000 }, Widths(session));
+        using var package = new Package(session.Save());
+        Assert.Equal(12960, (int)package.Body.Descendants(W + "gridCol").Single().Attribute(W + "w")!);
+        AssertValid(session.Save());
+    }
+
     [Fact]
     public void HeadersCanReferToTheContent()
     {
@@ -675,6 +846,23 @@ public class DocumentCreationTests
         Ok(session.AppendContent("Still usable."));
     }
 
+    [Fact]
+    public void ContentThatCannotBeBuilt_KeepsWhatCouldBeUndoneAndRedone()
+    {
+        using var session = new DocxSession(Create("# Start"), new DocxSessionSettings { UndoDepth = 2 });
+        Ok(session.AppendContent("One."));
+        Ok(session.AppendContent("Two."));
+        Assert.True(session.Undo());
+
+        Assert.False(session.AppendContent("![x](url)").Success);
+
+        Assert.True(session.Redo());
+        Assert.Equal("Start\nOne.\nTwo.", BodyText(session.Save()));
+        Assert.True(session.Undo());
+        Assert.True(session.Undo());
+        Assert.Equal("Start", BodyText(session.Save()));
+    }
+
     // ─── The JSON form ──────────────────────────────────────────────────
 
     [Theory]
@@ -699,6 +887,14 @@ public class DocumentCreationTests
     [InlineData("""[{"type":"image","image":"AAAA"}]""", "content[0]: image bytes are not PNG")]
     [InlineData("""["![a](b.png)"]""", "content[0]: markdown cannot hold a picture, which needs its bytes: use an image block")]
     [InlineData("""["a[^1]"]""", "content[0]: markdown cannot hold a [^note]: use a footnote item")]
+    [InlineData("""[{"type":"table","rows":[["a",{"content":"b","colSpan":2147483647}]]}]""", "content[0].rows[0][1]: the row reaches past 63 columns, the most Word allows")]
+    [InlineData("""[{"type":"section","pageNumbering":{"start":"7"}}]""", "content[0].pageNumbering.start: expected a whole number, got \"7\"")]
+    [InlineData("""[{"type":"list","items":["a"],"start":"7"}]""", "content[0].start: expected a whole number, got \"7\"")]
+    [InlineData("""[{"type":"list","items":["a"],"levels":[{"text":1}]}]""", "content[0].levels[0].text: expected a string, got 1")]
+    [InlineData("""[{"type":"list","items":["a"],"levels":[{"start":"7"}]}]""", "content[0].levels[0].start: expected a whole number, got \"7\"")]
+    [InlineData("""[{"type":"horizontalRule","size":"a4"}]""", "content[0].size: expected a whole number, got \"a4\"")]
+    [InlineData("""[{"type":"image","image":"AAAA","floatingLayout":{"distanceTop":1}}]""", "content[0].floatingLayout: a floating layout has no field \"distanceTop\" (did you mean \"distanceTopEmu\"?)")]
+    [InlineData("""[{"type":"image","image":"AAAA","floatingLayout":{"wrapPolygon":{"points":[{"x":1,"z":2}]}}}]""", "content[0].floatingLayout.wrapPolygon.points[0]: a point has no field \"z\"")]
     [InlineData("""42""", "content: expected a markdown string or a block object, got 42")]
     [InlineData("""[" "]""", "content: nothing to insert")]
     [InlineData("""{""", "content: not valid JSON")]
@@ -723,6 +919,7 @@ public class DocumentCreationTests
 
     [Theory]
     [InlineData("""{"page":{"size":"a9"}}""", "page: unknown paper size 'a9'; expected one of letter")]
+    [InlineData("""{"page":{"size":42}}""", "page.size: expected a string, got 42")]
     [InlineData("""{"page":{"marginLeftTwips":9000,"marginRightTwips":9000}}""", "page: left + right margins")]
     [InlineData("""{"header":[{"type":"paragraph","text":[{"type":"footnote","text":"x"}]}]}""", "header[0]: Word allows a footnote or endnote only in the document's body")]
     [InlineData("""{"footer":{"type":"tableOfContents"}}""", "footer[0]: a table of contents goes in the document's body")]

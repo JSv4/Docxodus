@@ -302,7 +302,8 @@ public record SectionOptions
     public IReadOnlyList<ContentBlock>? FirstPageFooter { get; init; }
 
     /// <summary>The header of even pages, when it differs, as <see cref="FirstPageHeader"/>. Word's switch
-    /// for this covers the whole document: every other section's even pages use its own even pair.</summary>
+    /// for this covers the whole document; other sections go on showing their ordinary pair on even
+    /// pages.</summary>
     public IReadOnlyList<ContentBlock>? EvenPageHeader { get; init; }
 
     public IReadOnlyList<ContentBlock>? EvenPageFooter { get; init; }

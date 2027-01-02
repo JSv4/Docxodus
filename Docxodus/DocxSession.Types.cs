@@ -328,8 +328,8 @@ public sealed record PageNumberingOp
 
 /// <summary>
 /// Paragraph-level formatting for <see cref="DocxSession.SetParagraphFormat"/>. Each field
-/// is tri-state: null leaves it unchanged. Alignment sets w:jc; PageBreakBefore toggles
-/// w:pageBreakBefore (false removes); IndentDelta adjusts w:ind/@w:left by a twips delta
+/// is tri-state: null leaves it unchanged. Alignment sets w:jc; PageBreakBefore sets
+/// w:pageBreakBefore, written like <see cref="KeepNext"/>; IndentDelta adjusts w:ind/@w:left by a twips delta
 /// (clamped at 0), preserving any firstLine/hanging/right indents.
 /// </summary>
 public sealed record ParagraphFormatOp

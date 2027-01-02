@@ -58,11 +58,19 @@ Python their fields sit beside the block's own.
 
 ## Content
 
-Content is a markdown string, one block, or an array of either. Measurements are twips (1440 = 1 inch,
-20 = 1 point) unless a name ends in `Points` or `Pts`.
+Content is a markdown string, one block, or an array of either. In .NET, `CreateDocxBytes` takes a markdown
+string or a collection, so one block goes in brackets: `CreateDocxBytes([new HeadingBlock(1, "Terms")])`.
+
+Measurements are twips (1440 = 1 inch, 20 = 1 point), except:
+
+- a name that ends in `Points` or `Pts` is in points, and one that ends in `Emu` in EMUs (12700 = 1 point)
+- `lineSpacing` is in 240ths of a line, so 360 is one and a half lines. It is twips only when
+  `lineSpacingRule` is `exact` or `atLeast`
+- a border's or rule's `size` is in eighths of a point, and its `space` in points
 
 **Markdown** is the subset the editing ops accept (headings, paragraphs, nested lists, quotes, fenced code,
-bold, italic, strike, code, links), and also pipe tables, with column alignment, and `---` rules. Lists nest
+bold, italic, strike, code, links), and also pipe tables, with column alignment, and `---` rules. A pipe table's
+cell holds inline markdown only; in a `table` block a string is a block's markdown, so `"# A"` is a heading. Lists nest
 by relative indent, so two and four spaces both work. A newline inside a paragraph is a line break.
 
 | Block | Fields |
@@ -108,7 +116,7 @@ place to what comes next. While changes are tracked they stay, since removing th
 | `page` | `PageSetupOp`, including `size`: `letter`, `legal`, `tabloid`, `executive`, `a3`, `a4`, `a5` |
 | `pageNumbering` | `{ start, format }` |
 | `header`, `footer` | Content. `{page}` and `{pages}` in markdown text are page-number fields; a tab moves to the centre, then the right edge |
-| `firstPageHeader`, `firstPageFooter`, `evenPageHeader`, `evenPageFooter` | For pages that differ; an empty list is a blank one. Giving one of a pair leaves the other as on ordinary pages |
+| `firstPageHeader`, `firstPageFooter`, `evenPageHeader`, `evenPageFooter` | For pages that differ; an empty list is a blank one. Giving one of a pair leaves the other as on ordinary pages, in a copy of its own. Word has one switch for even pages in the whole document; a section that says nothing about them goes on showing its ordinary header and footer there |
 
 A document from `createDocx` has Word's usual body spacing, every style it uses, and the current
 compatibility mode. `createBlankDocx` stays minimal: it is the seed the browser editor opens, and its bytes
@@ -132,8 +140,9 @@ error in MCP). Inserting returns a failed `EditResult`, with the code of the rul
 
 Creating writes nothing to disk; `docxodus_save` does. A new document never replaces a file unasked:
 `create` is refused when a file is already at `path`, and so is a save over any file the session has not
-itself written, even one that appeared after the session opened. `overwrite: true` on `docxodus_open` is the
-way to ask.
+itself written, even one that appeared after the session opened. A file the session did write is its own only
+until someone changes it: an edit made in Word between two saves is not lost. `overwrite: true` on
+`docxodus_open` is the way to ask.
 
 ## Tracked changes
 

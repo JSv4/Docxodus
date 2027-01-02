@@ -171,6 +171,23 @@ public sealed class DocumentCreationTransportTests : IDisposable
     }
 
     [Fact]
+    public void Mcp_DoesNotReplaceItsOwnFileOnceSomeoneElseChangedIt()
+    {
+        var id = OpenNew("draft.docx", "\"Draft.\"");
+        SaveOf(id, "draft.docx");
+        System.IO.File.WriteAllText(Path.Combine(_root, "draft.docx"), "edited in Word");
+
+        Assert.Contains("changed since this session saved it", Refused("docxodus_save", new() { ["sessionId"] = id }));
+        Assert.Equal("edited in Word", System.IO.File.ReadAllText(Path.Combine(_root, "draft.docx")));
+
+        // Once it is moved out of the way, the path is free again.
+        System.IO.File.Delete(Path.Combine(_root, "draft.docx"));
+        Assert.Contains("Draft.", Markdown(SaveOf(id, "draft.docx")));
+        // On a file system that ignores case this is the same file; on any other, a free path.
+        Mcp("docxodus_save", new() { ["sessionId"] = id, ["path"] = "DRAFT.docx" });
+    }
+
+    [Fact]
     public void Mcp_ReplacesAFileWhenAsked()
     {
         System.IO.File.WriteAllText(Path.Combine(_root, "old.docx"), "old");
@@ -214,6 +231,37 @@ public sealed class DocumentCreationTransportTests : IDisposable
         Assert.Equal("# Document\n\nOne.\n\nTwo.\n\n", Markdown(SaveOf(id, "batch.docx")));
     }
 
+    /// <summary>A malformed anchor must not read as no anchor, which means the end of the document.</summary>
+    [Theory]
+    [InlineData("anchorId")]
+    [InlineData("position")]
+    public void AMalformedPlace_IsRefusedRatherThanDefaulted(string name)
+    {
+        var id = OpenNew("place.docx", "\"Kept.\"");
+        JsonObject Step() => new()
+        {
+            ["tool"] = "docxodus_create", ["action"] = "insert_content", ["content"] = "Lost.", [name] = 42,
+        };
+        var direct = Step();
+        direct.Remove("tool");
+        direct["sessionId"] = id;
+        Assert.Contains(name, Refused("docxodus_create", direct));
+        var batch = Mcp("docxodus_mutations", new()
+        {
+            ["sessionId"] = id, ["mode"] = "atomic", ["steps"] = new JsonArray(Step()),
+        });
+        Assert.False((bool)batch["success"]!);
+        Assert.Contains($"\"{name}\"", batch.ToJsonString(new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }).Replace("\\", ""));
+
+        int handle = (int)Stdio("open_session", new() { ["docxB64"] = Convert.ToBase64String(DocxSession.CreateBlankDocxBytes()) });
+        var error = Assert.Throws<FormatException>(() =>
+            Stdio("insert_content", new() { ["handle"] = handle, ["content"] = "Lost.", [name] = 42 }));
+        Assert.Contains(name, error.Message);
+        Stdio("close_session", new() { ["handle"] = handle });
+
+        Assert.DoesNotContain("Lost.", Markdown(SaveOf(id, "place.docx")));
+    }
+
     /// <summary>A schema that is not valid JSON would break the whole tool list.</summary>
     [Fact]
     public void Mcp_AdvertisesTheContentArguments()
@@ -225,5 +273,8 @@ public sealed class DocumentCreationTransportTests : IDisposable
             Assert.NotNull(Properties("docxodus_open")[name]);
         Assert.Contains("insert_content", Properties("docxodus_create")["action"]!["enum"]!.AsArray().Select(a => (string)a!));
         Assert.Contains("tableOfContents", (string)Properties("docxodus_create")["content"]!["description"]!);
+        // One block needs no array, here as in the parser.
+        Assert.Equal(new[] { "string", "array", "object" }, Properties("docxodus_create")["content"]!["type"]!.AsArray().Select(t => (string)t!));
+        Assert.Contains("One.", Markdown(SaveOf(OpenNew("one.docx", """{"type":"paragraph","text":"One."}"""), "one.docx")));
     }
 }

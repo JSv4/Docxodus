@@ -35,8 +35,9 @@ internal sealed class DocSession
     public string? Location { get; set; }
 
     /// <summary>For a session on a new document that must not replace a file: the locations it has saved
-    /// to itself, the only existing ones it may write again. Null for any other session.</summary>
-    public HashSet<string>? OwnFiles { get; init; }
+    /// to itself, the only existing ones it may write again, each with the digest of what it wrote there
+    /// (null while a write is under way). Null for any other session.</summary>
+    public Dictionary<string, string?>? OwnFiles { get; init; }
 }
 
 /// <summary>
@@ -100,7 +101,8 @@ internal sealed class SessionStore
                     Id = NewSessionId(),
                     Handle = handle,
                     Location = location,
-                    OwnFiles = refuseOverwrite ? new HashSet<string>(System.StringComparer.Ordinal) : null,
+                    // (case is ignored for the file systems that do; on others the digest tells the files apart)
+                    OwnFiles = refuseOverwrite ? new(System.StringComparer.OrdinalIgnoreCase) : null,
                     MutationTransactions = mutationTransactions,
                 };
                 // One journal per live session, whichever transport drives it.

@@ -110,8 +110,7 @@ internal static class MarkdownPayloadParser
     public static IEnumerable<ContentBlock> SplitTablesAndRules(string markdown)
     {
         var lines = markdown.Replace("\r\n", "\n").Split('\n');
-        int from = 0;
-        bool inFence = false;
+        int from = 0, fence = 0;
         MarkdownBlock? TextBefore(int line)
         {
             var text = string.Join("\n", lines[from..line]);
@@ -120,8 +119,8 @@ internal static class MarkdownPayloadParser
 
         for (int i = 0; i < lines.Length; i++)
         {
-            if (lines[i].StartsWith("```", StringComparison.Ordinal)) inFence = !inFence;
-            if (inFence) continue;
+            fence = FenceAfter(lines[i], fence);
+            if (fence > 0) continue;
             bool blockStart = i == from || lines[i - 1].Length == 0;
             if (blockStart && IsRule(lines[i]))
             {
@@ -140,6 +139,16 @@ internal static class MarkdownPayloadParser
             }
         }
         if (TextBefore(lines.Length) is { } rest) yield return rest;
+    }
+
+    /// <summary>The length of the code fence still open after <paramref name="line"/>, 0 for none, when one
+    /// of <paramref name="open"/> backticks was open before it. Only a bare line of at least as many
+    /// closes it; any other backticks are code.</summary>
+    private static int FenceAfter(string line, int open)
+    {
+        int ticks = line.Length - line.TrimStart('`').Length;
+        if (open == 0) return ticks >= 3 ? ticks : 0;
+        return ticks >= open && string.IsNullOrWhiteSpace(line[ticks..]) ? 0 : open;
     }
 
     private static bool IsRule(string line)
@@ -198,7 +207,8 @@ internal static class MarkdownPayloadParser
             if (i == 1) continue;
             var cells = TableCells(lines[i]);
             rows.Add(Enumerable.Range(0, alignments.Count)
-                .Select(c => (ContentTableCell)(c < cells.Count ? cells[c].Replace("<br>", "\n", StringComparison.OrdinalIgnoreCase) : ""))
+                .Select(c => c < cells.Count && cells[c].Length > 0
+                    ? new ContentTableCell(new ParagraphBlock(cells[c].Replace("<br>", "\n", StringComparison.OrdinalIgnoreCase))) : "")
                 .ToList());
         }
         bool headed = TableCells(lines[0]).Any(text => text.Length > 0);
@@ -214,7 +224,7 @@ internal static class MarkdownPayloadParser
         var lines = normalized.Split('\n');
         var result = new List<string>();
         var buf = new StringBuilder();
-        bool inFence = false;
+        int fence = 0;
 
         void Flush()
         {
@@ -223,17 +233,18 @@ internal static class MarkdownPayloadParser
 
         foreach (var line in lines)
         {
-            if (line.StartsWith("```", StringComparison.Ordinal))
+            int open = fence;
+            fence = FenceAfter(line, open);
+            if (fence != open)
             {
-                if (!inFence) Flush();
-                inFence = !inFence;
+                if (fence > 0) Flush();
                 if (buf.Length > 0) buf.Append('\n');
                 buf.Append(line);
-                if (!inFence) Flush();
+                if (fence == 0) Flush();
                 continue;
             }
-            if (!inFence && line.Length == 0) { Flush(); continue; }
-            if (!inFence && IsListLine(line)) { Flush(); buf.Append(line); Flush(); continue; }
+            if (fence == 0 && line.Length == 0) { Flush(); continue; }
+            if (fence == 0 && IsListLine(line)) { Flush(); buf.Append(line); Flush(); continue; }
             if (buf.Length > 0) buf.Append('\n');
             buf.Append(line);
         }
@@ -272,11 +283,10 @@ internal static class MarkdownPayloadParser
         // Fenced code
         if (raw.StartsWith("```", StringComparison.Ordinal))
         {
-            var firstNl = raw.IndexOf('\n');
-            var lastNl = raw.LastIndexOf('\n');
-            string inner = firstNl >= 0 && lastNl > firstNl
-                ? raw.Substring(firstNl + 1, lastNl - firstNl - 1)
-                : "";
+            // (a fence nothing closes runs to the end)
+            var code = raw.Split('\n');
+            bool closed = code.Length > 1 && FenceAfter(code[^1], FenceAfter(code[0], 0)) == 0;
+            string inner = string.Join("\n", closed ? code[1..^1] : code[1..]);
             return new ParsedBlock(ParserBlockKind.Code, 0,
                 new[] { TextRun(inner, bold: false, italic: false) });
         }

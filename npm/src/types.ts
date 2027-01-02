@@ -2937,7 +2937,7 @@ export interface ParagraphFormatOp {
   /** How `lineSpacing` is interpreted. Only meaningful alongside `lineSpacing` — set without
    * it, the op is rejected with `invalid_paragraph_format`. */
   lineSpacingRule?: LineSpacingRule;
-  /** Page-break-before: true to add, false to remove. */
+  /** Page break before (`w:pageBreakBefore`). Written explicitly only when it differs from the style's value. */
   pageBreakBefore?: boolean;
   /** Top paragraph border (`w:pBdr/w:top`). Omit to leave unchanged. */
   topBorder?: ParagraphBorderEdge;

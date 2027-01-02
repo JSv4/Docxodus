@@ -229,10 +229,29 @@ internal static partial class Dispatcher
         var bytes = OptBool(args, "persistAnchorIds") is { } persist
             ? DocxSessionOps.Save(session.Handle, persist)
             : DocxSessionOps.Save(session.Handle);
-        if (session.OwnFiles?.Contains(destination) == false) store.Documents.WriteNew(destination, bytes);
+        if (session.OwnFiles is { } own) WriteOwn(store.Documents, own, destination, bytes);
         else store.Documents.Write(destination, bytes);
-        session.OwnFiles?.Add(destination);
         return $"{{\"path\":{JsonRpcIo.JsonString(destination)},\"bytesWritten\":{bytes.Length}}}";
+    }
+
+    /// <summary>Save a new document where there is no file, or over one this session saved itself and no
+    /// one has changed since.</summary>
+    private static void WriteOwn(IDocumentStore documents, Dictionary<string, string?> own, string destination, byte[] bytes)
+    {
+        static string Digest(byte[] content) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content));
+        if (own.TryGetValue(destination, out var written) && documents.Exists(destination))
+        {
+            if (written is not null && Digest(documents.Read(destination)) != written)
+                throw new McpToolException($"'{destination}' has changed since this session saved it, and a new document "
+                    + "never replaces a file unasked. Save to another path, or open that file to edit it.");
+            own[destination] = null;
+            documents.Write(destination, bytes);
+        }
+        else
+        {
+            documents.WriteNew(destination, bytes);
+        }
+        own[destination] = Digest(bytes);
     }
 
     /// <summary>
@@ -662,7 +681,8 @@ internal static partial class Dispatcher
         return Guarded(session, ParsePreconditions(args, MutationTarget(args)), () => action switch
         {
         "insert_content" => DocxSessionOps.InsertContent(
-            session.Handle, OptStr(args, "anchorId"), DocxSessionJson.ParseOptionalPos(OptStr(args, "position")),
+            session.Handle, OptionalStringValue(args, "anchorId"),
+            DocxSessionJson.ParseOptionalPos(OptionalStringValue(args, "position")),
             RawOrNull(args, "content") ?? throw new McpToolException("missing required argument \"content\"")),
         "insert_paragraph" => DocxSessionOps.InsertParagraph(
             session.Handle, Str(args, "anchorId"), ParsePos(args), Str(args, "markdown")),
@@ -1691,6 +1711,7 @@ internal static partial class Dispatcher
                 break;
 
             case ("docxodus_create", "insert_content"):
+                ValidateOptionalString(args, "anchorId");
                 ValidateOptionalEnum(args, "position", "before", "after");
                 if (DocumentContentJson.ParseContent(RawOrNull(args, "content")).Count == 0)
                     throw new McpToolException("missing required argument \"content\"");
@@ -1985,7 +2006,7 @@ internal static partial class Dispatcher
 
     private static string? OptionalStringValue(JsonElement args, string name)
     {
-        if (!args.TryGetProperty(name, out var value)) return null;
+        if (!args.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
         if (value.ValueKind != JsonValueKind.String)
             throw new McpToolException($"argument \"{name}\" must be a string");
         return value.GetString();

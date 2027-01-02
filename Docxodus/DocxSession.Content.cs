@@ -65,10 +65,10 @@ public sealed partial class DocxSession
         try
         {
             var stories = session.ApplyDocumentOptions(options ?? new DocumentOptions());
-            if (content.Count > 0 && session.AppendContent(content) is { Success: false } failed)
+            if (content.Count == 0)
+                session.FinishStories(stories);
+            else if (session.InsertContentAt(null, Position.After, content, stories) is { Success: false } failed)
                 throw new ArgumentException(failed.Error!.Message, session.LastInternalError);
-            foreach (var finish in stories) finish();
-            session.InvalidateProjectionCache();
         }
         catch (ContentException ex)
         {
@@ -128,7 +128,7 @@ public sealed partial class DocxSession
 
         /// <summary>The headers and footers of sections the content starts, to finish once the content is in
         /// the document: they can refer to it.</summary>
-        public List<Action> Stories { get; } = new();
+        public List<Action> Stories { get; init; } = new();
 
         /// <summary>The note parts that got a definition, written out once all are in.</summary>
         public HashSet<OpenXmlPart> NoteParts { get; private init; } = new();
@@ -162,7 +162,9 @@ public sealed partial class DocxSession
         public bool InTable { get; private init; }
     }
 
-    private EditResult InsertContentAt(string? anchorId, Position pos, IReadOnlyList<ContentBlock> content)
+    /// <param name="stories">Headers and footers already built, to finish with the content's own.</param>
+    private EditResult InsertContentAt(
+        string? anchorId, Position pos, IReadOnlyList<ContentBlock> content, List<Action>? stories = null)
     {
         if (MutationRefusal() is { } refusal) return EditResult.Fail(refusal);
         ArgumentNullException.ThrowIfNull(content);
@@ -186,6 +188,8 @@ public sealed partial class DocxSession
             reference = element;
         }
 
+        // Content is checked as it is built, so a mistake in it must cost no undo or redo step.
+        var history = _history.CaptureState();
         _history.RecordPreOp(TakeSnapshot());
         try
         {
@@ -200,7 +204,7 @@ public sealed partial class DocxSession
             bool atEnd = pos == Position.After && reference.Parent == body
                 && reference.ElementsAfterSelf().All(e => e.Name == W.sectPr || IsBlockLevelMarker(e));
             bool inBody = reference.Ancestors(W.body).Any() && !reference.Ancestors(W.txbxContent).Any();
-            var section = inBody ? BlockMetadataOps.FindGoverningSectPr(reference) : null;
+            var section = inBody ? BlockMetadataOps.FindGoverningSectPr(reference, after: pos == Position.After) : null;
             if (section is null && atEnd) body.Add(section = new XElement(W.sectPr));
             var context = new ContentContext
             {
@@ -213,6 +217,7 @@ public sealed partial class DocxSession
                 TextWidth = reference.Ancestors(W.tc).FirstOrDefault() is { } cell
                     ? CellTextWidth(cell) : TextWidthOf(section),
                 Stamp = tracked ? NewDistinctRevisionStamp() : null,
+                Stories = stories ?? new(),
             };
 
             var preceding = pos == Position.After && !replacesReference ? reference : beforeReference;
@@ -226,7 +231,7 @@ public sealed partial class DocxSession
             var separators = KeepTablesApart(null, built[0], built[^1]);
 
             FinishContent(built, context);
-            foreach (var finish in context.Stories) finish();
+            FinishStories(context.Stories);
             if (context.Stamp is { } stamp)
                 MarkContentInserted(built.Concat(separators).InDocumentOrder().ToList(), stamp, context.TableStamps);
             foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
@@ -241,14 +246,12 @@ public sealed partial class DocxSession
                 Patch = created.Count > 0 && FindAnchor(created[0].Id) is { } first ? PatchFor(first) : null,
             };
         }
-        catch (ContentException ex)
-        {
-            var error = RecordFailedOp(ex, anchorId);
-            return EditResult.Fail(error.Code == EditErrorCode.SessionCorrupted ? error : error with { Code = ex.Code });
-        }
         catch (Exception ex)
         {
-            return FailInternal(ex, anchorId);
+            var error = RecordFailedOp(ex, anchorId);
+            _history.RestoreState(history);
+            return EditResult.Fail(ex is ContentException part && error.Code != EditErrorCode.SessionCorrupted
+                ? error with { Code = part.Code } : error);
         }
     }
 
@@ -640,6 +643,9 @@ public sealed partial class DocxSession
     private static bool IsEmpty(IReadOnlyList<ContentBlock> content) =>
         content.All(block => block is MarkdownBlock { Markdown: "" });
 
+    /// <summary>The most columns Word gives a table.</summary>
+    private const int MaxTableColumns = 63;
+
     /// <summary>Which cell covers each grid position: the cell, and its own row and place in that row.</summary>
     private static List<List<(ContentTableCell Cell, int Row, int Index)>> LayOutTable(TableBlock table, string where)
     {
@@ -656,6 +662,8 @@ public sealed partial class DocxSession
                 if (r + cell.RowSpan > table.Rows.Count)
                     throw InvalidContent($"{where}.rows[{r}][{i}]", $"rowSpan {cell.RowSpan} runs past the last row");
                 while (grid[r].ContainsKey(column)) column++;
+                if (cell.ColSpan > MaxTableColumns - column)
+                    throw InvalidContent($"{where}.rows[{r}][{i}]", $"the row reaches past {MaxTableColumns} columns, the most Word allows");
                 for (int down = 0; down < cell.RowSpan; down++)
                 {
                     for (int across = 0; across < cell.ColSpan; across++)
@@ -945,6 +953,9 @@ public sealed partial class DocxSession
                 "a section break has no tracked-change form; turn tracked changes off to insert it");
         if (context.FinalSection is not { } final)
             throw InvalidContent(where, "a new section can only start in content appended at the end of the document");
+        // The sections before this one, whose headers and footers it can go on with.
+        var earlier = final.Parent!.Descendants(W.sectPr).Concat(built.Descendants(W.sectPr))
+            .Where(e => e != final && BlockMetadataOps.IsSectionBreak(e)).ToList();
         // With nothing before it, there is no section to end: the options are the first section's.
         if (built.Count > 0 || preceding is not null)
         {
@@ -955,11 +966,12 @@ public sealed partial class DocxSession
                 built.Add(last = new XElement(W.p));
             if (last.Element(W.pPr) is null) last.AddFirst(new XElement(W.pPr));
             SetPPrChildInOrder(last.Element(W.pPr)!, ended);
+            earlier.Add(ended);
 
             // The new one keeps the page; without references of its own it shows the same headers
-            // and footers, and its page numbers go on.
+            // and footers, and its page numbers go on. A pending change to the layout is the ended one's.
             final.Elements().Where(e => e.Name == W.headerReference || e.Name == W.footerReference
-                || e.Name == W.titlePg || e.Name == W.pgNumType || e.Name == W.type).Remove();
+                || e.Name == W.titlePg || e.Name == W.pgNumType || e.Name == W.type || e.Name == W.sectPrChange).Remove();
             if (section.Start != SectionStart.NextPage)
                 WordprocessingMLUtil.InsertSectPrChildInOrder(final, new XElement(W.type, new XAttribute(W.val, section.Start switch
                 {
@@ -969,13 +981,14 @@ public sealed partial class DocxSession
                     _ => throw InvalidContent(where, $"unknown section start: {section.Start}"),
                 })));
         }
-        ApplySectionOptions(final, section.Options ?? new SectionOptions(), $"{where}.", context.Stories);
+        ApplySectionOptions(final, section.Options ?? new SectionOptions(), $"{where}.", context.Stories, earlier);
         context.TextWidth = TextWidthOf(final);
     }
 
-    /// <summary>Write a section's layout. Work on its headers and footers that needs the content around them
-    /// is added to <paramref name="stories"/>.</summary>
-    private void ApplySectionOptions(XElement sectPr, SectionOptions options, string prefix, List<Action> stories)
+    /// <summary>Write the layout of a section that comes after <paramref name="earlier"/>. Work on its headers
+    /// and footers that needs the content around them is added to <paramref name="stories"/>.</summary>
+    private void ApplySectionOptions(XElement sectPr, SectionOptions options, string prefix, List<Action> stories,
+        IReadOnlyList<XElement> earlier)
     {
         if (options.Page is { } page)
         {
@@ -1005,20 +1018,122 @@ public sealed partial class DocxSession
 
         AddStory(sectPr, options.Header, HeaderFooterKind.Default, isHeader: true, $"{prefix}header", stories);
         AddStory(sectPr, options.Footer, HeaderFooterKind.Default, isHeader: false, $"{prefix}footer", stories);
-        // Word takes both the header and the footer of a first or even page from that page's own pair, so
-        // the one that is not given repeats the section's ordinary one rather than going blank.
+        var sections = earlier.Append(sectPr).ToList();
         if (options.FirstPageHeader is not null || options.FirstPageFooter is not null)
         {
-            AddStory(sectPr, options.FirstPageHeader ?? options.Header, HeaderFooterKind.First, true, $"{prefix}firstPageHeader", stories);
-            AddStory(sectPr, options.FirstPageFooter ?? options.Footer, HeaderFooterKind.First, false, $"{prefix}firstPageFooter", stories);
+            AddStory(sectPr, options.FirstPageHeader, HeaderFooterKind.First, true, $"{prefix}firstPageHeader", stories);
+            AddStory(sectPr, options.FirstPageFooter, HeaderFooterKind.First, false, $"{prefix}firstPageFooter", stories);
+            CompletePair(sections, HeaderFooterKind.First, $"{prefix}firstPage", stories);
             InsertSectPrTitlePg(sectPr);
         }
+        bool evenPagesDiffer = _doc!.MainDocumentPart!.DocumentSettingsPart?.GetXDocument().Root is { } settings
+            && WordprocessingMLUtil.GetBoolProp(settings, W.evenAndOddHeaders);
         if (options.EvenPageHeader is not null || options.EvenPageFooter is not null)
         {
-            AddStory(sectPr, options.EvenPageHeader ?? options.Header, HeaderFooterKind.Even, true, $"{prefix}evenPageHeader", stories);
-            AddStory(sectPr, options.EvenPageFooter ?? options.Footer, HeaderFooterKind.Even, false, $"{prefix}evenPageFooter", stories);
+            AddStory(sectPr, options.EvenPageHeader, HeaderFooterKind.Even, true, $"{prefix}evenPageHeader", stories);
+            AddStory(sectPr, options.EvenPageFooter, HeaderFooterKind.Even, false, $"{prefix}evenPageFooter", stories);
+            CompletePair(sections, HeaderFooterKind.Even, $"{prefix}evenPage", stories);
             WordprocessingMLUtil.EnsureEvenAndOddHeaders(_doc!.MainDocumentPart!);
+            if (!evenPagesDiffer) KeepEvenPages(sections, sections);
         }
+        else if (evenPagesDiffer)
+        {
+            KeepEvenPages(sections, new[] { sectPr });
+        }
+    }
+
+    private static XElement? StoryReference(XElement sectPr, HeaderFooterKind kind, bool isHeader) =>
+        sectPr.Elements(isHeader ? W.headerReference : W.footerReference)
+            .FirstOrDefault(r => (string?)r.Attribute(W.type) == HeaderFooterTypeValue(kind));
+
+    /// <summary>Marks a reference to a story another reference shows, until <see cref="FinishStories"/>.</summary>
+    private static readonly XName Repeats = PtOpenXml.pt + "Repeats";
+
+    /// <summary>Show the header or footer part <paramref name="partId"/> on the section's pages of one kind.</summary>
+    private static void ReferToStory(XElement sectPr, HeaderFooterKind kind, bool isHeader, string partId, bool repeats = false)
+    {
+        StoryReference(sectPr, kind, isHeader)?.Remove();
+        sectPr.AddFirst(new XElement(isHeader ? W.headerReference : W.footerReference,
+            new XAttribute(W.type, HeaderFooterTypeValue(kind)), new XAttribute(R.id, partId),
+            repeats ? new XAttribute(Repeats, true) : null));
+    }
+
+    /// <summary>
+    /// Word takes both the header and the footer of a first or even page from that page's own pair. Where
+    /// the last of <paramref name="sections"/> gives only one of the two, the other repeats its ordinary
+    /// one, which an earlier section may have given it.
+    /// </summary>
+    private void CompletePair(IReadOnlyList<XElement> sections, HeaderFooterKind kind, string path, List<Action> stories)
+    {
+        var sectPr = sections[^1];
+        foreach (bool isHeader in new[] { true, false })
+        {
+            if (StoryReference(sectPr, kind, isHeader) is not null) continue;
+            var ordinary = sections.Reverse().Select(s => StoryReference(s, HeaderFooterKind.Default, isHeader)).FirstOrDefault(r => r is not null);
+            if (ordinary is not null)
+                ReferToStory(sectPr, kind, isHeader, (string)ordinary.Attribute(R.id)!, repeats: true);
+            else if (sections.Any(s => StoryReference(s, kind, isHeader) is not null))
+                AddStory(sectPr, Array.Empty<ContentBlock>(), kind, isHeader, path, stories);
+        }
+    }
+
+    /// <summary>
+    /// Word's switch for even pages covers the whole document, and once it is on, a section with no even
+    /// header or footer shows none. So each of <paramref name="changed"/> that gives an ordinary one
+    /// repeats it on its even pages, unless those go on with an earlier section's that differs.
+    /// </summary>
+    private void KeepEvenPages(IReadOnlyList<XElement> sections, IReadOnlyCollection<XElement> changed)
+    {
+        foreach (bool isHeader in new[] { true, false })
+        {
+            string? ordinary = null, even = null;
+            foreach (var sectPr in sections)
+            {
+                var own = (string?)StoryReference(sectPr, HeaderFooterKind.Default, isHeader)?.Attribute(R.id);
+                var ownEven = (string?)StoryReference(sectPr, HeaderFooterKind.Even, isHeader)?.Attribute(R.id);
+                if (own is not null && ownEven is null && changed.Contains(sectPr) && ShowTheSame(even, ordinary))
+                    ReferToStory(sectPr, HeaderFooterKind.Even, isHeader, ownEven = own, repeats: true);
+                ordinary = own ?? ordinary;
+                even = ownEven ?? even;
+            }
+        }
+    }
+
+    private bool ShowTheSame(string? partId, string? otherId) =>
+        partId == otherId || (partId is not null && otherId is not null
+            && _doc!.MainDocumentPart!.GetPartById(partId).GetXDocument().Root!.Value
+                == _doc.MainDocumentPart.GetPartById(otherId).GetXDocument().Root!.Value);
+
+    /// <summary>
+    /// Finish headers and footers, now that the content they can refer to is in the document, and give
+    /// every page that repeats another's a copy of it: as in Word, editing one leaves the other.
+    /// </summary>
+    private void FinishStories(List<Action> stories)
+    {
+        if (stories.Count == 0) return;
+        foreach (var finish in stories) finish();
+        var main = _doc!.MainDocumentPart!;
+        foreach (var repeat in main.GetXDocument().Descendants().Attributes(Repeats).ToList())
+        {
+            var reference = repeat.Parent!;
+            repeat.Remove();
+            var story = main.GetPartById((string)reference.Attribute(R.id)!);
+            OpenXmlPart copy = story is HeaderPart ? main.AddNewPart<HeaderPart>() : main.AddNewPart<FooterPart>();
+            foreach (var part in story.Parts) copy.AddPart(part.OpenXmlPart, part.RelationshipId);
+            foreach (var link in story.HyperlinkRelationships) copy.AddHyperlinkRelationship(link.Uri, link.IsExternal, link.Id);
+            foreach (var link in story.ExternalRelationships) copy.AddExternalRelationship(link.RelationshipType, link.Uri, link.Id);
+
+            // What names a place in the document stays with the original.
+            var root = new XElement(story.GetXDocument().Root!);
+            root.Descendants().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd
+                || (e.Name == W.id && e.Parent!.Name == W.sdtPr)).Remove();
+            root.DescendantsAndSelf().Attributes()
+                .Where(a => a.Name == PtOpenXml.Unid || a.Name == W14.paraId || a.Name == W14.textId).Remove();
+            UnidHelper.AssignToSelfAndDescendants(root);
+            copy.PutXDocument(new XDocument(root));
+            reference.SetAttributeValue(R.id, main.GetIdOfPart(copy));
+        }
+        InvalidateProjectionCache();
     }
 
     /// <summary>Give the section a header or footer part of its own.</summary>
@@ -1031,10 +1146,7 @@ public sealed partial class DocxSession
         var root = new XElement(isHeader ? W.hdr : W.ftr,
             new XAttribute(XNamespace.Xmlns + "w", W.w), new XAttribute(XNamespace.Xmlns + "r", R.r));
         part.PutXDocument(new XDocument(root));
-        var refName = isHeader ? W.headerReference : W.footerReference;
-        sectPr.Elements(refName).Where(r => (string?)r.Attribute(W.type) == HeaderFooterTypeValue(kind)).Remove();
-        sectPr.AddFirst(new XElement(refName,
-            new XAttribute(W.type, HeaderFooterTypeValue(kind)), new XAttribute(R.id, main.GetIdOfPart(part))));
+        ReferToStory(sectPr, kind, isHeader, main.GetIdOfPart(part));
 
         int width = TextWidthOf(sectPr);
         var context = new ContentContext { Part = part, InRunningStory = true, TextWidth = width };
@@ -1079,7 +1191,7 @@ public sealed partial class DocxSession
 
         var body = main.GetXDocument().Root!.Element(W.body)!;
         var stories = new List<Action>();
-        ApplySectionOptions(body.Element(W.sectPr)!, options, "", stories);
+        ApplySectionOptions(body.Element(W.sectPr)!, options, "", stories, Array.Empty<XElement>());
 
         foreach (var (name, value) in new[]
         {

@@ -98,9 +98,11 @@ ZIP parts without a save; re-query after edits. See the
 finished Word document:
 
 ```ts
+import { readFile } from 'node:fs/promises'; // in a browser: new Uint8Array(await file.arrayBuffer())
 import { initialize, createDocx } from 'docxodus/core';
 
 await initialize();
+const signaturePng = await readFile('signature.png');
 const docx = createDocx([
   { type: 'paragraph', text: 'Services Agreement', styleId: 'Title', alignment: 'center' },
   '# Fees\n\nFees are due in **30 days**.',

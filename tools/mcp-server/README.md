@@ -106,7 +106,7 @@ none yet, blank or with its content, and `docxodus_save` writes it:
 
 `docxodus_create` with the action `insert_content` adds more of the same content, at the end of the document
 or beside an `anchorId`. A new document never replaces an existing file, at `path` or anywhere else it is saved,
-unless the call to `docxodus_open` says `overwrite: true`. The blocks and options are listed in
+nor its own once someone has edited it, unless the call to `docxodus_open` says `overwrite: true`. The blocks and options are listed in
 [Creating documents](../../docs/architecture/document_creation.md).
 
 ## With OpenContracts: precedent in, tracked changes out

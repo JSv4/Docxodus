@@ -56,6 +56,15 @@ internal static class DocumentContentJson
         "placement", "widthPoints", "heightPoints", "preserveAspect", "altText", "title", "floatingLayout",
     };
 
+    /// <summary>The fields <see cref="DocxSessionJson.ParseFloatingImageLayout(JsonElement)"/> reads.</summary>
+    private static readonly string[] FloatingFields =
+    {
+        "horizontalRelativeFrom", "horizontalOffsetEmu", "horizontalAlignment", "verticalRelativeFrom",
+        "verticalOffsetEmu", "verticalAlignment", "wrapMode", "wrapSide", "wrapPolygon", "distanceTopEmu",
+        "distanceBottomEmu", "distanceLeftEmu", "distanceRightEmu", "relativeHeight", "behindDocument", "locked",
+        "layoutInCell", "allowOverlap",
+    };
+
     /// <summary>What a field shared by several blocks holds. A field with a parser of its own, which
     /// checks it, is not listed.</summary>
     private static readonly Dictionary<string, Kind> Kinds = new(StringComparer.Ordinal)
@@ -131,18 +140,24 @@ internal static class DocumentContentJson
         {
             if (!allowed.Any(names => names.Contains(property.Name)))
                 throw Invalid(path, $"{what} has no field \"{property.Name}\"{Suggestion(property.Name, allowed)}; it takes {string.Join(", ", allowed.SelectMany(names => names))}");
-            if (property.Value.ValueKind == JsonValueKind.Null || !Kinds.TryGetValue(property.Name, out var kind)) continue;
-            bool fits = kind switch
-            {
-                Kind.Bool => property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-                Kind.Number => property.Value.ValueKind == JsonValueKind.Number
-                    && (property.Name == "fontSizePts" || property.Value.TryGetInt32(out _)),
-                Kind.String => property.Value.ValueKind == JsonValueKind.String,
-                _ => property.Value.ValueKind == JsonValueKind.Object,
-            };
-            if (!fits)
-                throw Invalid($"{path}.{property.Name}", $"expected {Describe(kind, property.Name)}, got {Describe(property.Value)}");
+            if (Kinds.TryGetValue(property.Name, out var kind)) CheckKind(e, path, property.Name, kind);
         }
+    }
+
+    /// <summary>Check what the field <paramref name="name"/> holds, when it is there. <see cref="Check"/> does
+    /// this for the names in <see cref="Kinds"/>; <c>size</c>, <c>start</c> and <c>text</c> hold different
+    /// things in different objects, so each of those checks its own.</summary>
+    private static void CheckKind(JsonElement e, string path, string name, Kind kind)
+    {
+        if (Field(e, name) is not { } value) return;
+        bool fits = kind switch
+        {
+            Kind.Bool => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            Kind.Number => value.ValueKind == JsonValueKind.Number && (name == "fontSizePts" || value.TryGetInt32(out _)),
+            Kind.String => value.ValueKind == JsonValueKind.String,
+            _ => value.ValueKind == JsonValueKind.Object,
+        };
+        if (!fits) throw Invalid($"{path}.{name}", $"expected {Describe(kind, name)}, got {Describe(value)}");
     }
 
     /// <summary>The accepted field a wrong one most likely stands for: the same name in another case or
@@ -228,8 +243,7 @@ internal static class DocumentContentJson
     private static void CheckBorder(JsonElement e, string path, string what, params string[][] allowed)
     {
         Check(e, path, what, allowed);
-        if (Field(e, "size") is { } size && !(size.ValueKind == JsonValueKind.Number && size.TryGetInt32(out _)))
-            throw Invalid($"{path}.size", $"expected a whole number, got {Describe(size)}");
+        CheckKind(e, path, "size", Kind.Number);
     }
 
     // ─── Content ────────────────────────────────────────────────────────
@@ -272,10 +286,11 @@ internal static class DocumentContentJson
                 };
             case "list":
                 Check(e, path, "a list", new[] { "type", "items", "format", "start", "continuePrevious", "levels" });
+                CheckKind(e, path, "start", Kind.Number);
                 return new ListBlock(List(Required(e, path, "a list", "items"), $"{path}.items", "list items", Item))
                 {
                     Format = At($"{path}.format", () => DocxSessionJson.ParseOptionalListFormat(String(e, "format"))) ?? ListFormat.Bullet,
-                    Start = Field(e, "start") is { } start ? At($"{path}.start", () => start.GetInt32()) : null,
+                    Start = Int(e, "start"),
                     ContinuePrevious = Flag(e, "continuePrevious"),
                     Levels = Field(e, "levels") is { } levels ? Levels(levels, $"{path}.levels") : null,
                 };
@@ -425,8 +440,25 @@ internal static class DocumentContentJson
         }
     }
 
-    private static ImageInsertOptions Image(JsonElement e, string path) =>
-        At(path, () => DocxSessionJson.ParseImageInsertOptions(e));
+    private static ImageInsertOptions Image(JsonElement e, string path)
+    {
+        if (Field(e, "floatingLayout") is { } layout)
+        {
+            path = $"{path}.floatingLayout";
+            Check(layout, path, "a floating layout", FloatingFields);
+            if (Field(layout, "wrapPolygon") is { } polygon)
+            {
+                path = $"{path}.wrapPolygon";
+                Check(polygon, path, "a wrap polygon", new[] { "points", "edited" });
+                _ = List(Required(polygon, path, "a wrap polygon", "points"), $"{path}.points", "points", (point, at) =>
+                {
+                    Check(point, at, "a point", new[] { "x", "y" });
+                    return point;
+                });
+            }
+        }
+        return At(path, () => DocxSessionJson.ParseImageInsertOptions(e));
+    }
 
     // ─── Options ────────────────────────────────────────────────────────
 
@@ -471,8 +503,16 @@ internal static class DocumentContentJson
         where T : SectionOptions
     {
         IReadOnlyList<ContentBlock>? Story(string name) => Field(e, name) is { } story ? Content(story, $"{prefix}{name}") : null;
-        if (Field(e, "page") is { } page) Check(page, $"{prefix}page", "the page setup", PageFields);
-        if (Field(e, "pageNumbering") is { } numbering) Check(numbering, $"{prefix}pageNumbering", "the page numbering", new[] { "start", "format" });
+        if (Field(e, "page") is { } page)
+        {
+            Check(page, $"{prefix}page", "the page setup", PageFields);
+            CheckKind(page, $"{prefix}page", "size", Kind.String);
+        }
+        if (Field(e, "pageNumbering") is { } numbering)
+        {
+            Check(numbering, $"{prefix}pageNumbering", "the page numbering", new[] { "start", "format" });
+            CheckKind(numbering, $"{prefix}pageNumbering", "start", Kind.Number);
+        }
         return options with
         {
             Page = Field(e, "page") is { } setup ? At($"{prefix}page", () => DocxSessionJson.ParsePageSetupOp(setup)) : null,
@@ -495,6 +535,8 @@ internal static class DocumentContentJson
         {
             Check(level, at, "a numbering level",
                 new[] { "level", "format", "text", "start", "numberPositionTwips", "textPositionTwips", "legal" });
+            CheckKind(level, at, "start", Kind.Number);
+            CheckKind(level, at, "text", Kind.String);
             var spec = At(at, () => DocxSessionJson.ParseListLevelSpec(level, next));
             next = spec.Level + 1;
             return spec;

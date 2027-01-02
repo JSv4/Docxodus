@@ -172,7 +172,7 @@ internal static partial class Dispatcher
             Int(args, "spanStart"), Int(args, "spanLength"), Str(args, "newInner")),
 
         "insert_content" => DocxSessionOps.InsertContent(
-            Handle(args), OptStr(args, "anchorId"), OptPos(args),
+            Handle(args), DefaultedStr(args, "anchorId"), OptPos(args),
             RawOrNull(args, "content") ?? throw new FormatException("args missing \"content\"")),
         "insert_paragraph" => DocxSessionOps.InsertParagraph(
             Handle(args), Str(args, "anchorId"), OptPos(args), Str(args, "markdown")),

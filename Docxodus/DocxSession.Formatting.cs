@@ -387,11 +387,7 @@ public sealed partial class DocxSession
             SetPPrChildInOrder(pPr, new XElement(W.jc, new XAttribute(W.val, val)));
         }
 
-        if (op.PageBreakBefore is { } pbb)
-        {
-            pPr.Element(W.pageBreakBefore)?.Remove();
-            if (pbb) SetPPrChildInOrder(pPr, new XElement(W.pageBreakBefore));
-        }
+        if (op.PageBreakBefore is { } pageBreak) toggle(W.pageBreakBefore, pageBreak, false);
 
         if (op.IndentDelta is { } delta && delta != 0)
         {

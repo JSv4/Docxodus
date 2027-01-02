@@ -104,6 +104,7 @@ internal sealed class LocalFileDocumentStore : IDocumentStore
 
     private static void Write(string resolvedLocation, byte[] bytes, FileMode mode)
     {
+        bool opened = false;
         try
         {
             // Safe to create: resolvedLocation is already known to be inside the root, so this
@@ -111,10 +112,14 @@ internal sealed class LocalFileDocumentStore : IDocumentStore
             var dir = Path.GetDirectoryName(resolvedLocation);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             using var file = new FileStream(resolvedLocation, mode, FileAccess.Write, FileShare.Read);
+            opened = true;
             file.Write(bytes);
+            file.Flush();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
+            // A new file that could not be finished would block the next try at it.
+            if (opened && mode == FileMode.CreateNew) File.Delete(resolvedLocation);
             throw new McpToolException($"could not write '{resolvedLocation}': {ex.Message}");
         }
     }
