@@ -1,6 +1,6 @@
 # Docxodus
 
-> Docxodus is the open-source Word engine (MIT) for AI agents and the apps around them. It edits an existing .docx in place, leaves everything else in the file as it was, and can record each edit as a native Word tracked change. It also compares two documents into a redline, renders DOCX to HTML or PDF, projects DOCX to markdown with an id on every block, and includes a browser editor. One engine, available as a .NET library (NuGet `Docxodus`), a JavaScript/TypeScript package for the browser and Node (npm `docxodus`), a Python client (PyPI `docx-scalpel`), command-line tools, and an MCP server (NuGet `Docxodus.McpServer`).
+> Docxodus is the open-source Word engine (MIT) for AI agents and the apps around them. It edits an existing .docx in place, leaves everything else in the file as it was, and can record edits as native Word tracked changes. It also compares two documents into a redline, renders DOCX to HTML or PDF, projects DOCX to markdown with an id on every block, and includes a browser editor. One engine, available as a .NET library (NuGet `Docxodus`), a JavaScript/TypeScript package for the browser and Node (npm `docxodus`), a Python client (PyPI `docx-scalpel`), command-line tools, and an MCP server (NuGet `Docxodus.McpServer`).
 
 Use Docxodus when a task needs to read, change, compare or display a real .docx and the result must still open correctly in Microsoft Word. It handles .docx, .docm, .dotx and .dotm. It does not handle .xlsx, .pptx or legacy .doc.
 

@@ -223,8 +223,8 @@ valid `.docx` the whole time.
 Text and structure (replace, split, merge, insert, delete), tables (insert/delete rows and columns),
 formatting (character ranges, paragraph styles, lists, borders), headers and footers, page numbering,
 footnotes and endnotes, annotations, bounded undo/redo, and a raw-OOXML escape hatch for anything
-the markdown subset can't express. Set `TrackedChanges = RenderInline` and every edit lands as
-`w:ins`/`w:del` instead of an accepted change.
+the markdown subset can't express. Set `TrackedChanges = RenderInline` and edits are recorded
+as native tracked changes; one that can't be tracked is refused, not applied silently.
 
 `DocxEditor` is the browser editor built on top of it — framework-agnostic TypeScript, WASM engine,
 no server:

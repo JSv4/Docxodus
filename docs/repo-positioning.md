@@ -12,8 +12,8 @@ find it, and if they landed on it they would not recognize what they had.
 ### The one sentence
 
 > Docxodus is the open-source Word engine for AI agents and the apps around them: it edits an existing
-> .docx in place, leaves the rest of the file as it was, and can record each edit as a native Word
-> tracked change.
+> .docx in place, leaves the rest of the file as it was, and can record edits as native Word tracked
+> changes.
 
 Every introduction calls Docxodus **the open-source Word engine** and mentions tracked changes, then
 says what that surface adds. Search engines and assistants summarise whichever page they read, so
@@ -27,6 +27,7 @@ overstate:
 | Say | Not | Because |
 |---|---|---|
 | Creates new documents, in .NET and JavaScript | Creates documents everywhere | Python and MCP open an existing file ([#2044](https://github.com/JSv4/Docxodus/issues/2044)) |
+| Records edits as tracked changes | Records every edit | Word has no tracked form for some, such as a checkbox or the default tab stop. While recording, those are refused, not applied silently |
 | PDF export | PDF export in the browser | It runs through Node and a pinned Chromium |
 | Zero-config MCP server, with the .NET 10 SDK | Zero-config MCP server, alone | `dnx` comes with the SDK, and without it the first run fails |
 | Fills placeholders and content controls | Fills templates from XML data | `DocumentAssembler` was removed in 10.0.0 |

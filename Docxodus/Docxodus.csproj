@@ -12,7 +12,7 @@
     <PackageId>Docxodus</PackageId>
     <Version>1.0.0</Version>
     <Authors>OpenXmlPowerTools Authors, JSv4</Authors>
-    <Description>The open-source Word engine for .NET. Edit .docx files in place, from code or an AI agent, and record each edit as a native tracked change. Compare two documents into a redline, render DOCX to HTML, and project DOCX to markdown with a stable id on every block. Also creates, merges and splits documents, and accepts or rejects tracked changes.</Description>
+    <Description>The open-source Word engine for .NET. Edit .docx files in place, from code or an AI agent, and record edits as native tracked changes. Compare two documents into a redline, render DOCX to HTML, and project DOCX to markdown with a stable id on every block. Also creates, merges and splits documents, and accepts or rejects tracked changes.</Description>
     <PackageProjectUrl>https://github.com/JSv4/Docxodus</PackageProjectUrl>
     <RepositoryUrl>https://github.com/JSv4/Docxodus</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
