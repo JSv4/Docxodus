@@ -1816,7 +1816,7 @@ namespace Docxodus
                 element.Name == W.r || element.Name == M.r || element.Name == W.altChunk ||
                 ((element.Name == W.sdt || element.Name == W.fldSimple || element.Name == W.customXml)
                     && !element.Descendants().Any(child => child.Name == W.moveFrom || child.Name == W.del ||
-                        child.Name == W.customXmlDelRangeEnd)) ||   // an empty control marked deleted itself
+                        child.Name == W.customXmlDelRangeEnd)) ||   // a control marked deleted, which may hold no run
                 element.Name == W.bookmarkStart || element.Name == W.bookmarkEnd ||
                 element.Name == W.permStart || element.Name == W.permEnd ||
                 ((element.Name == W.commentRangeStart || element.Name == W.commentRangeEnd)

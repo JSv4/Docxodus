@@ -205,6 +205,38 @@ public class DocxDiffInlineControlEdgeTests
         Assert.Equal("x[]", InBookmark(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
     }
 
+    /// <summary>A bookmark that only one document has, or that starts inside a word, keeps its order with an empty control
+    /// beside it when text is added there too. Here <c>{ }</c> is the bookmark and <c>[]</c> the control.</summary>
+    [Theory]
+    [InlineData("Pay []rent now.", "Pay []{the rent} now.")]
+    [InlineData("Pay the rent[] now.", "Pay the {rent[]}, in full now.")]
+    [InlineData("Pay x{the rent[]} now.", "Pay x{the rent[]}, and fees, now.")]
+    [InlineData("Pay []{rent is due to}day now.", "Pay []{the rent is due to}day now.")]
+    public void Compare_TextAddedWhereABookmarkEndsBesideAnEmptyInlineControl_KeepsTheirOrder(string first, string second)
+    {
+        static WmlDocument Marked(string text) => IrTestDocuments.FromBodyXml("<w:p>" + string.Concat(
+            Regex.Split(text, @"(\[\]|[{}])").Select(part => part switch
+            {
+                "[]" => Control(""),
+                "{" => "<w:bookmarkStart w:id=\"1\" w:name=\"Term\"/>",
+                "}" => "<w:bookmarkEnd w:id=\"1\"/>",
+                _ => Run(part),
+            })) + "</w:p>" + Tail);
+        static string Order(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            using var document = WordprocessingDocument.Open(stream, false);
+            return string.Concat(document.MainDocumentPart!.GetXDocument().Descendants(W.p).First().Elements().Select(e =>
+                e.Name == W.sdt ? "[]" : e.Name == W.bookmarkStart ? "{" : e.Name == W.bookmarkEnd ? "}" : e.Value));
+        }
+        foreach (var (original, revised) in new[] { (first, second), (second, first) })
+        {
+            var redline = DocxDiff.Compare(Marked(original), Marked(revised));
+            Assert.Equal(revised, Order(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+            Assert.Equal(original, Order(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        }
+    }
+
     /// <summary>A paragraph that moved takes its empty control with it, whether or not its text changed too.</summary>
     [Theory]
     [InlineData("rent")]

@@ -9019,14 +9019,14 @@ internal static partial class IrMarkupRenderer
             common.RemoveAll(key => leftToOps.Contains(RangeOf(key)));
             // A composed one-sided endpoint may share this gap with a common endpoint. Plan that
             // entire marker sequence together below, retaining its source order around the edit.
-            if (sources.Count > 1)
-            {
-                var shared = common.ToHashSet();
-                common.RemoveAll(key => leftMarkers.Any(marker => marker.Type == key &&
-                    leftMarkers.Any(other => other.Position == marker.Position && !shared.Contains(other.Type))) ||
-                    rightMarkers.Values.Any(markers => markers.Any(marker => marker.Type == key &&
-                        markers.Any(other => other.Position == marker.Position && !shared.Contains(other.Type)))));
-            }
+            // With two documents only an empty control is left to the ops there: placed alone, it would change places
+            // with the other endpoint (#2040). Word's _GoBack does not count, as it is dropped.
+            var shared = common.ToHashSet();
+            bool SharesGap(List<SourceRunModel.SourceBoundary> markers, string key) => markers.Any(marker => marker.Type == key &&
+                markers.Any(other => other.Position == marker.Position && !shared.Contains(other.Type) &&
+                    (sources.Count > 1 || RangeOf(other.Type) != "bookmark:_GoBack")));
+            common.RemoveAll(key => (sources.Count > 1 || RangeOf(key).StartsWith("control:", StringComparison.Ordinal)) &&
+                (SharesGap(leftMarkers, key) || rightMarkers.Values.Any(markers => SharesGap(markers, key))));
             var ids = common.Select((key, index) => (key, index)).ToDictionary(item => item.key, item => -2 - item.index);
             var augmentedLeft = leftRuns.OrderBoundaries(left.Concat(leftMarkers
                 .Where(marker => ids.ContainsKey(marker.Type)).Select(marker => marker with { Field = ids[marker.Type] })));
