@@ -134,6 +134,140 @@ public class DocxDiffInlineControlEdgeTests
         Assert.Equal("Pay +{the rent }[] in full.", Checked(left, right, DocxDiff.Compare(left, right)).Replace("+{}", ""));
     }
 
+    /// <summary>An empty control that both documents have is written once where the text on both sides of it changed, each
+    /// document's text where that document has it (issue #2040).</summary>
+    [Theory]
+    [InlineData("Pay x[] in full.", "Pay y[] in full.", "Pay -{x}+{y}[] in full.")]
+    [InlineData("Pay x [] a in full.", "Pay y [] b in full.", "Pay -{x }+{y }[]-{ a}+{ b} in full.")]
+    [InlineData("[]Rent is due.", "[]Fees are due.", "[]-{Rent is}+{Fees are} due.")]
+    [InlineData("Pay the rent[]", "Pay the fees[]", "Pay the -{rent}+{fees}[]")]
+    [InlineData("Pay rent[][] now.", "Pay fees[][] now.", "Pay -{rent}+{fees}[][] now.")]
+    // The space that was before the control is now after it.
+    [InlineData("Rent is due on [] Monday.", "Rent is due [] early Monday.", "Rent is due -{on }[]+{ early} Monday.")]
+    public void CompareAndConsolidate_TextReplacedBesideAnEmptyInlineControl_WriteTheControlOnce(
+        string original, string revised, string expected)
+    {
+        // Which of a deletion and an insertion at one place comes first is not the point here.
+        static string Ordered(string shown) => Regex.Replace(shown, @"(\+\{[^}]*\})(-\{[^}]*\})", "$2$1");
+        foreach (var control in new Func<string, string>[] { Control, SmartTag, Linked })
+        {
+            var (left, right) = (Doc(original, control), Doc(revised, control));
+            Assert.Equal(expected, Ordered(Checked(left, right, DocxDiff.Compare(left, right))));
+            Assert.Equal(expected, Ordered(Checked(left, right, DocxDiff.Consolidate(left, new[]
+            {
+                new DocxDiffReviewer { Author = "A", Document = right },
+                new DocxDiffReviewer { Author = "B", Document = left },
+            }))));
+        }
+    }
+
+    /// <summary>Text that was before the control and is now after it is deleted and inserted, so both views have the control
+    /// in its place. (When reviewers' documents are combined, it stays where the base has it. Where no text changed, an empty
+    /// control that moved is no change.)</summary>
+    [Fact]
+    public void Compare_TextMovedAcrossAnEmptyInlineControl_IsDeletedAndInserted()
+    {
+        foreach (var control in new Func<string, string>[] { Control, SmartTag, Linked })
+        {
+            var (left, right) = (Doc("Pay all rent [] now.", control), Doc("Pay []all rent now.", control));
+            Assert.Equal("Pay -{all rent }[]+{all rent }-{ }now.", Checked(left, right, DocxDiff.Compare(left, right)));
+        }
+    }
+
+    /// <summary>The same when a second reviewer edits elsewhere in the paragraph.</summary>
+    [Fact]
+    public void Consolidate_TwoReviewersEditAParagraphHoldingAnEmptyInlineControl_WritesTheControlOnce()
+    {
+        var combined = DocxDiff.Consolidate(Doc("Pay x[] in full today."), new[]
+        {
+            new DocxDiffReviewer { Author = "A", Document = Doc("Pay y[] in full today.") },
+            new DocxDiffReviewer { Author = "B", Document = Doc("Pay x[] in full tomorrow.") },
+        });
+        Checked(Doc("Pay x[] in full today."), Doc("Pay y[] in full tomorrow."), combined);
+    }
+
+    /// <summary>A bookmark that ends beside the control keeps the text and the control it holds in each document.</summary>
+    [Fact]
+    public void Compare_TextReplacedInABookmarkHoldingAnEmptyInlineControl_KeepsBothInTheBookmark()
+    {
+        string Marked(string text) => $"<w:bookmarkStart w:id=\"1\" w:name=\"Term\"/>{Run(text)}{Control("")}<w:bookmarkEnd w:id=\"1\"/>";
+        var (left, right) = (Doc("Pay [x] in full.", Marked), Doc("Pay [y] in full.", Marked));
+        var redline = DocxDiff.Compare(left, right);
+        Checked(left, right, redline);
+        static string InBookmark(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            using var document = WordprocessingDocument.Open(stream, false);
+            return string.Concat(document.MainDocumentPart!.GetXDocument().Descendants(W.bookmarkStart).Single().ElementsAfterSelf()
+                .TakeWhile(e => e.Name != W.bookmarkEnd).Select(e => e.Name == W.sdt ? "[]" : e.Value));
+        }
+        Assert.Equal("y[]", InBookmark(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+        Assert.Equal("x[]", InBookmark(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+    }
+
+    /// <summary>A bookmark that only one document has, or that starts inside a word, keeps its order with an empty control
+    /// beside it when text is added there too. Here <c>{ }</c> is the bookmark and <c>[]</c> the control.</summary>
+    [Theory]
+    [InlineData("Pay []rent now.", "Pay []{the rent} now.")]
+    [InlineData("Pay the rent[] now.", "Pay the {rent[]}, in full now.")]
+    [InlineData("Pay x{the rent[]} now.", "Pay x{the rent[]}, and fees, now.")]
+    [InlineData("Pay []{rent is due to}day now.", "Pay []{the rent is due to}day now.")]
+    public void Compare_TextAddedWhereABookmarkEndsBesideAnEmptyInlineControl_KeepsTheirOrder(string first, string second)
+    {
+        static WmlDocument Marked(string text) => IrTestDocuments.FromBodyXml("<w:p>" + string.Concat(
+            Regex.Split(text, @"(\[\]|[{}])").Select(part => part switch
+            {
+                "[]" => Control(""),
+                "{" => "<w:bookmarkStart w:id=\"1\" w:name=\"Term\"/>",
+                "}" => "<w:bookmarkEnd w:id=\"1\"/>",
+                _ => Run(part),
+            })) + "</w:p>" + Tail);
+        static string Order(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            using var document = WordprocessingDocument.Open(stream, false);
+            return string.Concat(document.MainDocumentPart!.GetXDocument().Descendants(W.p).First().Elements().Select(e =>
+                e.Name == W.sdt ? "[]" : e.Name == W.bookmarkStart ? "{" : e.Name == W.bookmarkEnd ? "}" : e.Value));
+        }
+        foreach (var (original, revised) in new[] { (first, second), (second, first) })
+        {
+            var redline = DocxDiff.Compare(Marked(original), Marked(revised));
+            Assert.Equal(revised, Order(DocxDiffOps.AcceptRevisions(redline.DocumentByteArray)));
+            Assert.Equal(original, Order(DocxDiffOps.RejectRevisions(redline.DocumentByteArray)));
+        }
+    }
+
+    /// <summary>Where a paragraph moved away, a control marked deleted goes too. An unmarked control that only holds such a one
+    /// stays, without it.</summary>
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public void Accept_AMovedParagraphWithADeletedEmptyControl_DropsOnlyTheMarkedControl(bool inUnmarkedControl, int left)
+    {
+        const string By = "w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"";
+        var deleted = $"<w:customXmlDelRangeStart w:id=\"5\" {By}/><w:sdt><w:sdtPr><w:tag w:val=\"Gone\"/></w:sdtPr><w:sdtContent>" +
+            $"<w:customXmlDelRangeEnd w:id=\"5\"/><w:customXmlDelRangeStart w:id=\"6\" {By}/></w:sdtContent></w:sdt><w:customXmlDelRangeEnd w:id=\"6\"/>";
+        var moved = IrTestDocuments.FromBodyXml(
+            $"<w:moveFromRangeStart w:id=\"1\" {By} w:name=\"m\"/><w:p><w:pPr><w:rPr><w:moveFrom w:id=\"2\" {By}/></w:rPr></w:pPr>" +
+            $"<w:moveFrom w:id=\"3\" {By}>{Run("Pay rent.")}</w:moveFrom>{(inUnmarkedControl ? Control("").Replace("<w:sdtContent>", "<w:sdtContent>" + deleted) : deleted)}</w:p>" +
+            $"<w:moveFromRangeEnd w:id=\"1\"/>{Tail}" +
+            $"<w:moveToRangeStart w:id=\"7\" {By} w:name=\"m\"/><w:p><w:pPr><w:rPr><w:moveTo w:id=\"8\" {By}/></w:rPr></w:pPr>" +
+            $"<w:moveTo w:id=\"9\" {By}>{Run("Pay rent.")}</w:moveTo></w:p><w:moveToRangeEnd w:id=\"7\"/>");
+        Assert.Equal(left, RevisionProcessor.AcceptRevisions(moved).MainDocumentPart.Descendants(W.sdt).Count());
+    }
+
+    /// <summary>A paragraph that moved takes its empty control with it, whether or not its text changed too.</summary>
+    [Theory]
+    [InlineData("rent")]
+    [InlineData("fee")]
+    public void Compare_AMovedParagraphHoldingAnEmptyInlineControl_LeavesNoControlBehind(string revised)
+    {
+        const string others = "The landlord repairs the roof.|The tenant insures the contents.";
+        const string moved = "The quarterly {0}[] is due in advance at the office.";
+        var (left, right) = (Doc(string.Format(moved, "rent") + "|" + others), Doc(others + "|" + string.Format(moved, revised)));
+        Checked(left, right, DocxDiff.Compare(left, right));
+    }
+
     /// <summary>A simple field in a control that is deleted goes with its code, in the form a deletion can hold.</summary>
     [Fact]
     public void Compare_DeletedParagraphHoldingAFieldInAnInlineControl_DeletesTheWholeField()
