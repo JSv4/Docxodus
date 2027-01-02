@@ -1815,7 +1815,8 @@ namespace Docxodus
             bool IsLiveContent(XElement element) =>
                 element.Name == W.r || element.Name == M.r || element.Name == W.altChunk ||
                 ((element.Name == W.sdt || element.Name == W.fldSimple || element.Name == W.customXml)
-                    && !element.Descendants().Any(child => child.Name == W.moveFrom || child.Name == W.del)) ||
+                    && !element.Descendants().Any(child => child.Name == W.moveFrom || child.Name == W.del ||
+                        child.Name == W.customXmlDelRangeEnd)) ||   // an empty control marked deleted itself
                 element.Name == W.bookmarkStart || element.Name == W.bookmarkEnd ||
                 element.Name == W.permStart || element.Name == W.permEnd ||
                 ((element.Name == W.commentRangeStart || element.Name == W.commentRangeEnd)
@@ -1915,13 +1916,13 @@ namespace Docxodus
         /// decide whether an emptied <c>w:hyperlink</c> shell (all its runs deleted/inserted-then-collapsed)
         /// should survive. A hyperlink with only bookmark/proofErr/other zero-content markers, or nothing, is
         /// dropped. Conservative: any <c>w:r</c>, <c>w:smartTag</c>, <c>w:ins</c>, <c>w:del</c>, or nested
-        /// <c>w:hyperlink</c> child counts as content, and so does an inline <c>w:customXml</c> that itself
-        /// holds such content (issue #1176).</summary>
+        /// <c>w:hyperlink</c> child counts as content, and so do an equation (issue #2040) and an inline
+        /// <c>w:customXml</c> (issue #1176), <c>w:dir</c> or <c>w:bdo</c> that itself holds such content.</summary>
         private static bool HasRunContent(XElement element) =>
             element.Elements().Any(e =>
                 e.Name == W.r || e.Name == W.smartTag || e.Name == W.ins || e.Name == W.del ||
-                e.Name == W.hyperlink || e.Name == W.fldSimple || e.Name == W.sdt ||
-                (e.Name == W.customXml && HasRunContent(e)));
+                e.Name == W.hyperlink || e.Name == W.fldSimple || e.Name == W.sdt || e.Name.Namespace == M.m ||
+                ((e.Name == W.customXml || e.Name == W.dir || e.Name == W.bdo) && HasRunContent(e)));
 
         private static object? AcceptAllOtherRevisionsTransform(XNode? node)
         {

@@ -7290,9 +7290,9 @@ internal static partial class IrMarkupRenderer
                     content.Add(rangeEnd);
                 rangeEnd = null;
                 if (isFrom && op.LeftEnd > op.LeftStart)
-                    content.AddRange(leftRuns.Slice(ls, le).SelectMany(r => WrapFieldAware(r, RevKind.Del, state)));
+                    content.AddRange(leftRuns.Slice(ls, le).SelectMany(r => WrapFieldAware(r, RevKind.Del, state, wholeParagraph: true)));
                 else if (!isFrom && op.RightEnd > op.RightStart)
-                    content.AddRange(rightRuns.Slice(rs, re).SelectMany(r => WrapFieldAware(r, RevKind.Ins, state)));
+                    content.AddRange(rightRuns.Slice(rs, re).SelectMany(r => WrapFieldAware(r, RevKind.Ins, state, wholeParagraph: true)));
                 continue;
             }
             if (rangeEnd is null)
@@ -7303,7 +7303,7 @@ internal static partial class IrMarkupRenderer
             var runs = isFrom ? leftRuns.Slice(ls, le)
                 : op.Kind == IrTokenOpKind.FormatChanged ? FormatChangedRuns(leftRuns, ls, le, rs, re, rightRuns.Slice, state)
                 : rightRuns.Slice(rs, re);
-            content.AddRange(runs.SelectMany(r => WrapFieldAware(r, moved, state)));
+            content.AddRange(runs.SelectMany(r => WrapFieldAware(r, moved, state, wholeParagraph: true)));
         }
         if (rangeEnd is not null)
             content.Add(rangeEnd);
@@ -7318,7 +7318,7 @@ internal static partial class IrMarkupRenderer
         var runChildren = para.Elements().Where(e => e.Name != W.pPr).ToList();
         foreach (var child in runChildren)
             child.Remove();
-        var wrapped = runChildren.SelectMany(c => WrapFieldAware(c, kind, state)).ToList();
+        var wrapped = runChildren.SelectMany(c => WrapFieldAware(c, kind, state, wholeParagraph: true)).ToList();
         if (pPr != null)
             pPr.AddAfterSelf(wrapped);
         else
@@ -8993,7 +8993,7 @@ internal static partial class IrMarkupRenderer
         // follow both its insertion and deletion, independent of which side the diff emits first. So must a comment
         // or bookmark that starts or ends at replaced text, such as a space spelled differently (#2033).
         if (leftRuns.HasAtomicContent || sources.Values.Any(source => source.Runs.HasAtomicContent) ||
-            (sources.Count == 1 && leftRuns.HasRangeMarkers))
+            (sources.Count == 1 ? leftRuns.HasRangeMarkers : leftRuns.HasEmptyControls))
         {
             // A part of a split or merged paragraph places only the markers in it that no earlier part has written.
             static List<SourceRunModel.SourceBoundary> MarkersIn(
@@ -9046,6 +9046,9 @@ internal static partial class IrMarkupRenderer
         var leftPoints = left.Select(character => SourceBoundaryTokenIndex(leftTokens, character)).ToArray();
         var rightPoints = right.ToDictionary(pair => pair.Key,
             pair => pair.Value.Select(character => SourceBoundaryTokenIndex(sources[pair.Key].Tokens, character)).ToArray());
+        foreach (int k in Enumerable.Range(0, left.Count).Where(k => left[k].Type.Contains(":control:")))
+            entries = entries.SelectMany(entry => SplitWhereTextCrossed(operation(entry), leftPoints[k], rightPoints[sourceOf(entry)][k])
+                .Select(op => replaceOperation(entry, op))).ToList();
         var status = new int[left.Count]; // -1: unplaceable; -2: held by unchanged text; 0: placed here.
         var sole = sources.Count == 1 ? sources.Keys.First() : -1;
         for (int k = 0; k < left.Count; k++)
@@ -9145,6 +9148,25 @@ internal static partial class IrMarkupRenderer
                 model.Runs.WithholdSourceBoundary(right[source][k].Members);
         }
         return ordered.Select(entry => entry.Entry).ToList();
+    }
+
+    /// <summary>Matched text that is before a control in one document and after it in the other, often only a space, is
+    /// deleted and inserted instead, so that the control can stay where each document has it. The points are the control's
+    /// token positions, or -1.</summary>
+    private static IEnumerable<IrTokenOp> SplitWhereTextCrossed(IrTokenOp op, int leftPoint, int rightPoint)
+    {
+        int left = Math.Clamp(leftPoint - op.LeftStart, 0, op.LeftLength), right = Math.Clamp(rightPoint - op.RightStart, 0, op.RightLength);
+        if (leftPoint < 0 || rightPoint < 0 || op.Kind is not (IrTokenOpKind.Equal or IrTokenOpKind.FormatChanged) || left == right)
+            return new[] { op };
+        var (from, to) = (Math.Min(left, right), Math.Max(left, right));
+        var (l, r) = (op.LeftStart, op.RightStart);
+        return new[]
+        {
+            op with { LeftEnd = l + from, RightEnd = r + from },
+            new IrTokenOp(IrTokenOpKind.Insert, l + from, l + from, r + from, r + to),
+            new IrTokenOp(IrTokenOpKind.Delete, l + from, l + to, r + to, r + to),
+            op with { LeftStart = l + to, RightStart = r + to },
+        }.Where(part => part.LeftLength > 0 || part.RightLength > 0);
     }
 
     private static IEnumerable<XElement> EmitSourceBoundaries(List<List<SourceBoundaryStep>>? due,
@@ -9587,13 +9609,13 @@ internal static partial class IrMarkupRenderer
     /// <summary>Wrap a run-level element in a revision (<see cref="WrapRunLevel"/>), first expanding a
     /// <c>w:fldSimple</c> via <see cref="ExpandFieldForRevision"/> so a field is fully deletable/insertable.
     /// Inline custom XML and content controls use the existing cross-boundary envelope marks so their shells resolve
-    /// with their runs.
+    /// with their runs. A control that shows nothing is marked only when its whole paragraph goes (<paramref name="wholeParagraph"/>).
     /// Yields one or more wrapped run-level elements.</summary>
-    private static IEnumerable<XElement> WrapFieldAware(XElement runLevel, RevKind kind, RenderState state)
+    private static IEnumerable<XElement> WrapFieldAware(XElement runLevel, RevKind kind, RenderState state, bool wholeParagraph = false)
     {
         foreach (var part in ExpandFieldForRevision(runLevel))
         {
-            if (NeedsEnvelopeMarks(part))
+            if (NeedsEnvelopeMarks(part) || wholeParagraph && part.Name == W.sdt && part.Element(W.sdtContent) is not null)
             {
                 var wrapper = new XElement(part);
                 if (!IsDeleteGrade(kind))
@@ -13099,6 +13121,7 @@ internal static partial class IrMarkupRenderer
         public int TextLength => _segments.Count == 0 ? 0 : _segments.Max(s => s.TextEnd);
         public bool HasAtomicContent { get; private set; }
         public bool HasRangeMarkers { get; private set; }
+        public bool HasEmptyControls => _segments.Any(segment => segment.EmptyControl > 0);
 
         private readonly Dictionary<XElement, (int Text, int Atoms)>? _sourceWidths;
         private readonly HashSet<XElement>? _atomicCarriers;
@@ -13165,8 +13188,6 @@ internal static partial class IrMarkupRenderer
             int charOffset = 0;
             foreach (var child in _para.Elements().Where(e => e.Name != W.pPr))
                 WalkRunLevel(child, ref charOffset, ContainerChain.Empty);
-            HasRangeMarkers = _segments.Any(segment => segment.AlwaysKeep && !IsFieldChar(segment) && !IsInstruction(segment));
-
             if (_sourceWidths is not null)
             {
                 int text = 0, atoms = 0;
@@ -13183,6 +13204,18 @@ internal static partial class IrMarkupRenderer
                 }
                 HasAtomicContent = atoms > 0;
             }
+
+            // A control or smart tag that shows nothing gives the comparison nothing to match, so an edit on each side
+            // of the redline could carry its own copy. Keep it like a bookmark, which both views share (issue #2040).
+            int controls = 0;
+            foreach (var segment in _segments.Where(s => s.Kind == SegmentKind.Container &&
+                         (s.Element.Name == W.sdt || s.Element.Name == W.smartTag)))
+            {
+                controls++;
+                if (segment.IsZeroWidth && !NeedsEnvelopeMarks(segment.Element))
+                    (segment.AlwaysKeep, segment.EmptyControl) = (true, controls);
+            }
+            HasRangeMarkers = _segments.Any(segment => segment.AlwaysKeep && !IsFieldChar(segment) && !IsInstruction(segment));
         }
 
         private static bool IsPlainDirectTextRun(XElement element) =>
@@ -13753,7 +13786,7 @@ internal static partial class IrMarkupRenderer
                 // An ATOMIC Container segment (sdt/smartTag/ins/del) spans a char range several token ops can
                 // overlap (an intra-container edit). Emitting it per op would double it, so claim it exactly once
                 // (the first op to overlap it wins); later overlapping ops skip it. Keyed by element identity.
-                if (overlaps && seg.Kind == SegmentKind.Container)
+                if (overlaps && onlyMembers is null && seg.Kind == SegmentKind.Container)
                 {
                     if (!_claimedSourceElements.Add(seg.Element))
                         overlaps = false;
@@ -14010,7 +14043,7 @@ internal static partial class IrMarkupRenderer
             if (element.Name == W.commentRangeStart || element.Name == W.commentRangeEnd ||
                 element.Name == W.commentReference)
                 return "comment:" + (string?)element.Attribute(W.id);
-            return null;
+            return seg.EmptyControl > 0 ? "control:" + seg.EmptyControl : null;
         }
 
         private sealed class Segment
@@ -14044,7 +14077,11 @@ internal static partial class IrMarkupRenderer
             /// the op's <c>[start,end]</c> (boundaries inclusive); the per-model <see cref="_claimedSourceElements"/>
             /// set still guarantees exactly-once emission, and <c>NormalizeBookmarks</c> reconciles the
             /// del/ins-context duplicates a both-sides edit produces.</summary>
-            public bool AlwaysKeep { get; init; }
+            public bool AlwaysKeep { get; set; }
+
+            /// <summary>For an inline content control or smart tag that shows nothing, its place among all those of the
+            /// paragraph, from 1. Otherwise 0.</summary>
+            public int EmptyControl { get; set; }
         }
     }
 }
