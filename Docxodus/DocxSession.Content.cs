@@ -101,8 +101,9 @@ public sealed partial class DocxSession
         new(EditErrorCode.InvalidContent, path, message);
 
     /// <summary>A reference to fill in, at <paramref name="Place"/>, once its bookmark is in the document.
-    /// <paramref name="ShowsText"/> says it shows the bookmark's text, not its number, page or position.</summary>
-    private sealed record PendingReference(XElement Place, string Bookmark, bool ShowsText, string Where, Action Fill);
+    /// <paramref name="ShowsText"/> says it shows the bookmark's text, not its number, page or position, and
+    /// <paramref name="Fill"/> returns how long what it shows is.</summary>
+    private sealed record PendingReference(XElement Place, string Bookmark, bool ShowsText, string Where, Func<int> Fill);
 
     /// <summary>Headers and footers that are built but not finished: what is left to do for each, and their
     /// references, which are filled in together with the body's.</summary>
@@ -918,6 +919,7 @@ public sealed partial class DocxSession
             ApplyFonts(field, where, font);
             place.ReplaceWith(field);
             if (context.InRunningStory) context.Part.PutXDocument();
+            return field.DescendantsAndSelf(W.t).Sum(t => t.Value.Length);
         }));
         return place;
     }
@@ -953,8 +955,11 @@ public sealed partial class DocxSession
         // (a reference reads its bookmark's text and number through the anchor index)
         InvalidateProjectionCache();
         // One that shows text with a reference in it shows what that shows, so that one is filled first.
-        // What a chain of them shows grows with every step, so how far one can go is limited.
-        const int MaxNesting = 16;
+        // What a chain of them shows grows with every step, and many times over where a step names the next
+        // more than once, so both how far one can go and how much they all show are limited. (A reference
+        // shows at most what was given and what is counted here, so nothing larger is ever built.)
+        const int MaxNesting = 16, MaxShown = 10_000_000;
+        long shown = 0;
         var held = new Dictionary<string, List<PendingReference>>();
         foreach (var reference in references)
             foreach (var start in reference.Place.Ancestors(W.p).First().Elements(W.bookmarkStart))
@@ -975,7 +980,10 @@ public sealed partial class DocxSession
                 foreach (var inner in inside) depth = Math.Max(depth, 1 + Fill(inner, level + 1));
             if (depth > MaxNesting)
                 throw InvalidContent(reference.Where, $"references nest more than {MaxNesting} deep: each shows text that holds the next");
-            reference.Fill();
+            shown += reference.Fill();
+            if (shown > MaxShown)
+                throw InvalidContent(reference.Where, $"the references show more than {MaxShown / 1_000_000} million characters in all: "
+                    + "each shows text with others in it, over and over");
             return depths[reference.Place] = depth;
         }
         foreach (var reference in references) Fill(reference, 1);

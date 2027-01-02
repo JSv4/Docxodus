@@ -783,6 +783,23 @@ public class DocumentCreationTests
         Assert.Contains("references nest more than 16 deep", result.Error!.Message);
     }
 
+    /// <summary>A few kilobytes of these would show over a billion characters.</summary>
+    [Fact]
+    public void ReferencesThatMultiply_AreRefusedBeforeTheyFillTheMemory()
+    {
+        var content = Enumerable.Range(0, 8).Select(i => (ContentBlock)new ParagraphBlock(i == 7
+            ? new InlineContent[] { "x" }
+            : Enumerable.Range(0, 20).Select(_ => (InlineContent)new InlineCrossReference($"b{i + 1}")).ToArray()) { Bookmark = $"b{i}" }).ToList();
+        using var session = Blank();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        var result = session.AppendContent(content);
+
+        Assert.Equal(EditErrorCode.InvalidContent, result.Error?.Code);
+        Assert.Contains("the references show more than", result.Error!.Message);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 1_000_000_000);
+    }
+
     /// <summary>Clauses that each cite the next are common in contracts. A number or a page is not the other's
     /// text, so nothing piles up, however many there are and even when they go round.</summary>
     [Theory]
