@@ -57,8 +57,8 @@ internal interface IDocumentStore
     void WriteNew(string resolvedLocation, byte[] bytes);
 
     /// <summary>Write bytes over the document at an already-<see cref="Resolve"/>d location while it still has
-    /// this <see cref="Digest"/>. The check and the write are one step, and a write that fails puts back
-    /// what was there.</summary>
+    /// this <see cref="Digest"/>. The check and the write are one step. A write that fails puts back what
+    /// was there, if the storage still takes it.</summary>
     /// <exception cref="McpToolException">The document has changed, or cannot be written.</exception>
     void WriteOver(string resolvedLocation, string digest, byte[] bytes);
 

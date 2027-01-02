@@ -683,6 +683,36 @@ public class DocumentCreationTests
         Assert.Equal(new[] { "See Section Terms", "Section Terms", "Terms" }, package.Blocks.Select(Text));
     }
 
+    /// <summary>Each would show all the text after it, and a chain of thousands ended the process.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReferencesThatNestTooDeep_AreRefused(bool backwards)
+    {
+        var chain = Enumerable.Range(0, 20_000).Select(i => (ContentBlock)new ParagraphBlock(
+            new InlineCrossReference($"b{i + 1}")) { Bookmark = $"b{i}" }).Append(new ParagraphBlock("End") { Bookmark = "b20000" });
+
+        using var session = Blank();
+        var result = session.AppendContent((backwards ? chain.Reverse() : chain).Take(backwards ? 20 : 20_001).ToList());
+
+        Assert.Equal(EditErrorCode.InvalidContent, result.Error?.Code);
+        Assert.Contains("references nest more than 16 deep", result.Error!.Message);
+    }
+
+    /// <summary>A reference reads its own bookmark, not every one in the document: this took minutes.</summary>
+    [Fact]
+    public void ManyReferences_TakeTimeInProportion()
+    {
+        var content = Enumerable.Range(0, 300).Select(i => (ContentBlock)new HeadingBlock(1, $"Heading {i}") { Bookmark = $"h{i}" })
+            .Concat(Enumerable.Range(0, 3000).Select(i => new ParagraphBlock("See ", new InlineCrossReference($"h{i % 300}"), "."))).ToList();
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        using var package = new Package(DocxSession.CreateDocxBytes(content));
+
+        Assert.Equal("See Heading 299.", Text(package.Blocks[^1]));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"took {watch.Elapsed}");
+    }
+
     [Fact]
     public void ContentAfterASectionBreak_GoesIntoTheNextSection()
     {
@@ -936,6 +966,8 @@ public class DocumentCreationTests
     [InlineData("""[{"type":"list","items":["a"],"start":"7"}]""", "content[0].start: expected a whole number, got \"7\"")]
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"text":1}]}]""", "content[0].levels[0].text: expected a string, got 1")]
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"start":"7"}]}]""", "content[0].levels[0].start: expected a whole number, got \"7\"")]
+    [InlineData("""[{"type":"paragraph","text":"x","fontSizePts":100000}]""", "content[0]: fontSizePts is 100000; expected more than 0 and at most 1638")]
+    [InlineData("""[{"type":"paragraph","text":["a",{"text":"b","fontSizePts":0}]}]""", "content[0].text[1]: fontSizePts is 0; expected more than 0")]
     [InlineData("""[{"type":"horizontalRule","size":-1}]""", "content[0]: border size is -1; expected eighths of a point, 0 or more")]
     [InlineData("""[{"type":"paragraph","text":"x","topBorder":{"space":32}}]""", "content[0]: border space is 32; expected 0 to 31 points")]
     [InlineData("""[{"type":"paragraph","text":"x","bottomBorder":{"style":"wavy"}}]""", "content[0]: border style is \"wavy\"; expected single, double, dashed, dotted, thick")]
@@ -969,6 +1001,8 @@ public class DocumentCreationTests
 
     [Theory]
     [InlineData("""{"page":{"size":"a9"}}""", "page: unknown paper size 'a9'; expected one of letter")]
+    [InlineData("""{"styles":{"A":{"fontSizePts":-4}}}""", "styles.A: fontSizePts is -4; expected more than 0 and at most 1638")]
+    [InlineData("""{"fontSizePts":1639}""", "fontSizePts is 1639; expected more than 0 and at most 1638")]
     [InlineData("""{"page":{"pageWidthTwips":40000}}""", "page: sizes, margins and distances must be at most 31680 twips (22 inches)")]
     [InlineData("""{"page":{"size":42}}""", "page.size: expected a string, got 42")]
     [InlineData("""{"page":{"marginLeftTwips":9000,"marginRightTwips":9000}}""", "page: left + right margins")]

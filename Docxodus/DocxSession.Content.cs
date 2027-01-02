@@ -100,6 +100,9 @@ public sealed partial class DocxSession
     private static ContentException InvalidContent(string path, string message) =>
         new(EditErrorCode.InvalidContent, path, message);
 
+    /// <summary>A reference to fill in, at <paramref name="Place"/>, once its bookmark is in the document.</summary>
+    private sealed record PendingReference(XElement Place, string Bookmark, string Where, Action Fill);
+
     /// <summary>What one insertion has built so far, and where it goes.</summary>
     private sealed class ContentContext
     {
@@ -124,7 +127,11 @@ public sealed partial class DocxSession
         /// which read the finished text around their bookmark.</summary>
         public List<(XElement Paragraph, string Name, string Where)> Bookmarks { get; private init; } = new();
         public List<Action> Attachments { get; private init; } = new();
-        public List<(XElement Place, string Bookmark, Action Fill)> References { get; private init; } = new();
+        public List<PendingReference> References { get; private init; } = new();
+
+        /// <summary>The start and end of each bookmark the references name, looked up once: that reads the
+        /// document.</summary>
+        public Dictionary<string, XElement[]> Targets { get; private init; } = new();
 
         /// <summary>The headers and footers of sections the content starts, to finish once the content is in
         /// the document: they can refer to it.</summary>
@@ -151,7 +158,7 @@ public sealed partial class DocxSession
         {
             Part = Part, InBody = InBody, InRunningStory = InRunningStory, TextWidth = width, Stamp = stamp,
             Bookmarks = Bookmarks, Attachments = Attachments, References = References,
-            NoteParts = NoteParts,
+            Targets = Targets, NoteParts = NoteParts,
             InCell = true, InTable = true,
         };
 
@@ -773,10 +780,15 @@ public sealed partial class DocxSession
         foreach (var rPr in runs.Elements(W.rPr).Where(e => !e.HasElements).ToList()) rPr.Remove();
     }
 
+    /// <summary>Why Word has no such font size, or null.</summary>
+    private static string? FontSizeError(double? points) => points is <= 0 or > 1638
+        ? string.Create(CultureInfo.InvariantCulture, $"fontSizePts is {points}; expected more than 0 and at most 1638") : null;
+
     private FormatOp CheckedFont(FormatOp font, string where)
     {
         if (font.RunStyle is { Length: > 0 } styleId) RequireStyle(styleId, "character", where);
         if (font.Code is true) RequireStyle(StyleFactory.CodeStyleId, "character", where);
+        if (FontSizeError(font.FontSizePts) is { } size) throw InvalidContent(where, size);
         return font.Color is { Length: > 0 } color ? font with { Color = HexColor(color, "color", where) } : font;
     }
 
@@ -865,11 +877,15 @@ public sealed partial class DocxSession
     private XElement BuildReference(InlineCrossReference reference, FormatOp? font, string where, ContentContext context)
     {
         var place = new XElement(W.r);
-        context.References.Add((place, reference.Bookmark, () =>
+        context.References.Add(new PendingReference(place, reference.Bookmark, where, () =>
         {
-            if (ResolveBookmarkPair(reference.Bookmark, hyperlinkTarget: true, null, out var start, out _)?.Error is { } error)
-                throw new ContentException(error.Code, where, error.Message);
-            var field = BuildCrossReferenceField(place.Ancestors(W.p).First(), reference.Bookmark, start,
+            if (!context.Targets.TryGetValue(reference.Bookmark, out var target))
+            {
+                if (ResolveBookmarkPair(reference.Bookmark, hyperlinkTarget: true, null, out var start, out var end)?.Error is { } error)
+                    throw new ContentException(error.Code, where, error.Message);
+                context.Targets[reference.Bookmark] = target = new[] { start, end };
+            }
+            var field = BuildCrossReferenceField(place.Ancestors(W.p).First(), reference.Bookmark, target[0], target[1],
                 reference.Options ?? new CrossReferenceOptions(), asRuns: context.Stamp is not null);
             ApplyFonts(field, where, font);
             place.ReplaceWith(field);
@@ -902,17 +918,31 @@ public sealed partial class DocxSession
         // (a reference reads its bookmark's text and number through the anchor index)
         foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
         InvalidateProjectionCache();
-        // One whose bookmark holds a reference shows what that shows, so that one is filled first.
-        var held = context.References.SelectMany(r => r.Place.Ancestors(W.p).First().Elements(W.bookmarkStart)
-            .Select(start => (Bookmark: (string?)start.Attribute(W.name), Reference: r))).ToLookup(h => h.Bookmark, h => h.Reference);
-        var filled = new HashSet<XElement>();
-        void Fill((XElement Place, string Bookmark, Action Fill) reference)
+        // One whose bookmark holds a reference shows what that shows, so that one is filled first. What a
+        // chain of them shows grows with every step, so how far one can go is limited.
+        const int MaxNesting = 16;
+        var held = new Dictionary<string, List<PendingReference>>();
+        foreach (var reference in context.References)
+            foreach (var start in reference.Place.Ancestors(W.p).First().Elements(W.bookmarkStart))
+            {
+                var name = (string?)start.Attribute(W.name) ?? "";
+                if (!held.TryGetValue(name, out var inside)) held[name] = inside = new();
+                inside.Add(reference);
+            }
+        var depths = new Dictionary<XElement, int>();
+        int Fill(PendingReference reference, int level)
         {
-            if (!filled.Add(reference.Place)) return;
-            foreach (var inner in held[reference.Bookmark]) Fill(inner);
+            if (depths.TryGetValue(reference.Place, out int depth)) return depth;
+            depths[reference.Place] = 0;
+            depth = level <= MaxNesting ? 1 : level;
+            if (level <= MaxNesting && held.TryGetValue(reference.Bookmark, out var inside))
+                foreach (var inner in inside) depth = Math.Max(depth, 1 + Fill(inner, level + 1));
+            if (depth > MaxNesting)
+                throw InvalidContent(reference.Where, $"references nest more than {MaxNesting} deep: each shows text that holds the next");
             reference.Fill();
+            return depths[reference.Place] = depth;
         }
-        foreach (var reference in context.References) Fill(reference);
+        foreach (var reference in context.References) Fill(reference, 1);
     }
 
     private void AddBookmarks(List<(XElement Paragraph, string Name, string Where)> bookmarks)
@@ -1213,8 +1243,7 @@ public sealed partial class DocxSession
     private List<Action> ApplyDocumentOptions(DocumentOptions options)
     {
         var main = _doc!.MainDocumentPart!;
-        if (options.FontSizePts is <= 0 or > 1638)
-            throw new ContentException(EditErrorCode.InvalidContent, "fontSizePts", "the size must be between 0 and 1638 points");
+        if (FontSizeError(options.FontSizePts) is { } size) throw InvalidContent("options", size);
         StyleFactory.WriteNewDocumentDefaults(_doc, options.FontFamily, options.FontSizePts);
         foreach (var (id, definition) in options.Styles ?? new Dictionary<string, StyleDefinition>())
             DefineStyle(id, definition, $"styles.{id}");

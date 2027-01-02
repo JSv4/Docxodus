@@ -368,7 +368,7 @@ public sealed partial class DocxSession
                 "choose a boundary before or after that container", anchorId);
 
         if (ResolveBookmarkPair(bookmarkName, hyperlinkTarget: true, anchorId,
-                out var bookmarkStart, out _) is { } pairError)
+                out var bookmarkStart, out var bookmarkEnd) is { } pairError)
             return pairError;
 
         var opts = options ?? new CrossReferenceOptions();
@@ -377,7 +377,7 @@ public sealed partial class DocxSession
         // Tracked, the field is the author's insertion, written as Word records one: its
         // complex-field runs inside a w:ins, which cannot hold a w:fldSimple.
         bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
-        var content = BuildCrossReferenceField(element, bookmarkName, bookmarkStart, opts, asRuns: tracked);
+        var content = BuildCrossReferenceField(element, bookmarkName, bookmarkStart, bookmarkEnd, opts, asRuns: tracked);
 
         _history.RecordPreOp(TakeSnapshot());
         try
@@ -410,7 +410,8 @@ public sealed partial class DocxSession
     /// <paramref name="asRuns"/> the runs of a complex field.
     /// </summary>
     private XElement[] BuildCrossReferenceField(
-        XElement paragraph, string bookmarkName, XElement bookmarkStart, CrossReferenceOptions opts, bool asRuns)
+        XElement paragraph, string bookmarkName, XElement bookmarkStart, XElement bookmarkEnd,
+        CrossReferenceOptions opts, bool asRuns)
     {
         // One number switch at most: full context wins over no context over relative.
         string? numberSwitch = opts.PageNumber ? null
@@ -435,7 +436,8 @@ public sealed partial class DocxSession
         }
         else
         {
-            cached = BookmarkedText(bookmarkName);
+            // (inside one paragraph the text is there to read; the list of bookmarks reads every one)
+            cached = TextBetween(bookmarkStart, bookmarkEnd) ?? BookmarkedText(bookmarkName);
         }
 
         if (opts.IncludePosition)
