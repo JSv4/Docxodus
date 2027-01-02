@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Create a Word document from scratch on every surface (#2044). Describe it as markdown, as typed blocks (headings, paragraphs, nested and multilevel lists, tables with merged cells, images, page breaks, sections, a table of contents), or as a mix, with options for document properties, fonts, styles, page size, headers and footers, and automatic heading numbers: `DocxSession.CreateDocxBytes` in .NET, `createDocx` in npm (also on the worker and the `useDocxodus` hook), `create_docx` in Python, and `docxodus_open` with `create`, `content` and `documentOptions` over MCP. A part that cannot be built is refused with its place, such as `content[2].rows[1]`. See `docs/architecture/document_creation.md`.
+- Python and MCP can start a blank document, as .NET and npm could (#2044): `create_blank_docx()`, and `docxodus_open` with `create: true`. A new document over MCP never replaces an existing file, on opening or on saving, unless `overwrite: true` asks for it.
+- `DocxSession.InsertContent` and `AppendContent` (`insertContent`, `insert_content`, and the MCP action `insert_content`) add the same content to an open document as one undo step, recorded as inserted while changes are tracked.
+- `PageSetupOp.Size` sets a paper size by name (`size: "a4"`), keeping the page's orientation.
+
+### Fixed
+
+- Inserted markdown defines the styles it names. On a document without them, which includes any that had not used them yet, a `##` heading, `>` quote, fenced code block or inline code put in by `InsertParagraph`, a table cell, a note, a comment or a header looked like body text in Word, and `ReplaceText` refused a quote or a code block with `unknown_style`. The same goes for the `Header` and `Footer` styles `SetHeaderText` and `SetFooterText` name, which give the centre and right tab stops. A fenced code block in a document with no `Code` paragraph style is now in Word's `HTMLPreformatted`.
+
 ## [17.4.1] - 2027-01-01
 
 ### Fixed

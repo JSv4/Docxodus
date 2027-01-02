@@ -92,6 +92,38 @@ ids. Omit ids (or pass null) for all, or pass `[]` for none. Version-zero paths 
 ZIP parts without a save; re-query after edits. See the
 [path contract](../docs/architecture/docx_mutation_api.md#read-only-package-locations--getanchorlocations-1396).
 
+## Create a document from scratch
+
+`createDocx()` takes markdown, or an array mixing markdown with typed blocks, and returns the bytes of a
+finished Word document:
+
+```ts
+import { initialize, createDocx } from 'docxodus/core';
+
+await initialize();
+const docx = createDocx([
+  { type: 'paragraph', text: 'Services Agreement', styleId: 'Title', alignment: 'center' },
+  '# Fees\n\nFees are due in **30 days**.',
+  { type: 'table', headerRows: 1, rows: [['Service', 'Fee'], ['Review', '$5,000']] },
+  { type: 'image', image: signaturePng, widthPoints: 120 },
+], {
+  author: 'Smith LLP',
+  page: { size: 'a4' },
+  styles: { Heading1: { color: '000000' } },
+  footer: 'Page {page} of {pages}',
+});
+```
+
+Blocks cover headings, paragraphs, nested lists, tables with merged cells, images, page breaks, sections and
+a table of contents; a paragraph's text can hold formatted runs, footnotes, cross-references and page
+numbers. The types list every field, and a mistake the types cannot catch throws with its place, e.g.
+`content[2].rows[1]: ...`. `createBlankDocx()` returns an empty document instead.
+
+An open session takes the same content: `session.appendContent(content)` adds it at the end and
+`session.insertContent(anchorId, 'after', content)` beside a block, as one undoable edit. `createDocx` is also
+on the worker and on the `useDocxodus()` hook. See
+[Creating documents](https://github.com/JSv4/Docxodus/blob/main/docs/architecture/document_creation.md).
+
 ## Edit it in place
 
 `DocxEditor` is a framework-agnostic block editor over the live document. Edits go through a

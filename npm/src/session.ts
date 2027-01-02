@@ -904,8 +904,8 @@ export class DocxSession {
     ) as EditResult;
   }
 
-  /** Insert structured content at the end of the document, as {@link insertContent} does. In a blank
-   *  document it takes the place of the empty paragraph. */
+  /** Insert structured content at the end of the document, as {@link insertContent} does. The empty
+   *  paragraph of a blank document, or the one after a table that ends the document, gives up its place. */
   appendContent(content: DocumentContent): EditResult {
     return this.insertContent(null, "after", content);
   }

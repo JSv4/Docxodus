@@ -49,6 +49,46 @@ with open("filled.docx", "wb") as f:
     f.write(new_bytes)
 ```
 
+### Create a document from scratch
+
+`create_docx` takes markdown, or a list mixing markdown with typed blocks, and returns the bytes of a
+finished Word document:
+
+```python
+from docx_scalpel import Heading, Paragraph, Table, create_docx
+
+docx_bytes = create_docx(
+    [
+        Paragraph("Engagement Letter", style_id="Title"),
+        "We will charge the fees below. They are due in **30 days**.",
+        Table([["Service", "Fee"], ["Review", "$5,000"]], header_rows=1),
+        Heading("Terms"),
+        "1. Either party may end this engagement.\n2. New York law governs.",
+    ],
+    author="Smith LLP",
+    footer="Page {page} of {pages}",
+)
+```
+
+The blocks are `Heading`, `Paragraph`, `ListBlock`, `Table`, `Image`, `PageBreak`, `HorizontalRule`,
+`TableOfContents` and `Section`; a paragraph's text can hold `Text`, `Footnote`, `CrossReference`,
+`PageNumber` and `Image` items. Options set the fonts, styles, page, headers and footers, and automatic
+heading numbers. A mistake raises an error that names its place, e.g. `content[2].rows[1]: ...`.
+
+To draft step by step instead, open a blank document and add the same content to it:
+
+```python
+from docx_scalpel import create_blank_docx, open_session
+
+with open_session(create_blank_docx()) as session:
+    session.append_content("# Memo\n\nFirst paragraph.")
+    session.append_content(Table([["A", "B"], [1, 2]], header_rows=1))
+    docx_bytes = session.save()
+```
+
+`session.insert_content(anchor_id, position, content)` adds it anywhere in an existing document. Every
+block and option is listed in [Creating documents](../docs/architecture/document_creation.md).
+
 ### Atomic mutation batches
 
 Use `execute_batch` when a plan spans several edits that must either all land or

@@ -492,6 +492,25 @@ public class DocumentCreationTests
     }
 
     [Fact]
+    public void HeadersCanReferToTheContent()
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            [
+                new HeadingBlock(1, "Terms") { Bookmark = "terms" },
+                new SectionBlock(new SectionOptions { Header = ["[Later](#later)"] }),
+                new HeadingBlock(1, "Later") { Bookmark = "later" },
+            ],
+            new DocumentOptions { Header = [new ParagraphBlock("See ", new InlineCrossReference("terms"), " or [it](#terms)")] });
+
+        AssertValid(bytes);
+        using var package = new Package(bytes);
+        var headers = package.Main.HeaderParts.Select(h => h.GetXDocument().Root!).ToList();
+        Assert.Equal(new[] { "Later", "See Terms or it" }, headers.Select(Text).Order());
+        Assert.Equal(new[] { "later", "terms" },
+            headers.SelectMany(h => h.Descendants(W + "hyperlink")).Select(l => (string)l.Attribute(W + "anchor")!).Order());
+    }
+
+    [Fact]
     public void ATableOfContents_ListsTheHeadings()
     {
         using var package = new Package(Create(
@@ -525,6 +544,21 @@ public class DocumentCreationTests
         Assert.True(session.Undo());
         Assert.True(session.Exists(placeholder));
         Assert.False(session.Undo());
+    }
+
+    [Fact]
+    public void ContentAppendedInPieces_IsTheContentAppendedAtOnce()
+    {
+        ContentBlock[] content = { "# Fees", new TableBlock(["a"]), "After.", new TableBlock(["b"]), new TableBlock(["c"]), "End." };
+        using var session = Blank();
+        foreach (var block in content) Ok(session.AppendContent(block));
+        using var atOnce = Blank();
+        Ok(atOnce.AppendContent(content));
+
+        using var pieces = new Package(session.Save());
+        using var whole = new Package(atOnce.Save());
+        Assert.Equal(new[] { "p", "tbl", "p", "tbl", "p", "tbl", "p" }, pieces.Blocks.Select(b => b.Name.LocalName));
+        Assert.Equal(whole.Blocks.Select(b => (b.Name, Text(b))), pieces.Blocks.Select(b => (b.Name, Text(b))));
     }
 
     [Fact]
@@ -568,7 +602,7 @@ public class DocumentCreationTests
         ContentBlock[] content =
         {
             "## Added\n\n- item", new ParagraphBlock("With a note", new InlineFootnote("noted"), new InlineImage(Png)),
-            new TableBlock(["a", "b"]), "After.",
+            new TableBlock(["a", "b"]), new TableBlock(["c"]), "After.",
         };
         var original = Create("# Original\n\nText.");
         using var direct = new DocxSession(original);
@@ -581,16 +615,32 @@ public class DocumentCreationTests
         AssertValid(redline);
         Assert.NotEmpty(tracked.ListRevisions());
         Assert.All(tracked.ListRevisions(), r => Assert.Equal("Ann", r.Author));
-        static string BodyText(byte[] bytes)
-        {
-            using var package = new Package(bytes);
-            return string.Join("\n", package.Blocks.Select(Text));
-        }
         Ok(tracked.AcceptAllRevisions());
         Assert.Equal(BodyText(direct.Save()), BodyText(tracked.Save()));
         using var rejecting = new DocxSession(redline);
         Ok(rejecting.RejectAllRevisions());
         Assert.Equal(BodyText(original), BodyText(rejecting.Save()));
+    }
+
+    private static string BodyText(byte[] bytes)
+    {
+        using var package = new Package(bytes);
+        return string.Join("\n", package.Blocks.Select(Text));
+    }
+
+    /// <summary>The paragraph that keeps each pair of tables apart goes with the table that needed it.</summary>
+    [Fact]
+    public void TrackedTablesAfterATable_RejectWithoutATrace()
+    {
+        var original = Create("Text.", new TableBlock(["original"]), "End.");
+        using var tracked = new DocxSession(original, new DocxSessionSettings { TrackedChanges = TrackedChangeMode.RenderInline });
+        var table = tracked.Project().AnchorIndex.Values.First(t => t.Anchor.Kind == "tbl").Anchor.Id;
+
+        Ok(tracked.InsertContent(table, Position.After, new TableBlock(["a"]), new TableBlock(["b"])));
+        Assert.Equal("Text.\noriginal\n\na\n\nb\nEnd.", BodyText(tracked.Save()));
+
+        Ok(tracked.RejectAllRevisions());
+        Assert.Equal("Text.\noriginal\nEnd.", BodyText(tracked.Save()));
     }
 
     [Fact]
@@ -677,6 +727,7 @@ public class DocumentCreationTests
     [InlineData("""{"header":[{"type":"paragraph","text":[{"type":"footnote","text":"x"}]}]}""", "header[0]: Word allows a footnote or endnote only in the document's body")]
     [InlineData("""{"footer":{"type":"tableOfContents"}}""", "footer[0]: a table of contents goes in the document's body")]
     [InlineData("""{"styles":{"A":{"basedOn":"Missing"}}}""", "styles.A.basedOn: no paragraph style has the id \"Missing\"")]
+    [InlineData("""{"styles":{"A":{"highlight":"yellow"}}}""", "styles.A: a style cannot hold a highlight")]
     [InlineData("""{"styles":{"A":{"colour":"000000"}}}""", "styles.A: a style has no field \"colour\"")]
     [InlineData("""{"headingNumbering":[{"text":"%2"}]}""", "headingNumbering: level 0: \"%2\" names a level below this one")]
     [InlineData("""{"tittle":"x"}""", "options: the options object has no field \"tittle\"")]

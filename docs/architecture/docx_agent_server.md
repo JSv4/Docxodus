@@ -97,7 +97,7 @@ unknown methods, which a well-behaved client should never produce.
 ## Session lifecycle
 
 ```
-docxodus_open(path) → session_id
+docxodus_open(path) → session_id          # or docxodus_open(path, create: true, content?) for a new document
    ↓ (any number of docxodus_edit / docxodus_format / docxodus_create / docxodus_table /
    ↓  docxodus_list / docxodus_comment / docxodus_annotate / docxodus_links / docxodus_images / docxodus_track_changes /
    ↓  docxodus_mutations calls)
@@ -249,7 +249,7 @@ options are added as object fields only, never as new flat properties.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `docxodus_open` | `path` (a location within the configured scope — see Document storage), `trackedChanges?` (`accept`\|`render_inline`\|`strip_deletions`), `revisionAuthor?`, `undoDepth?`, `persistAnchorIds?` (default false — see Anchor stability below), `captureInitialProjection?` (default true; false frees the per-session baseline copy of the opening package and makes `semantic_changes`/diff formats refuse), `captureDeliveryEvidence?` (default false; records every mutation's exact before/after package, each tool call's request, transaction ids and undo/redo lineage so `docxodus_deliver` can mint a `changeReceipt` — see `delivery_change_receipt.md`) | `{ sessionId, path }` — `path` is the **resolved** location |
+| `docxodus_open` | `path` (a location within the configured scope — see Document storage), `create?` (start a new document there instead of opening one), and with it `content?`, `documentOptions?` and `overwrite?` (see [Creating documents](document_creation.md)), `trackedChanges?` (`accept`\|`render_inline`\|`strip_deletions`), `revisionAuthor?`, `undoDepth?`, `persistAnchorIds?` (default false — see Anchor stability below), `captureInitialProjection?` (default true; false frees the per-session baseline copy of the opening package and makes `semantic_changes`/diff formats refuse), `captureDeliveryEvidence?` (default false; records every mutation's exact before/after package, each tool call's request, transaction ids and undo/redo lineage so `docxodus_deliver` can mint a `changeReceipt` — see `delivery_change_receipt.md`) | `{ sessionId, path, created? }` — `path` is the **resolved** location; `created: true` for a new document, which is not on disk until it is saved |
 | `docxodus_save` | `sessionId`, `path?` (resolved the same way; defaults to the location the session was opened from), `persistAnchorIds?` (per-call override of the session's open-time setting; absent = use it) | `{ path, bytesWritten }` |
 | `docxodus_close` | `sessionId` | `{ closed: true }` |
 
@@ -370,7 +370,13 @@ tracked.
 
 ### `docxodus_create` — new structural content
 
-`insert_paragraph`, `insert_heading` (sugar: builds a `"#".."######" + " " + text` markdown
+`insert_content` takes any amount of content in one call: `content` is markdown (with tables and rules), or an
+array mixing markdown strings with typed blocks, in the form [Creating documents](document_creation.md)
+describes. It goes beside `anchorId`, or at the end of the document when that is omitted, as one undo step; a
+part that cannot be built fails the whole call with its place in the message. It is a batch step like any other
+insert.
+
+The other actions insert one thing each: `insert_paragraph`, `insert_heading` (sugar: builds a `"#".."######" + " " + text` markdown
 payload and calls `InsertParagraph` — Docxodus has no separate heading-insert primitive, so this
 server composes one from the paragraph op and the markdown subset's ATX-heading support),
 `insert_table`, `insert_horizontal_rule`, `insert_footnote`, `insert_endnote`,

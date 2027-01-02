@@ -552,6 +552,10 @@ This is symmetric by design: anything the projector can emit, the parser can acc
   Native Word content controls instead use the typed surface in
   [`native_content_controls.md`](native_content_controls.md).
 
+- If you need several of these at once, or are writing a document from scratch → `InsertContent(anchor, Position, content)` / `AppendContent(content)` / `DocxSession.CreateDocxBytes(content, options)`, which take markdown with pipe tables and typed blocks for the rest. See [document_creation.md](document_creation.md).
+
+Every built-in style a payload names is defined in the document if it is missing: `Heading1`–`Heading6`, `Quote`, `Code` for inline code, `Header`/`Footer`, and for a fenced block the document's own `Code` paragraph style or else Word's `HTMLPreformatted`. Word writes a style into a file only once it is used, so most documents lack most of these, and a name without a definition shows as plain body text. A style the document defines is left as it is, and undo takes an added one back.
+
 We didn't pick CommonMark or GFM as the input language because the projector's subset is small and well-defined; running a full parser against that subset would import surprise (e.g., GFM tables silently splitting paragraphs, autolinks mis-classifying spans). The hand-rolled parser is ~300 LOC, has no dependencies, and gives us complete control over what gets rejected and why.
 
 Two round-trip quirks worth knowing when you write tests against the markdown output:
@@ -1418,7 +1422,7 @@ attributes the document never had.
 ### Page setup
 
 `SetPageSetup(bodyAnchor, PageSetupOp)` writes the governing `w:sectPr`'s `w:pgSz`
-(`@w:w`, `@w:h`, `@w:orient`) and `w:pgMar` (`@w:top`, `@w:bottom`, `@w:left`, `@w:right`,
+(`@w:w`, `@w:h`, `@w:orient`; `Size` names a paper size and keeps the page's orientation) and `w:pgMar` (`@w:top`, `@w:bottom`, `@w:left`, `@w:right`,
 `@w:header`, `@w:footer`) — what Word's *Page Setup* dialog writes. Every `PageSetupOp` field
 (`PageWidthTwips`, `PageHeightTwips`, `Landscape`, `MarginTopTwips`, `MarginBottomTwips`,
 `MarginLeftTwips`, `MarginRightTwips`, `HeaderDistanceTwips`, `FooterDistanceTwips`) is

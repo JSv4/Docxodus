@@ -218,11 +218,19 @@ internal static class DocumentContentJson
     {
         if (!FormatFields.Any(name => Field(e, name) is not null)) return null;
         foreach (var edge in new[] { "topBorder", "bottomBorder" })
-            if (Field(e, edge) is { } border) Check(border, $"{path}.{edge}", "a border", BorderFields);
+            if (Field(e, edge) is { } border) CheckBorder(border, $"{path}.{edge}", "a border", BorderFields);
         return At(path, () => DocxSessionJson.ParseParagraphFormatOp(e));
     }
 
     private static readonly string[] BorderFields = { "style", "size", "color", "space" };
+
+    /// <summary><see cref="Check"/>, and a border's size, which is a number where a page's is a name.</summary>
+    private static void CheckBorder(JsonElement e, string path, string what, params string[][] allowed)
+    {
+        Check(e, path, what, allowed);
+        if (Field(e, "size") is { } size && !(size.ValueKind == JsonValueKind.Number && size.TryGetInt32(out _)))
+            throw Invalid($"{path}.size", $"expected a whole number, got {Describe(size)}");
+    }
 
     // ─── Content ────────────────────────────────────────────────────────
 
@@ -280,7 +288,7 @@ internal static class DocumentContentJson
                 Check(e, path, "a page break", Type);
                 return new PageBreakBlock();
             case "horizontalRule":
-                Check(e, path, "a horizontal rule", Type, BorderFields);
+                CheckBorder(e, path, "a horizontal rule", Type, BorderFields);
                 return new HorizontalRuleBlock
                 {
                     Rule = BorderFields.Any(name => Field(e, name) is not null) ? At(path, () => DocxSessionJson.ParseBorderEdge(e)) : null,

@@ -145,6 +145,29 @@ document. That gives an agent something a raw text dump can't: a way to *point*.
 
 ---
 
+## Create — a document from nothing
+
+Describe a document as markdown, as typed blocks, or as a mix, and get a finished `.docx`: native styles,
+numbering, tables, footnotes, cross-references, sections, headers and footers.
+
+```ts
+import { initialize, createDocx } from 'docxodus/core';
+
+await initialize();
+const docx = createDocx([
+  { type: 'paragraph', text: 'Services Agreement', styleId: 'Title' },
+  '# Fees\n\nFees are due in **30 days** of each invoice.',
+  { type: 'table', headerRows: 1, rows: [['Service', 'Fee'], ['Contract review', '$5,000']] },
+], { author: 'Smith LLP', footer: 'Page {page} of {pages}', headingNumbering: [{ text: '%1.' }] });
+```
+
+The same description works in .NET (`DocxSession.CreateDocxBytes`), Python (`create_docx`) and over MCP
+(`docxodus_open` with `create: true`), and the same blocks can be added to a document that is open. A mistake
+is refused with its place, such as `content[2].rows[1]`, rather than left for Word to find. See
+[`docs/architecture/document_creation.md`](docs/architecture/document_creation.md).
+
+---
+
 ## Edit — programmatically, or in a browser
 
 `DocxSession` is a stateful, anchor-addressed editor over the live document. Every mutation returns a
@@ -190,7 +213,7 @@ whose untouched formatting, numbering and footnotes are exactly what they were.
 
 | The agent needs to… | Use |
 |---|---|
-| Call tools over the Model Context Protocol | [`Docxodus.McpServer`](tools/mcp-server/README.md) — 23 tools over stdio: open, search, edit, format, comment, compare, track changes, save |
+| Call tools over the Model Context Protocol | [`Docxodus.McpServer`](tools/mcp-server/README.md) — 23 tools over stdio: create, open, search, edit, format, comment, compare, track changes, save |
 | Script edits from Python | [`docx-scalpel`](python/README.md) — `pip install docx-scalpel`, no .NET install |
 | Call it from JavaScript or TypeScript, in a browser or Node, with no server | [`docxodus`](docs/npm-package.md) — `npm install docxodus`, import `docxodus/core`; ES modules with types included |
 | Shell out | `redline old.docx new.docx out.docx`, `docx2html document.docx` |
@@ -334,6 +357,7 @@ reading first:
 | [`semantic_diff.md`](docs/architecture/semantic_diff.md) | Stable semantic-change schema, package coverage, canonicalization, and limits |
 | [`docx_agent_server.md`](docs/architecture/docx_agent_server.md) | The MCP server — every tool, its arguments and result shape |
 | [`docx_mutation_api.md`](docs/architecture/docx_mutation_api.md) | `DocxSession` — full surface, anchor lifecycle, error catalog, markdown subset |
+| [`document_creation.md`](docs/architecture/document_creation.md) | Creating documents — content blocks, document options, and the same call on every surface |
 | [`native_content_controls.md`](docs/architecture/native_content_controls.md) | Native Word content-control registry, fills, binding/lock safety, and transports |
 | [`delivery_change_receipt.md`](docs/architecture/delivery_change_receipt.md) | Deterministic delivery receipts, LIFO lineage, exact semantic/package artifacts, privacy, citations, and verification |
 | [`markdown_projection.md`](docs/architecture/markdown_projection.md) | The projection spec and anchor format |

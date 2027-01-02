@@ -40,7 +40,8 @@ public sealed partial class DocxSession
 
     /// <summary>
     /// Insert <paramref name="content"/> at the end of the document, as <see cref="InsertContent"/>
-    /// does. In a blank document it takes the place of the one empty paragraph.
+    /// does. The empty paragraph of a blank document, or the one after a table that ends the document,
+    /// gives up its place to it, as it would to text typed there (not while changes are tracked).
     /// </summary>
     public EditResult AppendContent(params IReadOnlyList<ContentBlock> content) =>
         InsertContentAt(null, Position.After, content);
@@ -63,14 +64,16 @@ public sealed partial class DocxSession
         });
         try
         {
-            session.ApplyDocumentOptions(options ?? new DocumentOptions());
+            var stories = session.ApplyDocumentOptions(options ?? new DocumentOptions());
+            if (content.Count > 0 && session.AppendContent(content) is { Success: false } failed)
+                throw new ArgumentException(failed.Error!.Message, session.LastInternalError);
+            foreach (var finish in stories) finish();
+            session.InvalidateProjectionCache();
         }
         catch (ContentException ex)
         {
             throw new ArgumentException(ex.Message, ex);
         }
-        if (content.Count > 0 && session.AppendContent(content) is { Success: false } failed)
-            throw new ArgumentException(failed.Error!.Message, session.LastInternalError);
         // Fill a table of contents from the headings. Its page numbers are Word's to work out, which the
         // field still asks for when the document is opened.
         session.UpdateFields(new UpdateFieldsOptions { TablesOfContentsOnly = true });
@@ -123,6 +126,10 @@ public sealed partial class DocxSession
         public List<Action> Attachments { get; private init; } = new();
         public List<Action> References { get; private init; } = new();
 
+        /// <summary>The headers and footers of sections the content starts, to finish once the content is in
+        /// the document: they can refer to it.</summary>
+        public List<Action> Stories { get; } = new();
+
         /// <summary>The note parts that got a definition, written out once all are in.</summary>
         public HashSet<OpenXmlPart> NoteParts { get; private init; } = new();
 
@@ -130,21 +137,29 @@ public sealed partial class DocxSession
         /// document.</summary>
         public List<(XElement Block, string Where)> Places { get; } = new();
 
-        /// <summary>With changes tracked, the one author and time the whole insertion is recorded
-        /// under.</summary>
+        /// <summary>With changes tracked, the author and time the insertion is recorded under.</summary>
         public RevisionStamp? Stamp { get; init; }
 
-        /// <summary>The same insertion, inside a table cell whose text is <paramref name="width"/> wide.</summary>
-        public ContentContext ForCell(int width) => new()
+        /// <summary>The stamp of each top-level table. Every table is a revision of its own, as tables
+        /// inserted one by one are: the empty paragraph that keeps two apart is part of the edit that
+        /// added the second, which its stamp says.</summary>
+        public Dictionary<XElement, RevisionStamp> TableStamps { get; } = new();
+
+        /// <summary>The same insertion, inside a cell of a table recorded under <paramref name="stamp"/>,
+        /// whose text is <paramref name="width"/> wide.</summary>
+        public ContentContext ForCell(int width, RevisionStamp? stamp) => new()
         {
-            Part = Part, InBody = InBody, InRunningStory = InRunningStory, TextWidth = width, Stamp = Stamp,
+            Part = Part, InBody = InBody, InRunningStory = InRunningStory, TextWidth = width, Stamp = stamp,
             Bookmarks = Bookmarks, Attachments = Attachments, References = References,
             NoteParts = NoteParts,
-            InCell = true,
+            InCell = true, InTable = true,
         };
 
         /// <summary>Whether it goes into a table cell.</summary>
         public bool InCell { get; init; }
+
+        /// <summary>Whether that cell is one of a table this insertion adds.</summary>
+        public bool InTable { get; private init; }
     }
 
     private EditResult InsertContentAt(string? anchorId, Position pos, IReadOnlyList<ContentBlock> content)
@@ -177,9 +192,11 @@ public sealed partial class DocxSession
             var body = _doc!.MainDocumentPart!.GetXDocument().Root!.Element(W.body)!;
             if (reference.Parent is null) body.AddFirst(reference);
             bool tracked = _trackedChanges == TrackedChangeMode.RenderInline;
-            // The one empty paragraph of a blank document only holds the place of the content.
+            // The one empty paragraph of a blank document, and the one Word needs after a table that ends
+            // the document, only hold the place of what comes next.
+            var beforeReference = reference.ElementsBeforeSelf().LastOrDefault();
             bool replacesReference = anchorId is null && !tracked && IsBlankParagraph(reference)
-                && !body.Elements().Any(e => e != reference && e.Name != W.sectPr);
+                && (beforeReference is null || beforeReference.Name == W.tbl);
             bool atEnd = pos == Position.After && reference.Parent == body
                 && reference.ElementsAfterSelf().All(e => e.Name == W.sectPr || IsBlockLevelMarker(e));
             bool inBody = reference.Ancestors(W.body).Any() && !reference.Ancestors(W.txbxContent).Any();
@@ -198,8 +215,7 @@ public sealed partial class DocxSession
                 Stamp = tracked ? NewDistinctRevisionStamp() : null,
             };
 
-            var preceding = replacesReference ? null
-                : pos == Position.After ? reference : reference.ElementsBeforeSelf().LastOrDefault();
+            var preceding = pos == Position.After && !replacesReference ? reference : beforeReference;
             var built = BuildContent(content, "content", context, preceding);
             if (pos == Position.Before) reference.AddBeforeSelf(built);
             else reference.AddAfterSelf(built);
@@ -210,7 +226,9 @@ public sealed partial class DocxSession
             var separators = KeepTablesApart(null, built[0], built[^1]);
 
             FinishContent(built, context);
-            if (context.Stamp is { } stamp) MarkContentInserted(built.Concat(separators), stamp);
+            foreach (var finish in context.Stories) finish();
+            if (context.Stamp is { } stamp)
+                MarkContentInserted(built.Concat(separators).InDocumentOrder().ToList(), stamp, context.TableStamps);
             foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
             InvalidateProjectionCache();
 
@@ -567,6 +585,8 @@ public sealed partial class DocxSession
                 table.Borderless ? BuildTableBorders(borderless: true) : null,
                 new XElement(W.tblLayout, new XAttribute(W.type, "fixed"))),
             new XElement(W.tblGrid, widths.Select(w => new XElement(W.gridCol, new XAttribute(W._w, w)))));
+        var stamp = context.Stamp;
+        if (stamp is not null && !context.InTable) context.TableStamps[tbl] = (stamp = NewDistinctRevisionStamp()).Value;
         for (int r = 0; r < grid.Count; r++)
         {
             bool header = r < table.HeaderRows;
@@ -576,7 +596,7 @@ public sealed partial class DocxSession
             {
                 var (cell, row, index) = grid[r][c];
                 tr.Add(BuildCell(cell, continues: row != r, header, widths.Skip(c).Take(cell.ColSpan).Sum(),
-                    cell.Alignment ?? table.ColumnAlignments?[c], $"{where}.rows[{row}][{index}]", context));
+                    cell.Alignment ?? table.ColumnAlignments?[c], $"{where}.rows[{row}][{index}]", context, stamp));
             }
             tbl.Add(tr);
         }
@@ -584,7 +604,7 @@ public sealed partial class DocxSession
     }
 
     private XElement BuildCell(ContentTableCell cell, bool continues, bool header, int width,
-        ParagraphAlignment? alignment, string where, ContentContext context)
+        ParagraphAlignment? alignment, string where, ContentContext context, RevisionStamp? stamp)
     {
         var tcPr = new XElement(W.tcPr,
             new XElement(W.tcW, new XAttribute(W._w, width), new XAttribute(W.type, "dxa")),
@@ -598,9 +618,8 @@ public sealed partial class DocxSession
                 : throw InvalidContent(where, $"verticalAlignment is \"{vertical}\"; expected top, center or bottom"))));
         if (continues) return new XElement(W.tc, tcPr, new XElement(W.p));
 
-        bool empty = cell.Content.All(block => block is MarkdownBlock { Markdown: "" });
-        var content = empty ? new List<XElement>()
-            : BuildContent(cell.Content, $"{where}.content", context.ForCell(Math.Max(360, width - 216)));
+        var content = IsEmpty(cell.Content) ? new List<XElement>()
+            : BuildContent(cell.Content, $"{where}.content", context.ForCell(Math.Max(360, width - 216), stamp));
         // (a cell ends in a paragraph, or Word calls the file corrupt)
         if (content.LastOrDefault()?.Name != W.p) content.Add(new XElement(W.p));
         foreach (var p in content.Where(block => block.Name == W.p))
@@ -616,6 +635,10 @@ public sealed partial class DocxSession
         }
         return new XElement(W.tc, tcPr, content);
     }
+
+    /// <summary>Whether the content of a cell, header or footer says it is blank.</summary>
+    private static bool IsEmpty(IReadOnlyList<ContentBlock> content) =>
+        content.All(block => block is MarkdownBlock { Markdown: "" });
 
     /// <summary>Which cell covers each grid position: the cell, and its own row and place in that row.</summary>
     private static List<List<(ContentTableCell Cell, int Row, int Index)>> LayOutTable(TableBlock table, string where)
@@ -892,13 +915,23 @@ public sealed partial class DocxSession
             throw new ContentException(error.Code, where, error.Message);
     }
 
-    /// <summary>Record the blocks as inserted.</summary>
-    private void MarkContentInserted(IEnumerable<XElement> blocks, RevisionStamp stamp)
+    /// <summary>Record the blocks, in document order, as inserted. An empty paragraph between tables, or
+    /// after the last, goes with a table.</summary>
+    private void MarkContentInserted(
+        IReadOnlyList<XElement> blocks, RevisionStamp stamp, Dictionary<XElement, RevisionStamp> tables)
     {
-        foreach (var block in blocks)
+        for (int i = 0; i < blocks.Count; i++)
         {
-            if (block.Name == W.tbl) MarkTableRowsAsTrackedRevision(block, inserted: true, stamp.Author, stamp.Date);
-            else MarkParagraphContentAndMark(block, W.ins, stamp.Author, stamp.Date);
+            var block = blocks[i];
+            if (tables.TryGetValue(block, out var own))
+            {
+                MarkTableRowsAsTrackedRevision(block, inserted: true, own.Author, own.Date);
+                continue;
+            }
+            if (!IsBlankParagraph(block)
+                || !(i + 1 < blocks.Count ? tables.TryGetValue(blocks[i + 1], out own) : i > 0 && tables.TryGetValue(blocks[i - 1], out own)))
+                own = stamp;
+            MarkParagraphContentAndMark(block, W.ins, own.Author, own.Date);
         }
     }
 
@@ -936,11 +969,13 @@ public sealed partial class DocxSession
                     _ => throw InvalidContent(where, $"unknown section start: {section.Start}"),
                 })));
         }
-        ApplySectionOptions(final, section.Options ?? new SectionOptions(), $"{where}.");
+        ApplySectionOptions(final, section.Options ?? new SectionOptions(), $"{where}.", context.Stories);
         context.TextWidth = TextWidthOf(final);
     }
 
-    private void ApplySectionOptions(XElement sectPr, SectionOptions options, string prefix)
+    /// <summary>Write a section's layout. Work on its headers and footers that needs the content around them
+    /// is added to <paramref name="stories"/>.</summary>
+    private void ApplySectionOptions(XElement sectPr, SectionOptions options, string prefix, List<Action> stories)
     {
         if (options.Page is { } page)
         {
@@ -968,26 +1003,27 @@ public sealed partial class DocxSession
             WritePageNumbering(sectPr, numbering);
         }
 
-        AddStory(sectPr, options.Header, HeaderFooterKind.Default, isHeader: true, $"{prefix}header");
-        AddStory(sectPr, options.Footer, HeaderFooterKind.Default, isHeader: false, $"{prefix}footer");
+        AddStory(sectPr, options.Header, HeaderFooterKind.Default, isHeader: true, $"{prefix}header", stories);
+        AddStory(sectPr, options.Footer, HeaderFooterKind.Default, isHeader: false, $"{prefix}footer", stories);
         // Word takes both the header and the footer of a first or even page from that page's own pair, so
         // the one that is not given repeats the section's ordinary one rather than going blank.
         if (options.FirstPageHeader is not null || options.FirstPageFooter is not null)
         {
-            AddStory(sectPr, options.FirstPageHeader ?? options.Header, HeaderFooterKind.First, true, $"{prefix}firstPageHeader");
-            AddStory(sectPr, options.FirstPageFooter ?? options.Footer, HeaderFooterKind.First, false, $"{prefix}firstPageFooter");
+            AddStory(sectPr, options.FirstPageHeader ?? options.Header, HeaderFooterKind.First, true, $"{prefix}firstPageHeader", stories);
+            AddStory(sectPr, options.FirstPageFooter ?? options.Footer, HeaderFooterKind.First, false, $"{prefix}firstPageFooter", stories);
             InsertSectPrTitlePg(sectPr);
         }
         if (options.EvenPageHeader is not null || options.EvenPageFooter is not null)
         {
-            AddStory(sectPr, options.EvenPageHeader ?? options.Header, HeaderFooterKind.Even, true, $"{prefix}evenPageHeader");
-            AddStory(sectPr, options.EvenPageFooter ?? options.Footer, HeaderFooterKind.Even, false, $"{prefix}evenPageFooter");
+            AddStory(sectPr, options.EvenPageHeader ?? options.Header, HeaderFooterKind.Even, true, $"{prefix}evenPageHeader", stories);
+            AddStory(sectPr, options.EvenPageFooter ?? options.Footer, HeaderFooterKind.Even, false, $"{prefix}evenPageFooter", stories);
             WordprocessingMLUtil.EnsureEvenAndOddHeaders(_doc!.MainDocumentPart!);
         }
     }
 
     /// <summary>Give the section a header or footer part of its own.</summary>
-    private void AddStory(XElement sectPr, IReadOnlyList<ContentBlock>? content, HeaderFooterKind kind, bool isHeader, string path)
+    private void AddStory(XElement sectPr, IReadOnlyList<ContentBlock>? content, HeaderFooterKind kind,
+        bool isHeader, string path, List<Action> stories)
     {
         if (content is null) return;
         var main = _doc!.MainDocumentPart!;
@@ -1002,7 +1038,7 @@ public sealed partial class DocxSession
 
         int width = TextWidthOf(sectPr);
         var context = new ContentContext { Part = part, InRunningStory = true, TextWidth = width };
-        var built = content.Count == 0 ? new List<XElement>() : BuildContent(content, path, context);
+        var built = IsEmpty(content) ? new List<XElement>() : BuildContent(content, path, context);
         if (built.LastOrDefault()?.Name != W.p) built.Add(new XElement(W.p));
         int styleEdge = StyleFactory.EnsureRunningStoryStyle(_doc!, isHeader, width);
         ApplyHeaderFooterStyle(built.Where(e => e.Name == W.p).ToList(), isHeader);
@@ -1013,13 +1049,18 @@ public sealed partial class DocxSession
                 SetPPrChildInOrder(p.Element(W.pPr)!, StyleFactory.RunningStoryTabs(width, replacing: styleEdge));
         root.Add(built);
         foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
-        FinishContent(built, context);
-        part.PutXDocument();
+        stories.Add(() =>
+        {
+            FinishContent(built, context);
+            part.PutXDocument();
+        });
     }
 
     // ─── Document options ───────────────────────────────────────────────
 
-    private void ApplyDocumentOptions(DocumentOptions options)
+    /// <summary>Apply the options to a blank document, and return the work left on its headers and footers
+    /// for when the content they can refer to is in.</summary>
+    private List<Action> ApplyDocumentOptions(DocumentOptions options)
     {
         var main = _doc!.MainDocumentPart!;
         if (options.FontSizePts is <= 0 or > 1638)
@@ -1037,7 +1078,8 @@ public sealed partial class DocxSession
         StyleFactory.EnsureStylesPart(main).PutXDocument();
 
         var body = main.GetXDocument().Root!.Element(W.body)!;
-        ApplySectionOptions(body.Element(W.sectPr)!, options, "");
+        var stories = new List<Action>();
+        ApplySectionOptions(body.Element(W.sectPr)!, options, "", stories);
 
         foreach (var (name, value) in new[]
         {
@@ -1054,6 +1096,7 @@ public sealed partial class DocxSession
         if (options.Keywords is not null) properties.Keywords = options.Keywords;
         if (options.Description is not null) properties.Description = options.Description;
         InvalidateProjectionCache();
+        return stories;
     }
 
     private void DefineStyle(string id, StyleDefinition definition, string where)
@@ -1076,6 +1119,8 @@ public sealed partial class DocxSession
         }
         if (definition.Font is { } font)
         {
+            if (!string.IsNullOrEmpty(font.Highlight))
+                throw InvalidContent(where, "a style cannot hold a highlight; set it on the text");
             // (a run holds its properties as a style does, so the one writer serves both)
             var holder = new XElement(W.r, style.Element(W.rPr));
             style.Elements(W.rPr).Remove();

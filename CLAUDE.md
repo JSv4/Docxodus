@@ -259,6 +259,7 @@ detail; this file deliberately does not restate them.
 | Module | What it does | Design doc |
 |--------|--------------|------------|
 | `DocxSession*.cs` | Stateful anchor-addressed editing API (text, structural, formatting, tables, notes, comments, revisions, annotations, raw XML, undo/redo). One partial class split by area: state, lifecycle and shared mutation helpers in `DocxSession.cs`, public value types in `DocxSession.Types.cs`, each op family in its own `DocxSession.<Area>.cs` | `docx_mutation_api.md` |
+| `DocumentContent.cs` + `DocxSession.Content.cs` | Documents from scratch and structured content: markdown and typed blocks, one builder behind `CreateDocxBytes` and `InsertContent` | `document_creation.md` |
 | `DocxDiff.cs` + `Ir/Diff/` | Structure-aware comparison → native tracked changes; edit script as data; N-way consolidate | `ir_diff_engine.md` |
 | `WmlToHtmlConverter.cs` | DOCX → HTML, the render fidelity oracle | `docx_converter.md`, `comment_rendering.md`, `paginated_headers_footers.md`, `wml_to_html_converter_gaps.md` |
 | `HtmlToWmlConverter.cs` | HTML → DOCX | — |
