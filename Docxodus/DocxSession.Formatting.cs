@@ -9,6 +9,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Docxodus.Internal;
 using Docxodus.Verification;
@@ -268,7 +269,20 @@ public sealed partial class DocxSession
             new XAttribute(W.val, string.IsNullOrEmpty(edge.Style) ? "single" : edge.Style),
             new XAttribute(W.sz, edge.Size ?? 6),
             new XAttribute(W.space, edge.Space ?? 1),
-            new XAttribute(W.color, string.IsNullOrEmpty(edge.Color) ? "auto" : edge.Color));
+            new XAttribute(W.color, string.IsNullOrEmpty(edge.Color) ? "auto" : edge.Color.TrimStart('#')));
+
+    /// <summary>Why <paramref name="edge"/> cannot be written, or null.</summary>
+    private static string? BorderError(ParagraphBorderEdge? edge)
+    {
+        if (edge?.Size is < 0) return $"border size is {edge.Size}; expected eighths of a point, 0 or more";
+        if (edge?.Space is < 0 or > 31) return $"border space is {edge.Space}; expected 0 to 31 points";
+        if (edge?.Style is { Length: > 0 } style
+            && !new DocumentFormat.OpenXml.EnumValue<DocumentFormat.OpenXml.Wordprocessing.BorderValues> { InnerText = style }.HasValue)
+            return $"border style is \"{style}\"; expected single, double, dashed, dotted, thick or another of Word's border styles";
+        if (edge?.Color is { Length: > 0 } color && !Regex.IsMatch(color, "^(auto|#?[0-9A-Fa-f]{6})$"))
+            return $"border color is \"{color}\"; expected six hex digits such as 1F3864, or auto";
+        return null;
+    }
 
     /// <summary>Insert/replace a single <c>w:pBdr</c> edge, keeping CT_PBdr child order.</summary>
     private static void SetBorderEdgeInOrder(XElement pBdr, XName edgeName, XElement edge)
@@ -365,7 +379,7 @@ public sealed partial class DocxSession
             return "lineSpacingRule requires lineSpacing (w:lineRule qualifies w:line)";
         if (op.LeftIndent is not null && op.IndentDelta is not null)
             return "leftIndent and indentDelta are mutually exclusive (both set w:ind/@w:left)";
-        return null;
+        return BorderError(op.TopBorder) ?? BorderError(op.BottomBorder);
     }
 
     /// <summary>Write the non-null fields of <paramref name="op"/> into <paramref name="pPr"/>, a
@@ -504,6 +518,7 @@ public sealed partial class DocxSession
         if (element is null)
             return EditResult.Fail(EditErrorCode.AnchorNotFound, "element resolved null", anchorId);
         if (RefuseNonBlockSibling(element, target.Anchor, "InsertHorizontalRule") is { } notBlock) return notBlock;
+        if (BorderError(rule) is { } invalid) return EditResult.Fail(EditErrorCode.InvalidParagraphFormat, invalid, anchorId);
 
         _history.RecordPreOp(TakeSnapshot());
         try

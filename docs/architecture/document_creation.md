@@ -114,7 +114,7 @@ place to what comes next. While changes are tracked they stay, since removing th
 | `styles` | By id. A Word built-in's id (`Normal`, `Title`, `Heading1`, ...) changes only the fields named; any other id defines a style, based on `Normal` unless `basedOn` says otherwise. `character: true` makes a character style |
 | `headingNumbering` | See above |
 | `page` | `PageSetupOp`, including `size`: `letter`, `legal`, `tabloid`, `executive`, `a3`, `a4`, `a5` |
-| `pageNumbering` | `{ start, format }` |
+| `pageNumbering` | `{ start, format }`. A new section counts on from the last one, in its format, where these are not given |
 | `header`, `footer` | Content. `{page}` and `{pages}` in markdown text are page-number fields; a tab moves to the centre, then the right edge |
 | `firstPageHeader`, `firstPageFooter`, `evenPageHeader`, `evenPageFooter` | For pages that differ; an empty list is a blank one. Giving one of a pair leaves the other as on ordinary pages, in a copy of its own. Word has one switch for even pages in the whole document; a section that says nothing about them goes on showing its ordinary header and footer there |
 

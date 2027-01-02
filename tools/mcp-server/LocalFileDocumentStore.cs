@@ -98,6 +98,43 @@ internal sealed class LocalFileDocumentStore : IDocumentStore
         }
     }
 
+    public void WriteOver(string resolvedLocation, string digest, byte[] bytes)
+    {
+        static void Fill(FileStream file, byte[] content)
+        {
+            file.Position = 0;
+            file.Write(content);
+            file.SetLength(content.Length);
+        }
+
+        try
+        {
+            using var file = new FileStream(resolvedLocation, FileMode.Open, FileAccess.ReadWrite, FileShare.None, bufferSize: 0);
+            var current = new byte[file.Length];
+            file.ReadExactly(current);
+            if (IDocumentStore.Digest(current) != digest)
+                throw new McpToolException($"'{resolvedLocation}' has changed since this session saved it, and a new document "
+                    + "never replaces a file unasked. Save to another path, or open that file to edit it.");
+            try
+            {
+                Fill(file, bytes);
+            }
+            catch (IOException)
+            {
+                Fill(file, current);
+                throw;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            throw new McpToolException($"could not write '{resolvedLocation}': {ex.Message}");
+        }
+    }
+
+    // (as .NET itself takes the platform's file systems to be)
+    public IEqualityComparer<string> LocationComparer { get; } =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private static McpToolException AlreadyExists(string resolvedLocation) =>
         new($"'{resolvedLocation}' already exists, and a new document never replaces a file unasked. Use another "
             + "path, open that file to edit it, or open the new document with overwrite: true.");

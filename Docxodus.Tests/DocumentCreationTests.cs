@@ -636,7 +636,51 @@ public class DocumentCreationTests
             Assert.Equal("https://example.com/", header.HyperlinkRelationships.Single(link => link.Id == (string?)root.Descendants(W + "hyperlink").Single().Attribute(R + "id")).Uri.ToString());
         });
         Assert.Single(created.Main.HeaderParts.SelectMany(header => header.GetXDocument().Descendants(W + "bookmarkStart")));
+        Assert.Equal(2, created.Main.HeaderParts.SelectMany(header => header.GetXDocument().Descendants())
+            .Where(e => e.Name.LocalName == "docPr").Select(e => (string?)e.Attribute("id")).Distinct().Count());
         Assert.DoesNotContain("Repeats", created.Body.ToString());
+    }
+
+    /// <summary>An even header that differs from the ordinary one, if only in its look, is the document's
+    /// design for even pages: a later section that changes the ordinary header keeps it.</summary>
+    [Fact]
+    public void AnEvenHeaderThatOnlyLooksDifferent_GoesOn()
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            ["One.", new SectionBlock(new SectionOptions { Header = ["Chapter"], Footer = ["2"] }), "Two."],
+            new DocumentOptions { Header = ["Book"], EvenPageHeader = ["**Book**"], Footer = ["1"] });
+
+        using var package = new Package(bytes);
+        Assert.Equal(new[] { "Book", "Book" }, Shown(package, "headerReference", "even"));
+        Assert.Equal(new[] { "1", "2" }, Shown(package, "footerReference", "even"));
+    }
+
+    [Theory]
+    [InlineData(null, null, "lowerRoman", null)]
+    [InlineData(1, null, "lowerRoman", "1")]
+    [InlineData(1, NumberFormat.Decimal, "decimal", "1")]
+    public void ANewSection_CountsOnInTheSameFormat(int? start, NumberFormat? format, string shownFormat, string? shownStart)
+    {
+        var bytes = DocxSession.CreateDocxBytes(
+            ["One.", new SectionBlock(new SectionOptions { PageNumbering = new() { Start = start, Format = format } }), "Two."],
+            new DocumentOptions { PageNumbering = new() { Start = 5, Format = NumberFormat.LowerRoman } });
+
+        using var package = new Package(bytes);
+        var numbering = package.Body.Element(W + "sectPr")!.Element(W + "pgNumType")!;
+        Assert.Equal((shownFormat, shownStart), ((string?)numbering.Attribute(W + "fmt"), (string?)numbering.Attribute(W + "start")));
+    }
+
+    /// <summary>A reference to text that itself ends in a reference shows that one's text too, whichever comes
+    /// first.</summary>
+    [Fact]
+    public void AReferenceToTextThatHoldsOne_ShowsBoth()
+    {
+        using var package = new Package(Create(
+            new ParagraphBlock("See ", new InlineCrossReference("b")),
+            new ParagraphBlock("Section ", new InlineCrossReference("c")) { Bookmark = "b" },
+            new HeadingBlock(1, "Terms") { Bookmark = "c" }));
+
+        Assert.Equal(new[] { "See Section Terms", "Section Terms", "Terms" }, package.Blocks.Select(Text));
     }
 
     [Fact]
@@ -892,6 +936,12 @@ public class DocumentCreationTests
     [InlineData("""[{"type":"list","items":["a"],"start":"7"}]""", "content[0].start: expected a whole number, got \"7\"")]
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"text":1}]}]""", "content[0].levels[0].text: expected a string, got 1")]
     [InlineData("""[{"type":"list","items":["a"],"levels":[{"start":"7"}]}]""", "content[0].levels[0].start: expected a whole number, got \"7\"")]
+    [InlineData("""[{"type":"horizontalRule","size":-1}]""", "content[0]: border size is -1; expected eighths of a point, 0 or more")]
+    [InlineData("""[{"type":"paragraph","text":"x","topBorder":{"space":32}}]""", "content[0]: border space is 32; expected 0 to 31 points")]
+    [InlineData("""[{"type":"paragraph","text":"x","bottomBorder":{"style":"wavy"}}]""", "content[0]: border style is \"wavy\"; expected single, double, dashed, dotted, thick")]
+    [InlineData("""[{"type":"paragraph","text":"x","bottomBorder":{"color":"red"}}]""", "content[0]: border color is \"red\"; expected six hex digits")]
+    [InlineData("""[{"type":"tableOfContents","rightTabPos":40000}]""", "content[0]: rightTabPos is 40000; expected a place on the page, 0 to 31680 twips")]
+    [InlineData("""[{"type":"paragraph","text":[{"type":42,"text":"x"}]}]""", "content[0].text[0].type: expected a string, got 42")]
     [InlineData("""[{"type":"horizontalRule","size":"a4"}]""", "content[0].size: expected a whole number, got \"a4\"")]
     [InlineData("""[{"type":"image","image":"AAAA","floatingLayout":{"distanceTop":1}}]""", "content[0].floatingLayout: a floating layout has no field \"distanceTop\" (did you mean \"distanceTopEmu\"?)")]
     [InlineData("""[{"type":"image","image":"AAAA","floatingLayout":{"wrapPolygon":{"points":[{"x":1,"z":2}]}}}]""", "content[0].floatingLayout.wrapPolygon.points[0]: a point has no field \"z\"")]
@@ -919,6 +969,7 @@ public class DocumentCreationTests
 
     [Theory]
     [InlineData("""{"page":{"size":"a9"}}""", "page: unknown paper size 'a9'; expected one of letter")]
+    [InlineData("""{"page":{"pageWidthTwips":40000}}""", "page: sizes, margins and distances must be at most 31680 twips (22 inches)")]
     [InlineData("""{"page":{"size":42}}""", "page.size: expected a string, got 42")]
     [InlineData("""{"page":{"marginLeftTwips":9000,"marginRightTwips":9000}}""", "page: left + right margins")]
     [InlineData("""{"header":[{"type":"paragraph","text":[{"type":"footnote","text":"x"}]}]}""", "header[0]: Word allows a footnote or endnote only in the document's body")]

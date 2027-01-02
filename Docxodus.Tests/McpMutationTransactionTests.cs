@@ -1137,6 +1137,10 @@ public sealed class McpMutationTransactionTests : IDisposable
         public bool Exists(string resolvedLocation) => true;
 
         public void WriteNew(string resolvedLocation, byte[] bytes) => Write(resolvedLocation, bytes);
+
+        public void WriteOver(string resolvedLocation, string digest, byte[] bytes) => Write(resolvedLocation, bytes);
+
+        public IEqualityComparer<string> LocationComparer => StringComparer.Ordinal;
     }
 
     private sealed class TestSessionStore : IDisposable

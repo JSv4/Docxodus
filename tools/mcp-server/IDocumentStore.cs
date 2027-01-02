@@ -55,4 +55,16 @@ internal interface IDocumentStore
     /// <exception cref="McpToolException">A document is already there, or the location cannot be
     /// written.</exception>
     void WriteNew(string resolvedLocation, byte[] bytes);
+
+    /// <summary>Write bytes over the document at an already-<see cref="Resolve"/>d location while it still has
+    /// this <see cref="Digest"/>. The check and the write are one step, and a write that fails puts back
+    /// what was there.</summary>
+    /// <exception cref="McpToolException">The document has changed, or cannot be written.</exception>
+    void WriteOver(string resolvedLocation, string digest, byte[] bytes);
+
+    /// <summary>Whether two already-<see cref="Resolve"/>d locations are the same place.</summary>
+    IEqualityComparer<string> LocationComparer { get; }
+
+    /// <summary>Tells a document's content from any other.</summary>
+    static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
 }

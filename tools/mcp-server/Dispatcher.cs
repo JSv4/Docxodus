@@ -236,22 +236,13 @@ internal static partial class Dispatcher
 
     /// <summary>Save a new document where there is no file, or over one this session saved itself and no
     /// one has changed since.</summary>
-    private static void WriteOwn(IDocumentStore documents, Dictionary<string, string?> own, string destination, byte[] bytes)
+    private static void WriteOwn(IDocumentStore documents, Dictionary<string, string> own, string destination, byte[] bytes)
     {
-        static string Digest(byte[] content) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content));
-        if (own.TryGetValue(destination, out var written) && documents.Exists(destination))
-        {
-            if (written is not null && Digest(documents.Read(destination)) != written)
-                throw new McpToolException($"'{destination}' has changed since this session saved it, and a new document "
-                    + "never replaces a file unasked. Save to another path, or open that file to edit it.");
-            own[destination] = null;
-            documents.Write(destination, bytes);
-        }
+        if (own.TryGetValue(destination, out var digest) && documents.Exists(destination))
+            documents.WriteOver(destination, digest, bytes);
         else
-        {
             documents.WriteNew(destination, bytes);
-        }
-        own[destination] = Digest(bytes);
+        own[destination] = IDocumentStore.Digest(bytes);
     }
 
     /// <summary>

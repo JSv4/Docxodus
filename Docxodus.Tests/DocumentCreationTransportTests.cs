@@ -183,8 +183,37 @@ public sealed class DocumentCreationTransportTests : IDisposable
         // Once it is moved out of the way, the path is free again.
         System.IO.File.Delete(Path.Combine(_root, "draft.docx"));
         Assert.Contains("Draft.", Markdown(SaveOf(id, "draft.docx")));
-        // On a file system that ignores case this is the same file; on any other, a free path.
-        Mcp("docxodus_save", new() { ["sessionId"] = id, ["path"] = "DRAFT.docx" });
+        // On a file system that ignores case this is the same file; on any other, a copy someone else made.
+        if (OperatingSystem.IsLinux())
+        {
+            System.IO.File.Copy(Path.Combine(_root, "draft.docx"), Path.Combine(_root, "DRAFT.docx"));
+            Assert.Contains("already exists", Refused("docxodus_save", new() { ["sessionId"] = id, ["path"] = "DRAFT.docx" }));
+        }
+        else
+        {
+            Mcp("docxodus_save", new() { ["sessionId"] = id, ["path"] = "DRAFT.docx" });
+        }
+    }
+
+    [Fact]
+    public void Mcp_AFailedSave_StillLeavesALaterEditAlone()
+    {
+        var id = OpenNew("locked.docx", "\"Draft.\"");
+        SaveOf(id, "locked.docx");
+        var path = Path.Combine(_root, "locked.docx");
+        var saved = File("locked.docx");
+
+        // Word has it open.
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Contains("could not write", Refused("docxodus_save", new() { ["sessionId"] = id }));
+        Assert.Equal(saved, File("locked.docx"));
+        SaveOf(id, "locked.docx");
+
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Contains("could not write", Refused("docxodus_save", new() { ["sessionId"] = id }));
+        System.IO.File.WriteAllText(path, "edited in Word");
+        Assert.Contains("changed since this session saved it", Refused("docxodus_save", new() { ["sessionId"] = id }));
+        Assert.Equal("edited in Word", System.IO.File.ReadAllText(path));
     }
 
     [Fact]

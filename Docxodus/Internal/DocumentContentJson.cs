@@ -77,7 +77,7 @@ internal static class DocumentContentJson
         ["referenceNumber"] = Kind.Bool, ["hyperlink"] = Kind.Bool, ["includePosition"] = Kind.Bool,
         ["pageNumber"] = Kind.Bool, ["numberNoContext"] = Kind.Bool, ["numberFullContext"] = Kind.Bool,
         ["legal"] = Kind.Bool, ["endnote"] = Kind.Bool, ["continuePrevious"] = Kind.Bool, ["borderless"] = Kind.Bool,
-        ["character"] = Kind.Bool,
+        ["character"] = Kind.Bool, ["type"] = Kind.String,
         ["fontSizePts"] = Kind.Number, ["indentDelta"] = Kind.Number, ["firstLineIndent"] = Kind.Number,
         ["hangingIndent"] = Kind.Number, ["leftIndent"] = Kind.Number, ["rightIndent"] = Kind.Number,
         ["spacingBefore"] = Kind.Number, ["spacingAfter"] = Kind.Number, ["lineSpacing"] = Kind.Number,

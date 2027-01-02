@@ -124,7 +124,7 @@ public sealed partial class DocxSession
         /// which read the finished text around their bookmark.</summary>
         public List<(XElement Paragraph, string Name, string Where)> Bookmarks { get; private init; } = new();
         public List<Action> Attachments { get; private init; } = new();
-        public List<Action> References { get; private init; } = new();
+        public List<(XElement Place, string Bookmark, Action Fill)> References { get; private init; } = new();
 
         /// <summary>The headers and footers of sections the content starts, to finish once the content is in
         /// the document: they can refer to it.</summary>
@@ -345,6 +345,7 @@ public sealed partial class DocxSession
                     new XElement(W.r, new XElement(W.br, new XAttribute(W.type, "page")))));
                 break;
             case HorizontalRuleBlock rule:
+                if (BorderError(rule.Rule) is { } border) throw InvalidContent(where, border);
                 built.Add(BuildHorizontalRule(rule.Rule));
                 break;
             case TableOfContentsBlock contents:
@@ -485,6 +486,8 @@ public sealed partial class DocxSession
         // The default tab stop is for a Letter page; here the page is known.
         int rightTab = options.RightTabPos == new TableOfContentsOptions().RightTabPos
             ? context.TextWidth : options.RightTabPos;
+        if (rightTab is < 0 or > MaxPageTwips)
+            throw InvalidContent(where, $"rightTabPos is {rightTab}; expected a place on the page, 0 to {MaxPageTwips} twips");
         return BuildReferenceTable(_doc!.MainDocumentPart!, ReferenceFieldOps.TocEntryStyleId, "toc 1",
             withHeadingStyle: true,
             ReferenceFieldOps.TocInstruction(
@@ -643,13 +646,15 @@ public sealed partial class DocxSession
     private static bool IsEmpty(IReadOnlyList<ContentBlock> content) =>
         content.All(block => block is MarkdownBlock { Markdown: "" });
 
-    /// <summary>The most columns Word gives a table.</summary>
-    private const int MaxTableColumns = 63;
+    /// <summary>The most columns and rows Word gives a table.</summary>
+    private const int MaxTableColumns = 63, MaxTableRows = 32767;
 
     /// <summary>Which cell covers each grid position: the cell, and its own row and place in that row.</summary>
     private static List<List<(ContentTableCell Cell, int Row, int Index)>> LayOutTable(TableBlock table, string where)
     {
         if (table.Rows.Count == 0) throw InvalidContent(where, "a table needs at least one row");
+        if (table.Rows.Count > MaxTableRows)
+            throw InvalidContent(where, $"the table has {table.Rows.Count} rows; Word allows {MaxTableRows}");
         var grid = table.Rows.Select(_ => new SortedDictionary<int, (ContentTableCell Cell, int Row, int Index)>()).ToList();
         for (int r = 0; r < table.Rows.Count; r++)
         {
@@ -860,7 +865,7 @@ public sealed partial class DocxSession
     private XElement BuildReference(InlineCrossReference reference, FormatOp? font, string where, ContentContext context)
     {
         var place = new XElement(W.r);
-        context.References.Add(() =>
+        context.References.Add((place, reference.Bookmark, () =>
         {
             if (ResolveBookmarkPair(reference.Bookmark, hyperlinkTarget: true, null, out var start, out _)?.Error is { } error)
                 throw new ContentException(error.Code, where, error.Message);
@@ -868,7 +873,7 @@ public sealed partial class DocxSession
                 reference.Options ?? new CrossReferenceOptions(), asRuns: context.Stamp is not null);
             ApplyFonts(field, where, font);
             place.ReplaceWith(field);
-        });
+        }));
         return place;
     }
 
@@ -897,7 +902,17 @@ public sealed partial class DocxSession
         // (a reference reads its bookmark's text and number through the anchor index)
         foreach (var block in built) UnidHelper.AssignToSelfAndDescendants(block);
         InvalidateProjectionCache();
-        foreach (var work in context.References) work();
+        // One whose bookmark holds a reference shows what that shows, so that one is filled first.
+        var held = context.References.SelectMany(r => r.Place.Ancestors(W.p).First().Elements(W.bookmarkStart)
+            .Select(start => (Bookmark: (string?)start.Attribute(W.name), Reference: r))).ToLookup(h => h.Bookmark, h => h.Reference);
+        var filled = new HashSet<XElement>();
+        void Fill((XElement Place, string Bookmark, Action Fill) reference)
+        {
+            if (!filled.Add(reference.Place)) return;
+            foreach (var inner in held[reference.Bookmark]) Fill(inner);
+            reference.Fill();
+        }
+        foreach (var reference in context.References) Fill(reference);
     }
 
     private void AddBookmarks(List<(XElement Paragraph, string Name, string Where)> bookmarks)
@@ -945,6 +960,9 @@ public sealed partial class DocxSession
 
     // ─── Sections, headers and footers ──────────────────────────────────
 
+    /// <summary>The widest and tallest page Word has: 22 inches.</summary>
+    private const int MaxPageTwips = 31680;
+
     private void StartSection(
         SectionBlock section, string where, ContentContext context, List<XElement> built, XElement? preceding)
     {
@@ -969,9 +987,11 @@ public sealed partial class DocxSession
             earlier.Add(ended);
 
             // The new one keeps the page; without references of its own it shows the same headers
-            // and footers, and its page numbers go on. A pending change to the layout is the ended one's.
+            // and footers, and its page numbers go on in the same format. A pending change to the layout is
+            // the ended one's.
             final.Elements().Where(e => e.Name == W.headerReference || e.Name == W.footerReference
-                || e.Name == W.titlePg || e.Name == W.pgNumType || e.Name == W.type || e.Name == W.sectPrChange).Remove();
+                || e.Name == W.titlePg || e.Name == W.type || e.Name == W.sectPrChange).Remove();
+            final.Element(W.pgNumType)?.Attribute(W.start)?.Remove();
             if (section.Start != SectionStart.NextPage)
                 WordprocessingMLUtil.InsertSectPrChildInOrder(final, new XElement(W.type, new XAttribute(W.val, section.Start switch
                 {
@@ -992,14 +1012,17 @@ public sealed partial class DocxSession
     {
         if (options.Page is { } page)
         {
-            var negative = new[]
+            var edges = new[]
             {
                 page.MarginTopTwips, page.MarginBottomTwips, page.MarginLeftTwips, page.MarginRightTwips,
                 page.HeaderDistanceTwips, page.FooterDistanceTwips,
-            }.Any(v => v < 0);
-            if (negative || page.PageWidthTwips <= 0 || page.PageHeightTwips <= 0)
+            };
+            if (edges.Any(v => v < 0) || page.PageWidthTwips <= 0 || page.PageHeightTwips <= 0)
                 throw new ContentException(EditErrorCode.InvalidPageSetup, $"{prefix}page",
                     "the page size must be positive, and margins and distances zero or more");
+            if (edges.Append(page.PageWidthTwips).Append(page.PageHeightTwips).Any(v => v > MaxPageTwips))
+                throw new ContentException(EditErrorCode.InvalidPageSetup, $"{prefix}page",
+                    $"sizes, margins and distances must be at most {MaxPageTwips} twips (22 inches)");
             try
             {
                 ApplyPageSetup(sectPr, page);
@@ -1099,10 +1122,29 @@ public sealed partial class DocxSession
         }
     }
 
-    private bool ShowTheSame(string? partId, string? otherId) =>
-        partId == otherId || (partId is not null && otherId is not null
-            && _doc!.MainDocumentPart!.GetPartById(partId).GetXDocument().Root!.Value
-                == _doc.MainDocumentPart.GetPartById(otherId).GetXDocument().Root!.Value);
+    /// <summary>Whether two headers or footers look the same: one part, or one and its copy.</summary>
+    private bool ShowTheSame(string? partId, string? otherId)
+    {
+        if (partId == otherId || partId is null || otherId is null) return partId == otherId;
+        var story = _doc!.MainDocumentPart!.GetPartById(partId);
+        var other = _doc.MainDocumentPart.GetPartById(otherId);
+        static IEnumerable<string> Targets(OpenXmlPart part) =>
+            part.Parts.Select(r => $"{r.RelationshipId} {r.OpenXmlPart.Uri}")
+                .Concat(part.HyperlinkRelationships.Select(r => $"{r.Id} {r.Uri}")).Order(StringComparer.Ordinal);
+        return Targets(story).SequenceEqual(Targets(other)) && XNode.DeepEquals(WithoutIdentity(story), WithoutIdentity(other));
+    }
+
+    /// <summary>A copy of a header or footer's content without what names a place in the document, which
+    /// stays with the original.</summary>
+    private static XElement WithoutIdentity(OpenXmlPart story)
+    {
+        var root = new XElement(story.GetXDocument().Root!);
+        root.Descendants().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd
+            || (e.Name == W.id && e.Parent!.Name == W.sdtPr)).Remove();
+        root.DescendantsAndSelf().Attributes().Where(a => a.Name == PtOpenXml.Unid || a.Name == W14.paraId
+            || a.Name == W14.textId || (a.Name == "id" && a.Parent!.Name == WP.docPr)).Remove();
+        return root;
+    }
 
     /// <summary>
     /// Finish headers and footers, now that the content they can refer to is in the document, and give
@@ -1123,12 +1165,8 @@ public sealed partial class DocxSession
             foreach (var link in story.HyperlinkRelationships) copy.AddHyperlinkRelationship(link.Uri, link.IsExternal, link.Id);
             foreach (var link in story.ExternalRelationships) copy.AddExternalRelationship(link.RelationshipType, link.Uri, link.Id);
 
-            // What names a place in the document stays with the original.
-            var root = new XElement(story.GetXDocument().Root!);
-            root.Descendants().Where(e => e.Name == W.bookmarkStart || e.Name == W.bookmarkEnd
-                || (e.Name == W.id && e.Parent!.Name == W.sdtPr)).Remove();
-            root.DescendantsAndSelf().Attributes()
-                .Where(a => a.Name == PtOpenXml.Unid || a.Name == W14.paraId || a.Name == W14.textId).Remove();
+            var root = WithoutIdentity(story);
+            AssignFreshDocumentPropertyIds(root);
             UnidHelper.AssignToSelfAndDescendants(root);
             copy.PutXDocument(new XDocument(root));
             reference.SetAttributeValue(R.id, main.GetIdOfPart(copy));
